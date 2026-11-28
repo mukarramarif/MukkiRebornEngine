@@ -104,7 +104,9 @@ struct TerrainHeightfield
     // Per-vertex moisture in [0, 1], used by the biome classification.
     std::vector<float> moisture{};
     std::vector<TerrainBiome> biomes{};
-    // RGBA8 biome albedo with one texel per grid vertex.
+    // RGBA8 biome albedo at `albedoResolution` x `albedoResolution` (independent of the heightfield
+    // grid so the colour map can carry finer detail than the geometry).
+    std::uint32_t albedoResolution = 0;
     std::vector<std::uint8_t> albedo{};
     TerrainGenerationStats stats{};
 

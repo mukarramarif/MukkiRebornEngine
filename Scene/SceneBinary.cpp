@@ -119,6 +119,44 @@ private:
     bool m_ok = true;
 };
 
+bool ReadTerrainSettings(Reader& reader, TerrainSettings& settings, std::string& error)
+{
+    std::uint32_t hydraulicErosion = 1;
+    std::uint32_t thermalErosion = 1;
+    if (!reader.U32(settings.seed) || !reader.U32(settings.resolution) ||
+        !reader.F32(settings.sizeMeters) || !reader.F32(settings.maxHeightMeters) ||
+        !reader.F32(settings.continentFrequency) || !reader.F32(settings.mountainFrequency) ||
+        !reader.U32(settings.octaves) || !reader.F32(settings.lacunarity) ||
+        !reader.F32(settings.persistence) || !reader.F32(settings.ridgeSharpness) ||
+        !reader.F32(settings.mountainCoverage) || !reader.F32(settings.domainWarp) ||
+        !reader.U32(hydraulicErosion) || !reader.F32(settings.hydraulicDropletDensity) ||
+        !reader.U32(settings.hydraulicLifetime) || !reader.U32(settings.hydraulicBrushRadius) ||
+        !reader.F32(settings.hydraulicInertia) || !reader.F32(settings.hydraulicCapacity) ||
+        !reader.F32(settings.hydraulicMinCapacity) || !reader.F32(settings.hydraulicErodeSpeed) ||
+        !reader.F32(settings.hydraulicDepositSpeed) ||
+        !reader.F32(settings.hydraulicEvaporateSpeed) || !reader.F32(settings.hydraulicGravity) ||
+        !reader.U32(thermalErosion) || !reader.U32(settings.thermalIterations) ||
+        !reader.F32(settings.thermalTalusAngleDegrees) || !reader.F32(settings.thermalRate) ||
+        !reader.F32(settings.waterLevel) || !reader.F32(settings.beachBand) ||
+        !reader.F32(settings.snowLine) || !reader.F32(settings.treeLine) ||
+        !reader.F32(settings.rockSlope) || !reader.F32(settings.forestMoisture))
+    {
+        error = "scene binary is truncated while reading the terrain settings";
+        return false;
+    }
+
+    settings.hydraulicErosion = hydraulicErosion != 0;
+    settings.thermalErosion = thermalErosion != 0;
+    if (settings.resolution < kMinTerrainResolution ||
+        settings.resolution > kMaxTerrainResolution || settings.sizeMeters <= 0.0f ||
+        settings.maxHeightMeters <= 0.0f)
+    {
+        error = "scene binary contains invalid terrain settings";
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 std::vector<std::byte> SceneBinary::Encode(const SceneDescription& scene)
@@ -212,6 +250,47 @@ std::vector<std::byte> SceneBinary::Encode(const SceneDescription& scene)
         writer.F32(clouds.godRayIntensity);
     }
 
+    writer.U32(scene.terrain.enabled ? 1u : 0u);
+    if (scene.terrain.enabled)
+    {
+        const TerrainSettings& settings = scene.terrain.settings;
+        writer.U32(settings.seed);
+        writer.U32(settings.resolution);
+        writer.F32(settings.sizeMeters);
+        writer.F32(settings.maxHeightMeters);
+        writer.F32(settings.continentFrequency);
+        writer.F32(settings.mountainFrequency);
+        writer.U32(settings.octaves);
+        writer.F32(settings.lacunarity);
+        writer.F32(settings.persistence);
+        writer.F32(settings.ridgeSharpness);
+        writer.F32(settings.mountainCoverage);
+        writer.F32(settings.domainWarp);
+        writer.U32(settings.hydraulicErosion ? 1u : 0u);
+        writer.F32(settings.hydraulicDropletDensity);
+        writer.U32(settings.hydraulicLifetime);
+        writer.U32(settings.hydraulicBrushRadius);
+        writer.F32(settings.hydraulicInertia);
+        writer.F32(settings.hydraulicCapacity);
+        writer.F32(settings.hydraulicMinCapacity);
+        writer.F32(settings.hydraulicErodeSpeed);
+        writer.F32(settings.hydraulicDepositSpeed);
+        writer.F32(settings.hydraulicEvaporateSpeed);
+        writer.F32(settings.hydraulicGravity);
+        writer.U32(settings.thermalErosion ? 1u : 0u);
+        writer.U32(settings.thermalIterations);
+        writer.F32(settings.thermalTalusAngleDegrees);
+        writer.F32(settings.thermalRate);
+        writer.F32(settings.waterLevel);
+        writer.F32(settings.beachBand);
+        writer.F32(settings.snowLine);
+        writer.F32(settings.treeLine);
+        writer.F32(settings.rockSlope);
+        writer.F32(settings.forestMoisture);
+        writer.U32(scene.terrain.collision ? 1u : 0u);
+        writer.F32(scene.terrain.friction);
+    }
+
     return writer.Take();
 }
 
@@ -232,7 +311,8 @@ bool SceneBinary::Decode(std::span<const std::byte> data, SceneDescription& scen
         error = "scene binary has an invalid magic header";
         return false;
     }
-    if (version != kVersion && version != kLegacyVersion && version != 5u && version != 6u)
+    if (version != kVersion && version != kLegacyVersion && version != 5u && version != 6u &&
+        version != 7u)
     {
         error = "unsupported scene binary version " + std::to_string(version);
         return false;
@@ -240,6 +320,7 @@ bool SceneBinary::Decode(std::span<const std::byte> data, SceneDescription& scen
     const bool hasPhysics = version >= 5;
     const bool hasSceneSettings = version >= 6;
     const bool hasAnimation = version >= 7;
+    const bool hasTerrain = version >= 8;
 
     SceneDescription result{};
 
@@ -420,6 +501,36 @@ bool SceneBinary::Decode(std::span<const std::byte> data, SceneDescription& scen
                 return false;
             }
             clouds.enabled = enabled != 0;
+        }
+    }
+
+    if (hasTerrain)
+    {
+        std::uint32_t hasTerrainBlock = 0;
+        if (!reader.U32(hasTerrainBlock))
+        {
+            error = "scene binary is truncated while reading the terrain block";
+            return false;
+        }
+        result.terrain.enabled = hasTerrainBlock != 0;
+        if (result.terrain.enabled)
+        {
+            if (!ReadTerrainSettings(reader, result.terrain.settings, error))
+            {
+                return false;
+            }
+            std::uint32_t collision = 1;
+            if (!reader.U32(collision) || !reader.F32(result.terrain.friction))
+            {
+                error = "scene binary is truncated while reading the terrain collision settings";
+                return false;
+            }
+            result.terrain.collision = collision != 0;
+            if (result.terrain.friction < 0.0f)
+            {
+                error = "scene binary contains an invalid terrain friction";
+                return false;
+            }
         }
     }
 

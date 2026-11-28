@@ -277,6 +277,11 @@ protected:
         SyncDynamicBodies();
         m_renderer->UpdateAnimations(deltaTime);
         PollTerrainGeneration();
+        if (m_terrainPreviewDirty)
+        {
+            m_terrainPreviewDirty = false;
+            UpdateTerrainPreviewTexture();
+        }
         UpdateProbeReadback(deltaTime);
         if (m_renderer->ArePhysicsGizmosEnabled())
         {
@@ -790,13 +795,37 @@ private:
         m_selectedLight = 0;
         m_selectedObject = 0;
         m_probeFillTarget = -1;
-        m_terrainActive = false;
+        m_terrainActive = m_scene.terrain.enabled;
+        m_terrainSettings = m_scene.terrain.settings;
         if (!m_renderer->LoadScene(m_scene))
         {
             m_sceneStatus = "the renderer failed to load the scene";
             return false;
         }
-        m_renderer->SetGroundVisible(true);
+        m_renderer->SetGroundVisible(!m_scene.terrain.enabled);
+
+        m_terrain = mukki::TerrainHeightfield{};
+        if (const mukki::TerrainHeightfield* terrain = m_renderer->GetSceneTerrain())
+        {
+            m_terrain = *terrain;
+            m_terrainPreviewDirty = true;
+            char terrainStatus[256];
+            std::snprintf(
+                terrainStatus,
+                sizeof(terrainStatus),
+                "scene terrain: %ux%u, %.1f m peak, generated in %.2f s",
+                m_terrain.resolution,
+                m_terrain.resolution,
+                static_cast<double>(m_terrain.stats.maxHeightMeters),
+                m_terrain.stats.generationSeconds);
+            m_terrainStatus = terrainStatus;
+        }
+        else
+        {
+            ClearTerrainPreview();
+            m_terrainPreviewDirty = false;
+            m_terrainStatus.clear();
+        }
 
         // Apply the authored animation settings (clip, autoplay, loop, speed, start time).
         for (std::size_t index = 0; index < m_scene.objects.size(); ++index)
@@ -823,11 +852,16 @@ private:
         RebuildPhysics();
         PrepareFlight();
         ApplyCameraPerspective();
+        if (m_scene.terrain.enabled && !m_flightEnabled)
+        {
+            FrameTerrain();
+        }
 
         m_sceneLightsDirty = false;
         m_sceneStatus = "loaded '" + m_scene.name + "' (" + std::to_string(m_scene.objects.size()) +
                         " objects, " + std::to_string(m_scene.lights.size()) + " lights, " +
-                        std::to_string(m_physics.GetBodyCount()) + " bodies)";
+                        std::to_string(m_physics.GetBodyCount()) + " bodies" +
+                        (m_scene.terrain.enabled ? ", terrain" : "") + ")";
         MRE_INFO("{}", m_sceneStatus);
         return true;
     }
@@ -961,7 +995,8 @@ private:
     // Fits the floor defaults to the loaded scene footprint (top surface at the scene minimum Y).
     void ResetFloorFromSceneBounds()
     {
-        m_floor.enabled = true;
+        // A scene terrain replaces the built-in floor unless its collision is disabled.
+        m_floor.enabled = !(m_scene.terrain.enabled && m_scene.terrain.collision);
         m_floor.topY = 0.0f;
         m_floor.center = glm::vec2{0.0f};
         m_floor.halfExtentX = 50.0f;
@@ -995,6 +1030,44 @@ private:
         m_groundBody = 0;
         UpdateFloorBody();
 
+        // The authored terrain becomes a static Box3D heightfield collider. Dynamic bodies dropped
+        // onto it settle on the rendered triangles because the grid layout and winding match
+        // BuildTerrainModel.
+        if (m_scene.terrain.enabled && m_scene.terrain.collision)
+        {
+            if (const mukki::TerrainHeightfield* terrain = m_renderer->GetSceneTerrain();
+                terrain != nullptr && !terrain->Empty())
+            {
+                auto heightfield = std::make_shared<mukki::HeightfieldCollider>();
+                heightfield->countX = terrain->SideVertices();
+                heightfield->countZ = heightfield->countX;
+                const float modelScale = std::max(m_renderer->GetModelScale(), 0.001f);
+                heightfield->cellSize = glm::vec3{
+                    terrain->cellSizeMeters * modelScale,
+                    modelScale,
+                    terrain->cellSizeMeters * modelScale};
+                heightfield->heights = terrain->heights;
+
+                mukki::BodyDesc terrainBody{};
+                terrainBody.type = mukki::BodyType::Static;
+                terrainBody.objectIndex = mukki::kNoSceneObject;
+                terrainBody.position = glm::vec3{
+                    -0.5f * static_cast<float>(heightfield->countX - 1u) * heightfield->cellSize.x,
+                    0.0f,
+                    -0.5f * static_cast<float>(heightfield->countZ - 1u) * heightfield->cellSize.z};
+                terrainBody.collider.shape = mukki::ColliderShapeType::Heightfield;
+                terrainBody.collider.heightfield = heightfield;
+                terrainBody.collider.friction = m_scene.terrain.friction;
+                if (m_physics.CreateBody(terrainBody) == 0)
+                {
+                    MRE_WARN("Failed to create the terrain heightfield collider");
+                }
+            }
+            else
+            {
+                MRE_WARN("Scene terrain collision is enabled but no heightfield was generated");
+            }
+        }
 
         const std::size_t objectCount =
             std::min(m_scene.objects.size(), m_renderer->GetSceneObjectCount());
@@ -1142,7 +1215,9 @@ private:
         }
         else if (m_terrainActive && !m_terrain.Empty())
         {
-            const float farPlane = std::max(2000.0f, m_terrain.settings.sizeMeters * 3.0f);
+            const float modelScale = m_renderer != nullptr ? m_renderer->GetModelScale() : 1.0f;
+            const float farPlane =
+                std::max(2000.0f, m_terrain.settings.sizeMeters * modelScale * 3.0f);
             m_camera.SetPerspective(glm::radians(60.0f), aspect, 0.5f, farPlane);
         }
         else
@@ -1298,13 +1373,34 @@ private:
     void CheckPlaneCrash()
     {
         const glm::vec3 position = m_plane.GetPosition();
+        constexpr float kPlaneRadius = 3.0f;
+
+        if (const mukki::TerrainHeightfield* terrain = m_renderer->GetSceneTerrain())
+        {
+            const float modelScale = m_renderer->GetModelScale();
+            if (modelScale > 0.0f)
+            {
+                float terrainHeight = 0.0f;
+                if (mukki::SampleTerrainHeight(
+                        *terrain,
+                        glm::vec2{position.x / modelScale, position.z / modelScale},
+                        terrainHeight))
+                {
+                    if (position.y - kPlaneRadius <= terrainHeight * modelScale)
+                    {
+                        CrashPlane("crashed into the terrain");
+                        return;
+                    }
+                }
+            }
+        }
+
         if (position.y <= m_floor.topY + 3.0f)
         {
             CrashPlane("crashed into the ground");
             return;
         }
 
-        constexpr float kPlaneRadius = 3.0f;
         for (std::size_t index = 0; index < m_collisionBoundsMin.size(); ++index)
         {
             const glm::vec3 min = m_collisionBoundsMin[index];
@@ -1653,6 +1749,7 @@ private:
         m_scene.objects.clear();
         m_scene.playerPlane.clear();
         m_scene.probes.clear();
+        m_scene.terrain = mukki::SceneTerrain{};
         m_scene.name = "PCG Terrain";
         m_sceneStatus = "procedural terrain";
         m_selectedObject = 0;
@@ -1664,6 +1761,7 @@ private:
         m_renderer->SetGroundVisible(false);
         m_terrainActive = true;
         UpdateTerrainPreviewTexture();
+        m_terrainPreviewDirty = false;
         FrameTerrain();
 
         char status[256];
@@ -1784,8 +1882,9 @@ private:
             return;
         }
 
-        const float size = m_terrain.settings.sizeMeters;
-        const float peak = m_terrain.stats.maxHeightMeters;
+        const float modelScale = m_renderer != nullptr ? m_renderer->GetModelScale() : 1.0f;
+        const float size = m_terrain.settings.sizeMeters * modelScale;
+        const float peak = m_terrain.stats.maxHeightMeters * modelScale;
         const float farPlane = std::max(2000.0f, size * 3.0f);
         m_camera.SetPerspective(glm::radians(60.0f), GetWindow().GetAspectRatio(), 0.5f, farPlane);
 
@@ -1807,6 +1906,12 @@ private:
         if (generating)
         {
             ImGui::TextColored(ImVec4{1.0f, 0.8f, 0.2f, 1.0f}, "Generating terrain...");
+        }
+        if (m_scene.terrain.enabled)
+        {
+            ImGui::TextDisabled(
+                "This scene authors terrain. Generating here replaces the scene with a standalone "
+                "landscape; edit the scene JSON to change the authored terrain.");
         }
 
         ImGui::BeginDisabled(generating);
@@ -1916,10 +2021,12 @@ private:
             BeginTerrainGeneration();
         }
         ImGui::SameLine();
+        ImGui::BeginDisabled(m_scene.terrain.enabled);
         if (ImGui::Button("Remove terrain"))
         {
             RemoveTerrain();
         }
+        ImGui::EndDisabled();
 
         ImGui::EndDisabled();
 
@@ -3522,6 +3629,7 @@ private:
     ImTextureID m_terrainPreviewId = 0;
     std::string m_terrainStatus{};
     bool m_terrainActive = false;
+    bool m_terrainPreviewDirty = false;
     std::string m_iniPath{};
     std::vector<std::filesystem::path> m_sceneFiles{};
     std::filesystem::path m_scenesRoot{};

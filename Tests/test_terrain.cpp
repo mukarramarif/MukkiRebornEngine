@@ -4,6 +4,7 @@
 #include "Terrain/TerrainNoise.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <numeric>
@@ -102,7 +103,11 @@ TEST(TerrainGenerator, IsDeterministicForTheSameSettings)
     EXPECT_EQ(first.resolution, settings.resolution);
     EXPECT_EQ(first.normals.size(), first.heights.size());
     EXPECT_EQ(first.biomes.size(), first.heights.size());
-    EXPECT_EQ(first.albedo.size(), first.heights.size() * 4u);
+    EXPECT_GT(first.albedoResolution, 0u);
+    EXPECT_EQ(
+        first.albedo.size(),
+        static_cast<std::size_t>(first.albedoResolution) * first.albedoResolution * 4u);
+    EXPECT_EQ(first.albedo, second.albedo);
     for (std::size_t index = 0; index < first.heights.size(); ++index)
     {
         EXPECT_EQ(first.heights[index], second.heights[index]);
@@ -241,6 +246,46 @@ TEST(TerrainErosion, HydraulicErosionReshapesTheHeightfield)
     EXPECT_TRUE(hasDeposited);
 }
 
+TEST(TerrainBiomes, GeneratedMapHasNoIsolatedPixels)
+{
+    const TerrainHeightfield heightfield = GenerateTerrain(MakeTestSettings(48u));
+    const std::uint32_t resolution = heightfield.resolution;
+    const std::size_t side = static_cast<std::size_t>(resolution) + 1u;
+
+    for (std::uint32_t z = 1u; z < resolution; ++z)
+    {
+        for (std::uint32_t x = 1u; x < resolution; ++x)
+        {
+            const std::size_t center = static_cast<std::size_t>(z) * side + x;
+            const TerrainBiome centerBiome = heightfield.biomes[center];
+
+            std::array<std::uint32_t, kTerrainBiomeCount> counts{};
+            for (std::int32_t dz = -1; dz <= 1; ++dz)
+            {
+                for (std::int32_t dx = -1; dx <= 1; ++dx)
+                {
+                    if (dx == 0 && dz == 0)
+                    {
+                        continue;
+                    }
+                    const std::size_t neighbor =
+                        static_cast<std::size_t>(static_cast<std::int32_t>(z) + dz) * side +
+                        static_cast<std::size_t>(static_cast<std::int32_t>(x) + dx);
+                    ++counts[static_cast<std::size_t>(heightfield.biomes[neighbor])];
+                }
+            }
+
+            if (counts[static_cast<std::size_t>(centerBiome)] >= 2u)
+            {
+                continue;
+            }
+            const std::uint32_t bestCount =
+                *std::max_element(counts.begin(), counts.end());
+            EXPECT_LT(bestCount, 5u) << "isolated biome pixel at (" << x << ", " << z << ")";
+        }
+    }
+}
+
 TEST(TerrainMesh, BuildsWorldSpaceGeometryAndMaterial)
 {
     constexpr std::uint32_t kResolution = 8u;
@@ -255,7 +300,11 @@ TEST(TerrainMesh, BuildsWorldSpaceGeometryAndMaterial)
     heightfield.normals.assign(vertexCount, glm::vec3{0.0f, 1.0f, 0.0f});
     heightfield.moisture.assign(vertexCount, 0.5f);
     heightfield.biomes.assign(vertexCount, TerrainBiome::Grassland);
-    heightfield.albedo.assign(vertexCount * 4u, 128u);
+    // The colour map is independent of the vertex grid; use the explicit fallback-free path.
+    heightfield.albedoResolution = 32u;
+    heightfield.albedo.assign(
+        static_cast<std::size_t>(heightfield.albedoResolution) * heightfield.albedoResolution * 4u,
+        128u);
 
     const GltfModel model = BuildTerrainModel(heightfield);
 
@@ -274,9 +323,18 @@ TEST(TerrainMesh, BuildsWorldSpaceGeometryAndMaterial)
     EXPECT_EQ(model.triangleCount, static_cast<std::uint64_t>(kResolution) * kResolution * 2u);
     EXPECT_EQ(model.materials[0].baseColorTexture, 0);
     EXPECT_EQ(model.textures[0].imageIndex, 0);
-    EXPECT_EQ(model.images[0].width, kResolution + 1u);
-    EXPECT_EQ(model.images[0].height, kResolution + 1u);
-    EXPECT_EQ(model.images[0].pixels.size(), vertexCount * 4u);
+    EXPECT_EQ(model.images[0].width, heightfield.albedoResolution);
+    EXPECT_EQ(model.images[0].height, heightfield.albedoResolution);
+    EXPECT_EQ(model.images[0].pixels.size(), heightfield.albedo.size());
+
+    // Without an independent colour map the mesh falls back to the per-vertex layout.
+    TerrainHeightfield perVertex = heightfield;
+    perVertex.albedoResolution = 0u;
+    perVertex.albedo.assign(vertexCount * 4u, 128u);
+    const GltfModel fallback = BuildTerrainModel(perVertex);
+    ASSERT_EQ(fallback.images.size(), 1u);
+    EXPECT_EQ(fallback.images[0].width, kResolution + 1u);
+    EXPECT_EQ(fallback.images[0].height, kResolution + 1u);
 
     for (const GltfVertex& vertex : primitive.vertices)
     {
@@ -313,6 +371,27 @@ TEST(TerrainPreview, MatchesTheHeightfieldResolution)
     {
         EXPECT_EQ(preview[index], 255u);
     }
+}
+
+TEST(TerrainSampling, BilinearHeightInsideFootprint)
+{
+    TerrainHeightfield heightfield{};
+    heightfield.settings.sizeMeters = 10.0f;
+    heightfield.settings.maxHeightMeters = 10.0f;
+    heightfield.resolution = 1u;
+    heightfield.cellSizeMeters = 10.0f;
+    // 2x2 vertices: (0,0)=0, (1,0)=2, (0,1)=4, (1,1)=6.
+    heightfield.heights = {0.0f, 2.0f, 4.0f, 6.0f};
+
+    float height = 0.0f;
+    EXPECT_TRUE(SampleTerrainHeight(heightfield, glm::vec2{0.0f, 0.0f}, height));
+    EXPECT_NEAR(height, 3.0f, 1e-5f);
+    EXPECT_TRUE(SampleTerrainHeight(heightfield, glm::vec2{-5.0f, -5.0f}, height));
+    EXPECT_NEAR(height, 0.0f, 1e-5f);
+    EXPECT_TRUE(SampleTerrainHeight(heightfield, glm::vec2{5.0f, 5.0f}, height));
+    EXPECT_NEAR(height, 6.0f, 1e-5f);
+    EXPECT_FALSE(SampleTerrainHeight(heightfield, glm::vec2{5.1f, 0.0f}, height));
+    EXPECT_FALSE(SampleTerrainHeight(heightfield, glm::vec2{0.0f, -5.1f}, height));
 }
 
 } // namespace

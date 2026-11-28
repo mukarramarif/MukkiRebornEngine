@@ -74,6 +74,9 @@ struct PhysicsWorld::Impl
     float accumulator = 0.0f;
     std::vector<CollisionBody> bodies{}; // handle == 0 marks a free slot
     std::vector<b3BodyId> bodyIds{};
+    // Heightfield data owned by the corresponding body slot. Box3D keeps a reference to it for the
+    // lifetime of the shape, so it must outlive the body and be destroyed with it.
+    std::vector<b3HeightFieldData*> heightFields{};
 };
 
 PhysicsWorld::PhysicsWorld() : m_impl(std::make_unique<Impl>())
@@ -121,8 +124,17 @@ void PhysicsWorld::Shutdown()
 
     b3DestroyWorld(m_impl->worldId);
     m_impl->worldId = b3WorldId{};
+    for (b3HeightFieldData*& heightField : m_impl->heightFields)
+    {
+        if (heightField != nullptr)
+        {
+            b3DestroyHeightField(heightField);
+            heightField = nullptr;
+        }
+    }
     m_impl->bodies.clear();
     m_impl->bodyIds.clear();
+    m_impl->heightFields.clear();
     m_impl->accumulator = 0.0f;
     m_impl->initialized = false;
 }
@@ -153,10 +165,35 @@ std::uint32_t PhysicsWorld::CreateBody(const BodyDesc& desc)
         MRE_ERROR("PhysicsWorld::CreateBody called before PhysicsWorld::Init");
         return 0;
     }
-    MRE_ASSERT(desc.collider.halfExtents.x > 0.0f && desc.collider.halfExtents.y > 0.0f &&
-                   desc.collider.halfExtents.z > 0.0f,
-               "Box half extents must be positive");
-    MRE_ASSERT(desc.collider.radius > 0.0f, "Sphere/capsule radius must be positive");
+    if (desc.collider.shape == ColliderShapeType::Box)
+    {
+        MRE_ASSERT(desc.collider.halfExtents.x > 0.0f && desc.collider.halfExtents.y > 0.0f &&
+                       desc.collider.halfExtents.z > 0.0f,
+                   "Box half extents must be positive");
+    }
+    else if (desc.collider.shape == ColliderShapeType::Sphere ||
+             desc.collider.shape == ColliderShapeType::Capsule)
+    {
+        MRE_ASSERT(desc.collider.radius > 0.0f, "Sphere/capsule radius must be positive");
+    }
+
+    if (desc.collider.shape == ColliderShapeType::Heightfield)
+    {
+        const HeightfieldCollider* field = desc.collider.heightfield.get();
+        const bool valid = desc.type == BodyType::Static && field != nullptr &&
+                           field->countX >= 2u && field->countZ >= 2u &&
+                           field->heights.size() ==
+                               static_cast<std::size_t>(field->countX) * field->countZ &&
+                           field->cellSize.x > 0.0f && field->cellSize.y > 0.0f &&
+                           field->cellSize.z > 0.0f;
+        if (!valid)
+        {
+            MRE_ERROR(
+                "Heightfield colliders require a static body, >= 2x2 grid points and positive cell "
+                "sizes");
+            return 0;
+        }
+    }
 
     b3BodyDef bodyDef = b3DefaultBodyDef();
     bodyDef.type = ToB3(desc.type);
@@ -175,6 +212,7 @@ std::uint32_t PhysicsWorld::CreateBody(const BodyDesc& desc)
     shapeDef.baseMaterial.friction = desc.collider.friction;
     shapeDef.baseMaterial.restitution = desc.collider.restitution;
 
+    b3HeightFieldData* heightFieldData = nullptr;
     switch (desc.collider.shape)
     {
     case ColliderShapeType::Box:
@@ -206,6 +244,41 @@ std::uint32_t PhysicsWorld::CreateBody(const BodyDesc& desc)
         b3CreateCapsuleShape(bodyId, &shapeDef, &capsule);
         break;
     }
+    case ColliderShapeType::Heightfield:
+    {
+        const HeightfieldCollider& field = *desc.collider.heightfield;
+        // b3CreateHeightField compresses the heights during creation, so a local copy is enough.
+        std::vector<float> heights = field.heights;
+        const auto [minimum, maximum] = std::minmax_element(heights.begin(), heights.end());
+
+        b3HeightFieldDef heightFieldDef{};
+        heightFieldDef.heights = heights.data();
+        heightFieldDef.materialIndices = nullptr;
+        heightFieldDef.scale = ToB3(field.cellSize);
+        heightFieldDef.countX = static_cast<int>(field.countX);
+        heightFieldDef.countZ = static_cast<int>(field.countZ);
+        heightFieldDef.globalMinimumHeight = *minimum;
+        heightFieldDef.globalMaximumHeight = *maximum;
+        heightFieldDef.clockwiseWinding = false;
+
+        heightFieldData = b3CreateHeightField(&heightFieldDef);
+        if (heightFieldData == nullptr)
+        {
+            MRE_ERROR("Failed to create the Box3D heightfield data");
+            b3DestroyBody(bodyId);
+            return 0;
+        }
+
+        const b3ShapeId shapeId = b3CreateHeightFieldShape(bodyId, &shapeDef, heightFieldData);
+        if (!b3Shape_IsValid(shapeId))
+        {
+            MRE_ERROR("Failed to create the Box3D heightfield shape");
+            b3DestroyHeightField(heightFieldData);
+            b3DestroyBody(bodyId);
+            return 0;
+        }
+        break;
+    }
     }
 
     std::size_t slot = m_impl->bodies.size();
@@ -228,11 +301,13 @@ std::uint32_t PhysicsWorld::CreateBody(const BodyDesc& desc)
     {
         m_impl->bodies.push_back(body);
         m_impl->bodyIds.push_back(bodyId);
+        m_impl->heightFields.push_back(heightFieldData);
     }
     else
     {
         m_impl->bodies[slot] = body;
         m_impl->bodyIds[slot] = bodyId;
+        m_impl->heightFields[slot] = heightFieldData;
     }
     return body.handle;
 }
@@ -251,6 +326,11 @@ void PhysicsWorld::DestroyBody(std::uint32_t handle)
     }
 
     b3DestroyBody(m_impl->bodyIds[slot]);
+    if (m_impl->heightFields[slot] != nullptr)
+    {
+        b3DestroyHeightField(m_impl->heightFields[slot]);
+        m_impl->heightFields[slot] = nullptr;
+    }
     m_impl->bodies[slot] = CollisionBody{};
     m_impl->bodyIds[slot] = b3BodyId{};
 }
@@ -261,6 +341,7 @@ void PhysicsWorld::ClearBodies()
     {
         m_impl->bodies.clear();
         m_impl->bodyIds.clear();
+        m_impl->heightFields.clear();
         return;
     }
 
@@ -270,9 +351,14 @@ void PhysicsWorld::ClearBodies()
         {
             b3DestroyBody(m_impl->bodyIds[slot]);
         }
+        if (m_impl->heightFields[slot] != nullptr)
+        {
+            b3DestroyHeightField(m_impl->heightFields[slot]);
+        }
     }
     m_impl->bodies.clear();
     m_impl->bodyIds.clear();
+    m_impl->heightFields.clear();
     m_impl->accumulator = 0.0f;
 }
 
@@ -434,6 +520,71 @@ void PhysicsWorld::BuildDebugLines(DebugLines& lines) const
             lines.AddLine(bottom - axisA * body.collider.radius, top - axisA * body.collider.radius, color);
             lines.AddLine(bottom + axisB * body.collider.radius, top + axisB * body.collider.radius, color);
             lines.AddLine(bottom - axisB * body.collider.radius, top - axisB * body.collider.radius, color);
+            break;
+        }
+        case ColliderShapeType::Heightfield:
+        {
+            const HeightfieldCollider* field = body.collider.heightfield.get();
+            if (field == nullptr || field->countX < 2u || field->countZ < 2u ||
+                field->heights.size() !=
+                    static_cast<std::size_t>(field->countX) * field->countZ)
+            {
+                break;
+            }
+
+            // Coarse wireframe: at most 17 samples per axis regardless of the grid resolution.
+            const std::uint32_t stride = std::max<std::uint32_t>(
+                1u,
+                std::max(field->countX, field->countZ) / 16u);
+            std::vector<std::uint32_t> columns{};
+            std::vector<std::uint32_t> rows{};
+            for (std::uint32_t x = 0; x < field->countX; x += stride)
+            {
+                columns.push_back(x);
+            }
+            if (columns.back() != field->countX - 1u)
+            {
+                columns.push_back(field->countX - 1u);
+            }
+            for (std::uint32_t z = 0; z < field->countZ; z += stride)
+            {
+                rows.push_back(z);
+            }
+            if (rows.back() != field->countZ - 1u)
+            {
+                rows.push_back(field->countZ - 1u);
+            }
+
+            const auto worldPosition = [&](std::uint32_t x, std::uint32_t z) {
+                const float height =
+                    field->heights[static_cast<std::size_t>(z) * field->countX + x] *
+                    field->cellSize.y;
+                return position + basis * glm::vec3{
+                                      static_cast<float>(x) * field->cellSize.x,
+                                      height,
+                                      static_cast<float>(z) * field->cellSize.z};
+            };
+
+            for (const std::uint32_t z : rows)
+            {
+                for (std::size_t index = 0; index + 1u < columns.size(); ++index)
+                {
+                    lines.AddLine(
+                        worldPosition(columns[index], z),
+                        worldPosition(columns[index + 1u], z),
+                        color);
+                }
+            }
+            for (const std::uint32_t x : columns)
+            {
+                for (std::size_t index = 0; index + 1u < rows.size(); ++index)
+                {
+                    lines.AddLine(
+                        worldPosition(x, rows[index]),
+                        worldPosition(x, rows[index + 1u]),
+                        color);
+                }
+            }
             break;
         }
         }

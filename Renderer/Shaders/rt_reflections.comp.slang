@@ -128,7 +128,7 @@ void computeMain(uint3 dispatchThreadId : SV_DispatchThreadID)
     const float4 worldClip = mul(gGi.inverseViewProjection, float4(ndc, depth, 1.0));
     const float3 worldPosition = worldClip.xyz / worldClip.w;
     const float3 viewDirection = normalize(gGi.cameraPosition.xyz - worldPosition);
-    const float3 origin = worldPosition + normal * 0.01;
+    const float3 origin = worldPosition + normal * SceneBias(worldPosition, 0.01);
 
     const uint frame = uint(gGi.params.y);
     const uint sampleCount = uint(clamp(gGi.params6.z, 1.0, 8.0));

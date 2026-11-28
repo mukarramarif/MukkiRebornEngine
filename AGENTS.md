@@ -43,13 +43,25 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   center/size, thickness; editing it recreates only the ground body). Colliders are built from
   `DeferredRenderer::GetSceneObjectFittedBounds`; `PhysicsWorld::BuildDebugLines` feeds collision
   gizmos through `DeferredRenderer::SetPhysicsDebugLines`. Scene binary v5 added the physics data
-  (v4 still decodes with defaults); v6 adds the scene settings below.
-- Scene settings (binary v6): optional root `environment` (`map` path resolved against `assetRoot`
-  plus `intensity`) and `clouds` (all `CloudSettings` fields) override the renderer on scene load;
-  absent blocks leave the current environment/clouds untouched so `--env` and UI edits survive
-  older scenes. Root `playerPlane` names the scene object that enters flight mode. `SceneJson`
-  parses/serializes both blocks and `SceneBinary` writes them after the physics block; v4/v5 still
-  decode with defaults.
+  (v4 still decodes with defaults); v6 adds the scene settings below. Heightfields are supported as
+  `ColliderShapeType::Heightfield`: `ColliderDesc::heightfield` holds a shared
+  `HeightfieldCollider` (row-major heights, `cellSize` x/z, height scale in y) and `PhysicsWorld`
+  owns the `b3HeightFieldData` for the shape lifetime. They are static bodies only. The sandbox
+  creates one from `DeferredRenderer::GetSceneTerrain()` (scaled by `GetModelScale`) when a scene
+  terrain has `collision` enabled, and disables the default floor body. Debug gizmos draw a coarse
+  heightfield wireframe.
+- Scene settings (binary v6, terrain v8): optional root `environment` (`map` path resolved against
+  `assetRoot` plus `intensity`) and `clouds` (all `CloudSettings` fields) override the renderer on
+  scene load; absent blocks leave the current environment/clouds untouched so `--env` and UI edits
+  survive older scenes. Root `playerPlane` names the scene object that enters flight mode. Scene
+  binary v8 adds an optional root `terrain` block (`SceneDescription::terrain`, a `SceneTerrain`
+  with the full `TerrainSettings`, `collision` and `friction`); `DeferredRenderer::LoadScene`
+  generates the heightfield, uploads the world-space terrain model after the glTF objects (so object
+  indices keep matching `SceneDescription::objects`) and exposes it through `GetSceneTerrain()`.
+  `SceneJson` parses/serializes both blocks and `SceneBinary` writes them after the physics block;
+  v4-v7 still decode with defaults. The sandbox hides the built-in ground plane for scene terrain,
+  sets the scene camera far plane from the terrain size, and can frame the landscape when the scene
+  has no `playerPlane`.
 - Subsurface scattering (Phases 1+2): `KHR_materials_diffuse_transmission` is parsed into
   `GltfMaterial`/`DrawItem`/`GpuObjectData` (factor in texture alpha, sRGB color texture) and
   `GpuGeometryData`; `brdf.slang` exposes `SubsurfaceTransmissionRadiance` (back-lit diffuse BTDF)
@@ -207,12 +219,19 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   are packed into `GpuLight::params.w`.
 - Ray traced sun shadows: optional (`ShadowSettings.rtSunShadows`, requires ray tracing).
   `Renderer/Shaders/rt_shadows.comp.slang` reconstructs the surface from the G-buffer position/normal
-  and traces `rtShadowSamples` jittered rays toward the sun into a full-res `R16Sfloat` mask; the
-  lighting pass samples binding 13 and uses it instead of the cascades while `ShadowUniform.rtParams.x`
-  is set; the GI trace also samples it (set 0 binding 9, `GiUniform.params4.w`) for hit points that
-  are visible on screen, falling back to jittered shadow rays otherwise. The pass binds the TLAS +
-  G-buffer textures per frame after the G-buffer pass; the mask is bound as a fallback white texture
-  when inactive. Spot/point shadows remain cascaded maps.
+  and traces `rtShadowSamples` jittered rays toward the sun into a full-res `R16Sfloat` mask. Each
+  frame slot owns two masks: the pass reads the history parity, writes the other and flips, so the
+  lighting pass samples the accumulated result; motion-vector reprojection with depth/normal
+  validation converges the penumbrae, the jitter changes every frame, and the history is reset when
+  the sun or the RT shadow settings change. The lighting pass samples binding 13 and uses the mask
+  instead of the cascades while `ShadowUniform.rtParams.x` is set; the GI trace also samples it (set
+  0 binding 9, `GiUniform.params4.w`) for hit points that are visible on screen, falling back to
+  jittered shadow rays otherwise. The pass binds the TLAS + G-buffer position/normal/motion/depth
+  per frame after the G-buffer pass; the mask is bound as a fallback white texture when inactive.
+  Ray origins are reconstructed from the float depth buffer and biased by `SceneBias` (bias grows
+  with the world-space coordinate magnitude, because a fixed millimetre offset is below the float
+  ray precision at kilometre scale and shows up as contour-shaped self-shadowing). Spot/point
+  shadows remain cascaded maps.
 - Ray traced reflections: optional (`ReflectionSettings`, requires ray tracing).
   `rt_reflections.comp.slang` traces `samples` Heitz GGX VNDF rays per pixel at
   `ReflectionSettings::resolutionScale` (default 1.0, i.e. full resolution; the trace/temporal/
@@ -235,11 +254,13 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   height gradients, then light-marches toward the sun (cone samples, dual-lobe Henyey-Greenstein,
   double Beer-Lambert and powder) and writes scattering/transmittance, a sun-occlusion mask and an
   estimated distance. `cloud_reproject.comp.slang` accumulates per frame slot (world reprojection
+  `cloud_reproject.comp.slang` accumulates per frame slot (world reprojection
   at the estimated distance with previous view-projection, depth/distance validation, history
   invalidated by setting changes), `cloud_upsample.comp.slang` resolves to full res, and
-  `cloud_godrays.comp.slang` radially blurs the mask toward the sun's screen position.
-  `lighting.frag` composites `sky * transmittance + scattering + godRays` on sky pixels (bindings
-  23-25). `CloudSettings`/`CloudUniform` (`Renderer/Clouds/CloudSettings.h`) mirror the shaders;
+  `cloud_godrays.comp.slang` radially blurs the mask toward the sun's screen position at full
+  resolution (64 jittered taps sampling the half-res mask bilinearly through a clamp sampler) so
+  the streaks do not inherit the cloud grid. `lighting.frag` composites
+  `sky * transmittance + scattering + godRays` on sky pixels (bindings 23-25). `CloudSettings`/`CloudUniform` (`Renderer/Clouds/CloudSettings.h`) mirror the shaders;
   noise generation costs ~4 s Debug (<1 s Release) at startup. `.hdr` environment maps, the
   gradient sky, GI and reflections are unaffected (clouds are sky-only).
 - PCG terrain: `Terrain/` generates deterministic landscapes for landscaping (`TerrainSettings`,
@@ -250,14 +271,22 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   stream, capped at 250k droplets) and talus-angle thermal relaxation in metres. Low points are
   flattened at `waterLevel`, normals are recomputed, and every vertex is classified into water /
   beach / grassland / forest / rock / snow from height, slope and a moisture FBM
-  (`ClassifyTerrainBiome`). `BuildTerrainModel` emits a world-space Y-up `GltfModel` with the biome
-  albedo as an sRGB base colour texture, and `DeferredRenderer::LoadGeneratedModel` uploads such an
-  in-memory model without the glTF fit-and-centre normalization. The sandbox `Terrain` window
-  regenerates asynchronously on the JobSystem, replaces the scene geometry (keeping lights),
-  hides the ground plane, frames the camera and shows a hill-shaded biome preview; the
-  `--terrain` CLI flag generates the default landscape at startup. `Tests/test_terrain.cpp`
-  covers determinism, noise ranges, both erosion stages, biome classification, the mesh builder
-  and the preview.
+  (`ClassifyTerrainBiome`); isolated biome pixels are removed before colouring. `BuildTerrainModel`
+  emits a world-space Y-up `GltfModel` with the biome albedo as an sRGB base colour texture at
+  `TerrainHeightfield::albedoResolution` (2x the grid, clamped to 256-1024) carrying coherent
+  low-frequency detail rather than per-vertex white noise, and `DeferredRenderer::LoadGeneratedModel`
+  uploads such an in-memory model without the glTF fit-and-centre normalization. Scene terrain (root
+  `terrain`
+  block, binary v8) is generated inside `LoadScene` alongside the glTF objects; the sandbox uses
+  `GetSceneTerrain` to build a static Box3D heightfield collider and to show the scene terrain in
+  the `Terrain` window. The sandbox `Terrain` window regenerates standalone landscapes
+  asynchronously on the JobSystem, replaces the scene geometry (keeping lights), hides the ground
+  plane, frames the camera and shows a hill-shaded biome preview; the `--terrain` CLI flag generates
+  the default standalone landscape at startup. `SampleTerrainHeight` bilinearly samples the
+  heightfield for flight crash detection. `Sandbox/Scenes/terrain.scene.json` drops dynamic crates
+  onto an authored terrain. `Tests/test_terrain.cpp` covers determinism, noise ranges, both erosion
+  stages, biome classification, the mesh builder, sampling and the preview; `test_physics.cpp`
+  covers heightfield collisions.
 - Image based lighting: `Renderer/Lighting/Environment.h/.cpp` defines a parametric gradient sky
   (`EnvironmentSettings`); `ComputeEnvironmentSh` numerically projects it onto SH L2 with the
   Lambert band factors folded in (diffuse = `albedo * EvaluateSkySh`), and `BuildEnvironmentBrdfLut`
@@ -327,6 +356,13 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   shades the sun and every GI light with the shared `brdf.slang` Cook-Torrance evaluation plus one
   ray traced shadow ray per light (`TraceLightVisibility`); spot cones and the windowed
   inverse-square falloff match `lighting.frag`.
+- Temporal stability: history textures (GI, reflections, clouds) are per frame slot, so a slot's
+  history is `framesInFlight` frames old. Reprojection and motion vectors therefore use the
+  view-projection and draw transforms recorded the last time the slot rendered
+  (`DeferredRenderer::m_historyViewProjections` / `m_historyModels`), not the immediately previous
+  frame; `FrameView::previousViewProjection` only seeds a new slot. The RT sun shadow mask is also
+  per frame in flight so overlapping frames cannot overwrite it while the previous frame's lighting
+  pass samples it.
 - Profiling: Tracy (on-demand). Use the `MRE_PROFILE_*` macros from `Utilities/Profiling.h` for CPU
   zones and `rhi::CommandList::BeginGpuZone/EndGpuZone` for GPU pass zones. Enabled via the
   `*-tracy` CMake presets (`MRE_ENABLE_TRACY=ON`, `VCPKG_MANIFEST_FEATURES=tracy`); connect with the

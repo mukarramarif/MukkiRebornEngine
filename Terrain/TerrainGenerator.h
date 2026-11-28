@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <vector>
 
+#include <glm/vec2.hpp>
+
 #include "Terrain/TerrainTypes.h"
 
 namespace mukki
@@ -24,5 +26,12 @@ namespace mukki
 // RGBA8 hill-shaded preview of the biome colours, one texel per grid vertex. This is only meant
 // for the editor UI; the terrain model uses the unshaded `TerrainHeightfield::albedo` instead.
 [[nodiscard]] std::vector<std::uint8_t> BuildTerrainPreview(const TerrainHeightfield& heightfield);
+
+// Bilinearly samples the terrain surface at a world-space XZ position. The terrain is assumed to
+// be centred on the origin, matching BuildTerrainModel. Returns false outside the footprint.
+[[nodiscard]] bool SampleTerrainHeight(
+    const TerrainHeightfield& heightfield,
+    const glm::vec2& worldXz,
+    float& outHeightMeters);
 
 } // namespace mukki

@@ -26,22 +26,27 @@ struct VertexOutput
 [shader("fragment")]
 float4 fragmentMain(VertexOutput input) : SV_Target
 {
+    // The blur targets are only defined when subsurface materials are present; with strength 0 the
+    // samples are skipped so undefined contents (possibly NaN) can never reach the image.
+    const float strength = gComposite.params.x;
     if (gComposite.params.y > 1.5)
     {
-        return float4(
-            acesTonemap(gSssSource.Sample(gSampler, input.uv).rgb * gComposite.params.x),
-            1.0);
+        const float3 source = strength > 0.0
+            ? gSssSource.Sample(gSampler, input.uv).rgb * strength
+            : float3(0.0);
+        return float4(acesTonemap(source), 1.0);
     }
     if (gComposite.params.y > 0.5)
     {
-        return float4(
-            acesTonemap(gSssBlurred.Sample(gSampler, input.uv).rgb * gComposite.params.x),
-            1.0);
+        const float3 blurred = strength > 0.0
+            ? gSssBlurred.Sample(gSampler, input.uv).rgb * strength
+            : float3(0.0);
+        return float4(acesTonemap(blurred), 1.0);
     }
 
     const float3 color =
         gLighting.Sample(gSampler, input.uv).rgb +
-        gSssBlurred.Sample(gSampler, input.uv).rgb * gComposite.params.x;
+        (strength > 0.0 ? gSssBlurred.Sample(gSampler, input.uv).rgb * strength : float3(0.0));
     if (gComposite.params.z > 0.5)
     {
         return float4(color, 1.0);

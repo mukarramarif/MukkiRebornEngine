@@ -114,8 +114,14 @@ GltfModel BuildTerrainModel(const TerrainHeightfield& heightfield)
     model.textures.push_back(texture);
 
     GltfImage image{};
-    image.width = side;
-    image.height = side;
+    const std::uint32_t albedoResolution =
+        heightfield.albedoResolution > 0u ? heightfield.albedoResolution : side;
+    MRE_ASSERT(
+        heightfield.albedo.size() ==
+            static_cast<std::size_t>(albedoResolution) * albedoResolution * 4u,
+        "Terrain albedo must match its declared resolution");
+    image.width = albedoResolution;
+    image.height = albedoResolution;
     image.pixels = heightfield.albedo;
     model.images.push_back(std::move(image));
 

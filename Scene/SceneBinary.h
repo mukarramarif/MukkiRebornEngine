@@ -18,8 +18,8 @@ class SceneBinary
 {
 public:
     static constexpr std::uint32_t kMagic = 0x5345524Du; // "MRES"
-    static constexpr std::uint32_t kVersion = 7;         // v7 adds per-object animation
-    static constexpr std::uint32_t kLegacyVersion = 4;   // v4-v6 still decode with defaults
+    static constexpr std::uint32_t kVersion = 8;         // v8 adds the scene terrain block
+    static constexpr std::uint32_t kLegacyVersion = 4;   // v4-v7 still decode with defaults
 
     [[nodiscard]] static std::vector<std::byte> Encode(const SceneDescription& scene);
 

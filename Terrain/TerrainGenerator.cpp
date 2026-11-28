@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <utility>
 
 #include <glm/common.hpp>
 #include <glm/geometric.hpp>
@@ -135,6 +136,133 @@ glm::vec3 BiomeColor(
     return glm::vec3{0.2f, 0.4f, 0.15f};
 }
 
+// Removes isolated biome pixels (for example a single rock vertex on a snow field) so the albedo
+// does not show high-contrast speckles that shimmer when the camera moves. The centre vertex is
+// replaced when it has fewer than two equally classified neighbours and a clear 3x3 majority
+// exists. Repeats until stable so a one-vertex-wide line that loses both ends does not leave a
+// lone speckle behind.
+void CleanBiomeSpeckles(std::vector<TerrainBiome>& biomes, std::uint32_t resolution)
+{
+    const std::size_t side = static_cast<std::size_t>(resolution) + 1u;
+    if (resolution < 3u)
+    {
+        return;
+    }
+
+    for (std::uint32_t pass = 0u; pass < 4u; ++pass)
+    {
+        std::vector<TerrainBiome> cleaned = biomes;
+        bool changed = false;
+        for (std::uint32_t z = 1u; z < resolution; ++z)
+        {
+            for (std::uint32_t x = 1u; x < resolution; ++x)
+            {
+                const std::size_t center = static_cast<std::size_t>(z) * side + x;
+                const TerrainBiome centerBiome = biomes[center];
+
+                std::array<std::uint32_t, kTerrainBiomeCount> counts{};
+                for (std::int32_t dz = -1; dz <= 1; ++dz)
+                {
+                    for (std::int32_t dx = -1; dx <= 1; ++dx)
+                    {
+                        if (dx == 0 && dz == 0)
+                        {
+                            continue;
+                        }
+                        const std::size_t neighbor =
+                            static_cast<std::size_t>(static_cast<std::int32_t>(z) + dz) * side +
+                            static_cast<std::size_t>(static_cast<std::int32_t>(x) + dx);
+                        ++counts[static_cast<std::size_t>(biomes[neighbor])];
+                    }
+                }
+
+                if (counts[static_cast<std::size_t>(centerBiome)] >= 2u)
+                {
+                    continue;
+                }
+
+                std::uint32_t bestCount = 0u;
+                TerrainBiome bestBiome = centerBiome;
+                for (std::uint32_t biome = 0u; biome < kTerrainBiomeCount; ++biome)
+                {
+                    if (counts[biome] > bestCount)
+                    {
+                        bestCount = counts[biome];
+                        bestBiome = static_cast<TerrainBiome>(biome);
+                    }
+                }
+                if (bestCount >= 5u)
+                {
+                    cleaned[center] = bestBiome;
+                    changed = true;
+                }
+            }
+        }
+
+        biomes = std::move(cleaned);
+        if (!changed)
+        {
+            break;
+        }
+    }
+}
+
+float AlbedoDetailAmplitude(TerrainBiome biome)
+{
+    switch (biome)
+    {
+    case TerrainBiome::Water:
+        return 0.012f;
+    case TerrainBiome::Beach:
+        return 0.035f;
+    case TerrainBiome::Grassland:
+        return 0.06f;
+    case TerrainBiome::Forest:
+        return 0.07f;
+    case TerrainBiome::Rock:
+        return 0.1f;
+    case TerrainBiome::Snow:
+        return 0.02f;
+    }
+    return 0.05f;
+}
+
+// Bilinearly samples the terrain colour map at normalised UV coordinates. Texel centres are at
+// (i + 0.5) / resolution with clamp-to-edge addressing, matching how the GPU samples the texture.
+// Falls back to the per-vertex layout when the heightfield was built without an independent map.
+glm::vec3 SampleAlbedo(const TerrainHeightfield& heightfield, float u, float v)
+{
+    const std::uint32_t resolution =
+        heightfield.albedoResolution > 0u ? heightfield.albedoResolution : heightfield.SideVertices();
+    if (resolution == 0u || heightfield.albedo.empty())
+    {
+        return glm::vec3{1.0f};
+    }
+
+    const float side = static_cast<float>(resolution);
+    const float texelX = std::clamp(u * side - 0.5f, 0.0f, side - 1.0f);
+    const float texelZ = std::clamp(v * side - 0.5f, 0.0f, side - 1.0f);
+    const std::uint32_t x0 = static_cast<std::uint32_t>(texelX);
+    const std::uint32_t z0 = static_cast<std::uint32_t>(texelZ);
+    const std::uint32_t x1 = std::min(x0 + 1u, resolution - 1u);
+    const std::uint32_t z1 = std::min(z0 + 1u, resolution - 1u);
+    const float fx = texelX - static_cast<float>(x0);
+    const float fz = texelZ - static_cast<float>(z0);
+
+    const auto fetch = [&heightfield, resolution](std::uint32_t x, std::uint32_t z)
+    {
+        const std::size_t offset = (static_cast<std::size_t>(z) * resolution + x) * 4u;
+        return glm::vec3{
+            static_cast<float>(heightfield.albedo[offset + 0u]) / 255.0f,
+            static_cast<float>(heightfield.albedo[offset + 1u]) / 255.0f,
+            static_cast<float>(heightfield.albedo[offset + 2u]) / 255.0f};
+    };
+
+    const glm::vec3 top = glm::mix(fetch(x0, z0), fetch(x1, z0), fx);
+    const glm::vec3 bottom = glm::mix(fetch(x0, z1), fetch(x1, z1), fx);
+    return glm::mix(top, bottom, fz);
+}
+
 } // namespace
 
 TerrainHeightfield GenerateTerrain(const TerrainSettings& sourceSettings)
@@ -154,7 +282,6 @@ TerrainHeightfield GenerateTerrain(const TerrainSettings& sourceSettings)
     heightfield.heights.assign(vertexCount, 0.0f);
     heightfield.moisture.assign(vertexCount, 0.5f);
     heightfield.biomes.assign(vertexCount, TerrainBiome::Grassland);
-    heightfield.albedo.assign(vertexCount * 4u, 255u);
 
     const std::uint32_t seed = settings.seed;
     const PerlinNoise2D continentNoise{seed + 0x1B873593u};
@@ -320,34 +447,12 @@ TerrainHeightfield GenerateTerrain(const TerrainSettings& sourceSettings)
             const std::size_t index = heightfield.Index(x, z);
             const float height = heightfield.heights[index];
             const glm::vec3& normal = heightfield.normals[index];
-            const float slope = TerrainSlope(normal);
-            const TerrainBiome biome =
-                ClassifyTerrainBiome(height, slope, heightfield.moisture[index], settings);
 
-            heightfield.biomes[index] = biome;
-            const std::size_t biomeIndex = static_cast<std::size_t>(biome);
-            heightfield.stats.biomeFractions[biomeIndex] += 1.0f;
-
-            const float variation =
-                HashToUnit2D(
-                    static_cast<std::int32_t>(x),
-                    static_cast<std::int32_t>(z),
-                    seed ^ 0x5BD1E995u) *
-                    2.0f -
-                1.0f;
-            const float normalizedHeight = std::clamp(
-                height / std::max(settings.maxHeightMeters, 1e-3f),
-                0.0f,
-                1.0f);
-            const glm::vec3 color = BiomeColor(
-                biome,
-                normalizedHeight,
+            heightfield.biomes[index] = ClassifyTerrainBiome(
+                height,
+                TerrainSlope(normal),
                 heightfield.moisture[index],
-                variation);
-            heightfield.albedo[index * 4u + 0u] = ToByte(color.r);
-            heightfield.albedo[index * 4u + 1u] = ToByte(color.g);
-            heightfield.albedo[index * 4u + 2u] = ToByte(color.b);
-            heightfield.albedo[index * 4u + 3u] = 255u;
+                settings);
 
             minHeight = std::min(minHeight, height);
             maxHeight = std::max(maxHeight, height);
@@ -358,15 +463,120 @@ TerrainHeightfield GenerateTerrain(const TerrainSettings& sourceSettings)
         }
     }
 
+    // A lone misclassified vertex reads as a speckle in the colour map, so remove isolated biome
+    // pixels before the colours and the statistics are derived from the classification.
+    CleanBiomeSpeckles(heightfield.biomes, settings.resolution);
+
+    std::array<std::uint32_t, kTerrainBiomeCount> biomeCounts{};
+    std::vector<glm::vec3> vertexColors(vertexCount, glm::vec3{0.0f});
+    const float inverseResolution = 1.0f / resolutionFloat;
+    const float heightRange = std::max(settings.maxHeightMeters, 1e-3f);
+    for (std::uint32_t z = 0; z <= settings.resolution; ++z)
+    {
+        for (std::uint32_t x = 0; x <= settings.resolution; ++x)
+        {
+            const std::size_t index = heightfield.Index(x, z);
+            const TerrainBiome biome = heightfield.biomes[index];
+            ++biomeCounts[static_cast<std::size_t>(biome)];
+
+            const float u = static_cast<float>(x) * inverseResolution;
+            const float v = static_cast<float>(z) * inverseResolution;
+            // Coherent low-frequency detail instead of per-vertex white noise: uncorrelated
+            // neighbour colours turn into shimmering speckles once the terrain is minified.
+            const float macroVariation =
+                detailNoise.Fbm(u * 11.0f + 4.7f, v * 11.0f + 12.3f, 3u, 2.0f, 0.5f) * 2.0f - 1.0f;
+            const float microVariation =
+                detailNoise.Fbm(u * 19.0f + 1.9f, v * 19.0f + 8.2f, 2u, 2.0f, 0.5f) * 2.0f - 1.0f;
+            const float normalizedHeight = std::clamp(
+                heightfield.heights[index] / heightRange,
+                0.0f,
+                1.0f);
+
+            glm::vec3 color = BiomeColor(
+                biome,
+                normalizedHeight,
+                heightfield.moisture[index],
+                macroVariation);
+            color *= 1.0f + microVariation * AlbedoDetailAmplitude(biome);
+            vertexColors[index] = glm::clamp(color, glm::vec3{0.0f}, glm::vec3{1.0f});
+        }
+    }
+
+    // Soften the one-vertex-wide colour steps at biome borders before upsampling.
+    std::vector<glm::vec3> smoothedColors(vertexCount, glm::vec3{0.0f});
+    for (std::uint32_t z = 0; z <= settings.resolution; ++z)
+    {
+        for (std::uint32_t x = 0; x <= settings.resolution; ++x)
+        {
+            glm::vec3 sum{0.0f};
+            for (std::int32_t dz = -1; dz <= 1; ++dz)
+            {
+                const std::uint32_t sampleZ = static_cast<std::uint32_t>(std::clamp(
+                    static_cast<std::int32_t>(z) + dz,
+                    0,
+                    static_cast<std::int32_t>(settings.resolution)));
+                for (std::int32_t dx = -1; dx <= 1; ++dx)
+                {
+                    const std::uint32_t sampleX = static_cast<std::uint32_t>(std::clamp(
+                        static_cast<std::int32_t>(x) + dx,
+                        0,
+                        static_cast<std::int32_t>(settings.resolution)));
+                    sum += vertexColors[heightfield.Index(sampleX, sampleZ)];
+                }
+            }
+            smoothedColors[heightfield.Index(x, z)] = sum / 9.0f;
+        }
+    }
+
+    // Upsample the vertex colours into an independent colour map so the albedo is not tied to the
+    // geometry resolution. Bilinear sampling keeps the gradients smooth (no new aliasing).
+    heightfield.albedoResolution = std::clamp(settings.resolution * 2u, 256u, 1024u);
+    const std::uint32_t albedoSide = heightfield.albedoResolution;
+    heightfield.albedo.assign(static_cast<std::size_t>(albedoSide) * albedoSide * 4u, 255u);
+    const float albedoSideFloat = static_cast<float>(albedoSide);
+    for (std::uint32_t tz = 0; tz < albedoSide; ++tz)
+    {
+        const float v = (static_cast<float>(tz) + 0.5f) / albedoSideFloat;
+        const float gridZ = std::clamp(v * resolutionFloat, 0.0f, resolutionFloat);
+        const std::uint32_t z0 = static_cast<std::uint32_t>(gridZ);
+        const std::uint32_t z1 = std::min(z0 + 1u, settings.resolution);
+        const float fz = gridZ - static_cast<float>(z0);
+        for (std::uint32_t tx = 0; tx < albedoSide; ++tx)
+        {
+            const float u = (static_cast<float>(tx) + 0.5f) / albedoSideFloat;
+            const float gridX = std::clamp(u * resolutionFloat, 0.0f, resolutionFloat);
+            const std::uint32_t x0 = static_cast<std::uint32_t>(gridX);
+            const std::uint32_t x1 = std::min(x0 + 1u, settings.resolution);
+            const float fx = gridX - static_cast<float>(x0);
+
+            const glm::vec3 top = glm::mix(
+                smoothedColors[heightfield.Index(x0, z0)],
+                smoothedColors[heightfield.Index(x1, z0)],
+                fx);
+            const glm::vec3 bottom = glm::mix(
+                smoothedColors[heightfield.Index(x0, z1)],
+                smoothedColors[heightfield.Index(x1, z1)],
+                fx);
+            const glm::vec3 color = glm::mix(top, bottom, fz);
+
+            const std::size_t offset = (static_cast<std::size_t>(tz) * albedoSide + tx) * 4u;
+            heightfield.albedo[offset + 0u] = ToByte(color.r);
+            heightfield.albedo[offset + 1u] = ToByte(color.g);
+            heightfield.albedo[offset + 2u] = ToByte(color.b);
+            heightfield.albedo[offset + 3u] = 255u;
+        }
+    }
+
     const float vertexCountFloat = static_cast<float>(std::max<std::size_t>(vertexCount, 1u));
     heightfield.stats.minHeightMeters = minHeight;
     heightfield.stats.maxHeightMeters = maxHeight;
     heightfield.stats.meanHeightMeters =
         static_cast<float>(heightSum / static_cast<double>(std::max<std::size_t>(vertexCount, 1u)));
     heightfield.stats.maxSlopeDegrees = maxSlopeDegrees;
-    for (float& fraction : heightfield.stats.biomeFractions)
+    for (std::uint32_t biome = 0u; biome < kTerrainBiomeCount; ++biome)
     {
-        fraction /= vertexCountFloat;
+        heightfield.stats.biomeFractions[biome] =
+            static_cast<float>(biomeCounts[biome]) / vertexCountFloat;
     }
 
     const auto endTime = std::chrono::steady_clock::now();
@@ -425,6 +635,8 @@ std::vector<std::uint8_t> BuildTerrainPreview(const TerrainHeightfield& heightfi
         static_cast<std::size_t>(heightfield.VertexCount()) * 4u,
         255u);
     const glm::vec3 sunDirection = glm::normalize(glm::vec3{-0.55f, 0.75f, -0.35f});
+    const float inverseResolution =
+        1.0f / static_cast<float>(std::max(heightfield.resolution, 1u));
 
     for (std::uint32_t z = 0; z <= heightfield.resolution; ++z)
     {
@@ -433,17 +645,62 @@ std::vector<std::uint8_t> BuildTerrainPreview(const TerrainHeightfield& heightfi
             const std::size_t index = heightfield.Index(x, z);
             const glm::vec3& normal = heightfield.normals[index];
             const float light = 0.35f + 0.65f * std::clamp(glm::dot(normal, sunDirection), 0.0f, 1.0f);
-            for (std::size_t channel = 0; channel < 3u; ++channel)
-            {
-                const float albedo =
-                    static_cast<float>(heightfield.albedo[index * 4u + channel]) / 255.0f;
-                pixels[index * 4u + channel] = ToByte(albedo * light);
-            }
+            const glm::vec3 albedo = SampleAlbedo(
+                heightfield,
+                static_cast<float>(x) * inverseResolution,
+                static_cast<float>(z) * inverseResolution);
+            pixels[index * 4u + 0u] = ToByte(albedo.r * light);
+            pixels[index * 4u + 1u] = ToByte(albedo.g * light);
+            pixels[index * 4u + 2u] = ToByte(albedo.b * light);
             pixels[index * 4u + 3u] = 255u;
         }
     }
 
     return pixels;
+}
+
+bool SampleTerrainHeight(
+    const TerrainHeightfield& heightfield,
+    const glm::vec2& worldXz,
+    float& outHeightMeters)
+{
+    if (heightfield.Empty() || heightfield.resolution == 0u)
+    {
+        return false;
+    }
+
+    const float halfSize = heightfield.settings.sizeMeters * 0.5f;
+    if (worldXz.x < -halfSize || worldXz.x > halfSize || worldXz.y < -halfSize ||
+        worldXz.y > halfSize)
+    {
+        return false;
+    }
+
+    const float resolutionFloat = static_cast<float>(heightfield.resolution);
+    const float gridX =
+        (worldXz.x + halfSize) / heightfield.settings.sizeMeters * resolutionFloat;
+    const float gridZ =
+        (worldXz.y + halfSize) / heightfield.settings.sizeMeters * resolutionFloat;
+
+    const std::uint32_t x0 = std::min(
+        static_cast<std::uint32_t>(gridX),
+        heightfield.resolution - 1u);
+    const std::uint32_t z0 = std::min(
+        static_cast<std::uint32_t>(gridZ),
+        heightfield.resolution - 1u);
+    const std::uint32_t x1 = std::min(x0 + 1u, heightfield.resolution);
+    const std::uint32_t z1 = std::min(z0 + 1u, heightfield.resolution);
+    const float tx = gridX - static_cast<float>(x0);
+    const float tz = gridZ - static_cast<float>(z0);
+
+    const float h00 = heightfield.heights[heightfield.Index(x0, z0)];
+    const float h10 = heightfield.heights[heightfield.Index(x1, z0)];
+    const float h01 = heightfield.heights[heightfield.Index(x0, z1)];
+    const float h11 = heightfield.heights[heightfield.Index(x1, z1)];
+    const float bottom = h00 + (h10 - h00) * tx;
+    const float top = h01 + (h11 - h01) * tx;
+    outHeightMeters = bottom + (top - bottom) * tz;
+    return true;
 }
 
 } // namespace mukki
