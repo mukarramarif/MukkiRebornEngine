@@ -118,7 +118,8 @@ Pass `--frames N` to run a fixed number of frames and exit (used for smoke testi
 to load a JSON scene (compiled to bytecode next to the executable, see [Scenes](#scenes)),
 `--env <path>` to use a Radiance `.hdr` equirectangular environment map for the image based
 lighting (a sample lives in `AssetLibrary/lakeside_sunrise_2k.hdr`), or `--terrain` to generate
-and display the default procedural terrain at startup.
+and display the default procedural terrain at startup. `--shadow-mask` shows the accumulated ray
+traced sun visibility mask and `--static-camera` freezes the free camera (temporal diagnostics).
 
 Controls: `WASD`/`QE` to move, mouse to look, `Shift` to move faster, `Tab` to toggle the cursor for
 UI interaction (or hold `Left Alt`), `Esc` to quit.
@@ -500,10 +501,12 @@ The renderer implements shadow mapping for all light types:
   chain rails and foliage in Sponza cast shaped shadows instead of solid quads.
 - On ray tracing hardware the `Shadows` section can switch the sun to **ray traced sun shadows**
   (`RT shadow samples`, `RT sun angular radius`): a compute pass traces jittered rays from the
-  G-buffer and accumulates the visibility mask temporally per frame slot (motion reprojection with
-  depth/normal validation) so penumbrae are stable while the camera moves. The lighting pass reads
-  the resulting full-resolution mask instead of the cascades. Spot and point lights keep using
-  shadow maps.
+  G-buffer and accumulates the visibility mask temporally per frame slot (motion reprojection;
+  near-static pixels are depth/normal validated, moving pixels trust the motion vector) so
+  penumbrae are stable while the camera moves. The lighting pass reads the resulting
+  full-resolution mask instead of the cascades. Spot and point lights keep using shadow maps.
+  `Accumulate RT shadows` disables the temporal blend (raw trace, diagnostics) and
+  `Shadow mask view` displays the accumulated mask as grayscale.
 
 The `Scene` window exposes `Enabled`, `Distance`, `Depth bias`, `Normal bias` and
 `Dynamic point shadows` controls, and every light editor has a `Casts shadows` checkbox (subject

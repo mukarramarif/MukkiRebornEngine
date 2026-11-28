@@ -260,6 +260,10 @@ public:
     void SetGiDebugView(bool enabled) { m_giDebugView = enabled; }
     [[nodiscard]] bool IsGiDebugViewEnabled() const { return m_giDebugView; }
 
+    // Shows the accumulated ray traced sun visibility mask as a grayscale image.
+    void SetShadowDebugView(bool enabled) { m_shadowDebugView = enabled; }
+    [[nodiscard]] bool IsShadowDebugViewEnabled() const { return m_shadowDebugView; }
+
     // Screen space subsurface scattering (KHR_materials_diffuse_transmission). The lighting pass
     // moves the back-lit diffuse transmission into a source buffer, blurs it with a
     // radius-parameterized diffusion LUT and composites the result before tone mapping.
@@ -302,6 +306,7 @@ public:
         if (settings.rtSunShadows != m_shadowSettings.rtSunShadows ||
             settings.rtShadowSamples != m_shadowSettings.rtShadowSamples ||
             settings.rtSunAngularRadiusDegrees != m_shadowSettings.rtSunAngularRadiusDegrees ||
+            settings.rtShadowAccumulation != m_shadowSettings.rtShadowAccumulation ||
             settings.normalBias != m_shadowSettings.normalBias)
         {
             for (std::size_t frame = 0; frame < m_rtShadowHistoryValid.size(); ++frame)
@@ -569,7 +574,7 @@ private:
         glm::vec4 screenSize{0.0f};            // x: width, y: height
         glm::vec4 sunDirectionIntensity{0.0f}; // xyz: toward the sun, w: intensity
         glm::vec4 params{0.0f}; // x: samples, y: angular radius (radians), z: frame counter, w: normal bias
-        glm::vec4 temporalParams{0.0f}; // x: new-sample alpha, y: reset history, z/w: unused
+        glm::vec4 temporalParams{0.0f}; // x: new-sample alpha, y: reset history, z: accumulate, w: unused
     };
 
     // One mesh item of a shadow view, drawn through the compute-compacted indirect path.
@@ -1037,6 +1042,7 @@ private:
     bool m_lightingSetsDirty = true;
     bool m_clusterDebugView = false;
     bool m_giDebugView = false;
+    bool m_shadowDebugView = false;
     bool m_initialized = false;
 };
 

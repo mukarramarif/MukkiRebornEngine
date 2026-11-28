@@ -4,7 +4,7 @@ struct RtShadowUniform
     float4 screenSize;            // x: width, y: height
     float4 sunDirectionIntensity; // xyz: direction toward the sun, w: intensity
     float4 params; // x: samples, y: angular radius (radians), z: frame counter, w: normal bias
-    float4 temporalParams; // x: new-sample alpha, y: reset history, z/w: unused
+    float4 temporalParams; // x: new-sample alpha, y: reset history, z: accumulation on, w: unused
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<RtShadowUniform> gRt;
@@ -140,9 +140,14 @@ void computeMain(uint3 dispatchThreadId : SV_DispatchThreadID)
     }
     visibility /= float(sampleCount);
 
-    // Temporal accumulation with motion reprojection and depth/normal validation.
+    // Temporal accumulation with motion reprojection. The current-frame depth/normal test is only
+    // meaningful for (near) static pixels: the current G-buffer at the reprojected position
+    // describes a different surface point once the camera or the object moves, so the test would
+    // reject valid history every frame and leave the raw four-sample noise visible. Moving pixels
+    // therefore trust the motion vector instead of validating.
+    const bool accumulate = gRt.temporalParams.z > 0.5;
     const bool resetHistory = gRt.temporalParams.y > 0.5;
-    if (!resetHistory && depth > 0.0 && depth < 1.0)
+    if (accumulate && !resetHistory && depth > 0.0 && depth < 1.0)
     {
         const float2 motion = gMotion.Load(int3(pixel, 0)).xy;
         const float2 previousUv = (float2(pixel) + 0.5 - motion) / gRt.screenSize.xy;
@@ -152,7 +157,8 @@ void computeMain(uint3 dispatchThreadId : SV_DispatchThreadID)
                 int2(previousUv * gRt.screenSize.xy),
                 int2(0, 0),
                 size - 1);
-            if (ValidateHistory(depth, normal, previousPixel))
+            const bool moving = length(motion) > 1.5;
+            if (moving || ValidateHistory(depth, normal, previousPixel))
             {
                 const float history = gHistory.Load(int3(previousPixel, 0)).r;
                 const float alpha = clamp(gRt.temporalParams.x, 0.0, 1.0);

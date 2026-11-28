@@ -162,7 +162,7 @@ GBufferOutput fragmentMain(VertexOutput input)
 
     // Meshlet debug view (screenSize.z == 3): the mesh shader writes a distinct color per meshlet
     // and the lighting pass passes the albedo through unlit.
-    if (gScene.screenSize.z > 2.5)
+    if (gScene.screenSize.z > 2.5 && gScene.screenSize.z < 3.5)
     {
         output.albedo = float4(input.meshletDebug, 1.0);
     }

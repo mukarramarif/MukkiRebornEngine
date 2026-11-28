@@ -221,17 +221,21 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   `Renderer/Shaders/rt_shadows.comp.slang` reconstructs the surface from the G-buffer position/normal
   and traces `rtShadowSamples` jittered rays toward the sun into a full-res `R16Sfloat` mask. Each
   frame slot owns two masks: the pass reads the history parity, writes the other and flips, so the
-  lighting pass samples the accumulated result; motion-vector reprojection with depth/normal
-  validation converges the penumbrae, the jitter changes every frame, and the history is reset when
-  the sun or the RT shadow settings change. The lighting pass samples binding 13 and uses the mask
-  instead of the cascades while `ShadowUniform.rtParams.x` is set; the GI trace also samples it (set
-  0 binding 9, `GiUniform.params4.w`) for hit points that are visible on screen, falling back to
+  lighting pass samples the accumulated result; motion-vector reprojection converges the penumbrae
+  (the depth/normal validation only runs for near-static pixels, because the current-frame G-buffer
+  describes a different surface once the camera moves; moving pixels trust the motion vector), the
+  jitter changes every frame, and the history is reset when the sun or the RT shadow settings
+  change. The lighting pass samples binding 13 and uses the mask instead
+  of the cascades while `ShadowUniform.rtParams.x` is set; the GI trace also samples it (set 0
+  binding 9, `GiUniform.params4.w`) for hit points that are visible on screen, falling back to
   jittered shadow rays otherwise. The pass binds the TLAS + G-buffer position/normal/motion/depth
   per frame after the G-buffer pass; the mask is bound as a fallback white texture when inactive.
   Ray origins are reconstructed from the float depth buffer and biased by `SceneBias` (bias grows
   with the world-space coordinate magnitude, because a fixed millimetre offset is below the float
   ray precision at kilometre scale and shows up as contour-shaped self-shadowing). Spot/point
-  shadows remain cascaded maps.
+  shadows remain cascaded maps. The `Shadows` UI has a `Shadow mask view` toggle (and the sandbox
+  accepts `--shadow-mask`) that displays the accumulated mask as grayscale for diagnostics, and an
+  `Accumulate RT shadows` toggle that disables the temporal blend to show the raw per-frame trace.
 - Ray traced reflections: optional (`ReflectionSettings`, requires ray tracing).
   `rt_reflections.comp.slang` traces `samples` Heitz GGX VNDF rays per pixel at
   `ReflectionSettings::resolutionScale` (default 1.0, i.e. full resolution; the trace/temporal/
@@ -362,7 +366,9 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   (`DeferredRenderer::m_historyViewProjections` / `m_historyModels`), not the immediately previous
   frame; `FrameView::previousViewProjection` only seeds a new slot. The RT sun shadow mask is also
   per frame in flight so overlapping frames cannot overwrite it while the previous frame's lighting
-  pass samples it.
+  pass samples it. The GI/reflection SVGF history validation compares against the current-frame
+  G-buffer, which is only valid for near-static pixels: moving pixels trust the motion vector and
+  use a reduced sample-count cap so disocclusion ghosting clears in a few frames.
 - Profiling: Tracy (on-demand). Use the `MRE_PROFILE_*` macros from `Utilities/Profiling.h` for CPU
   zones and `rhi::CommandList::BeginGpuZone/EndGpuZone` for GPU pass zones. Enabled via the
   `*-tracy` CMake presets (`MRE_ENABLE_TRACY=ON`, `VCPKG_MANIFEST_FEATURES=tracy`); connect with the

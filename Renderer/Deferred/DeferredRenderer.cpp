@@ -4046,7 +4046,7 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
         CompositePushConstants composite{};
         // Cluster-heatmap and meshlet debug views are already display referred, so the composite
         // must not tone map them. The GI-only view is linear and is tone mapped normally.
-        const bool passthrough = m_clusterDebugView || m_meshletDebugView;
+        const bool passthrough = m_clusterDebugView || m_meshletDebugView || m_shadowDebugView;
         // The screen-space blur target is only written when subsurface materials are present. In
         // the GI-only view and without SSS materials the composite must not sample it at all.
         const float strength = (passthrough || m_giDebugView || !IsSssActive())
@@ -5838,9 +5838,12 @@ void DeferredRenderer::UpdateUniforms(std::uint32_t frameIndex, const FrameView&
         static_cast<float>(m_gbuffer.GetWidth()),
         static_cast<float>(m_gbuffer.GetHeight()),
         // z: debug view selection (0 = lit, 1 = cluster light count heatmap, 2 = GI only,
-        // 3 = per-meshlet colors).
-        m_meshletDebugView ? 3.0f
-                           : (m_giDebugView ? 2.0f : (m_clusterDebugView ? 1.0f : 0.0f)),
+        // 3 = per-meshlet colors, 4 = RT sun shadow mask).
+        m_meshletDebugView
+            ? 3.0f
+            : (m_giDebugView
+                   ? 2.0f
+                   : (m_clusterDebugView ? 1.0f : (m_shadowDebugView ? 4.0f : 0.0f))),
         IsPerPixelGiActive() ? 1.0f : 0.0f};
     // ambientColor.w carries the active GI probe count to the lighting pass (0 disables them).
     m_sceneUniform.ambientColor.w =
@@ -6092,7 +6095,7 @@ void DeferredRenderer::UpdateRtShadowUniform(
         // samples, so penumbra noise converges instead of re-randomising while the camera moves.
         0.15f,
         historyValid ? 0.0f : 1.0f,
-        0.0f,
+        m_shadowSettings.rtShadowAccumulation ? 1.0f : 0.0f,
         0.0f};
 
     m_rtShadowUniformBuffers[frameIndex]->Write(&m_rtShadowUniform, sizeof(RtShadowUniform));

@@ -90,13 +90,17 @@ public:
         std::filesystem::path requestedModel,
         std::filesystem::path requestedScene,
         std::filesystem::path requestedEnvironment,
-        bool terrainDemo)
+        bool terrainDemo,
+        bool shadowMaskView,
+        bool staticCamera)
         : m_maxFrames(maxFrames)
         , m_shaderDirectory(std::move(shaderDirectory))
         , m_requestedModel(std::move(requestedModel))
         , m_requestedScene(std::move(requestedScene))
         , m_requestedEnvironment(std::move(requestedEnvironment))
         , m_terrainDemo(terrainDemo)
+        , m_shadowMaskView(shadowMaskView)
+        , m_staticCamera(staticCamera)
     {
     }
 
@@ -219,6 +223,11 @@ protected:
         }
 
         RebuildPhysics();
+
+        if (m_shadowMaskView)
+        {
+            m_renderer->SetShadowDebugView(true);
+        }
     }
 
     void OnUpdate(float deltaTime) override
@@ -269,7 +278,10 @@ protected:
             cameraInput.fast = keybinds.IsActionDown("camera.fast");
             cameraInput.lookEnabled = lookEnabled;
 
-            m_controller.Update(m_camera, cameraInput, deltaTime);
+            if (!m_staticCamera)
+            {
+                m_controller.Update(m_camera, cameraInput, deltaTime);
+            }
         }
         m_frameTimeMs = deltaTime * 1000.0f;
 
@@ -2938,10 +2950,22 @@ private:
             3.0f,
             "%.2f");
 
+        changed |= ImGui::Checkbox("Accumulate RT shadows", &settings.rtShadowAccumulation);
+        ImGui::SetItemTooltip(
+            "Averages the ray traced sun mask over frames (motion reprojected).\n"
+            "Disable to inspect the raw per-frame trace.");
+
         changed |= ImGui::Checkbox("Dynamic point shadows", &settings.dynamicPointShadows);
         ImGui::SetItemTooltip(
             "When enabled, each point light's shadow map only re-renders when the light or the\n"
             "scene geometry changes (moving lights still update every frame).");
+
+        bool shadowMaskView = m_renderer->IsShadowDebugViewEnabled();
+        if (ImGui::Checkbox("Shadow mask view", &shadowMaskView))
+        {
+            m_renderer->SetShadowDebugView(shadowMaskView);
+        }
+        ImGui::SetItemTooltip("Shows the accumulated ray traced sun visibility mask.");
 
         ImGui::Text(
             "%u cascades at %u, %u spot maps, %u point atlases",
@@ -3660,6 +3684,8 @@ private:
     int m_maxFrames = 0;
     int m_frameCount = 0;
     bool m_terrainDemo = false;
+    bool m_shadowMaskView = false;
+    bool m_staticCamera = false;
     bool m_sceneLightsDirty = false;
     bool m_physicsDirty = false;
     bool m_debugTexturesRegistered = false;
@@ -3691,6 +3717,8 @@ int main(int argc, char** argv)
     std::filesystem::path requestedScene{};
     std::filesystem::path requestedEnvironment{};
     bool terrainDemo = false;
+    bool shadowMaskView = false;
+    bool staticCamera = false;
     for (int i = 1; i < argc; ++i)
     {
         if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc)
@@ -3700,6 +3728,14 @@ int main(int argc, char** argv)
         else if (std::strcmp(argv[i], "--terrain") == 0)
         {
             terrainDemo = true;
+        }
+        else if (std::strcmp(argv[i], "--shadow-mask") == 0)
+        {
+            shadowMaskView = true;
+        }
+        else if (std::strcmp(argv[i], "--static-camera") == 0)
+        {
+            staticCamera = true;
         }
         else if (std::strcmp(argv[i], "--model") == 0 && i + 1 < argc)
         {
@@ -3736,7 +3772,9 @@ int main(int argc, char** argv)
             requestedModel,
             requestedScene,
             requestedEnvironment,
-            terrainDemo};
+            terrainDemo,
+            shadowMaskView,
+            staticCamera};
         if (!app.Init(mukki::WindowDesc{}))
         {
             MRE_CRITICAL("Failed to initialize the application");

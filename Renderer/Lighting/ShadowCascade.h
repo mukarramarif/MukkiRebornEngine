@@ -45,6 +45,9 @@ struct ShadowSettings
     bool rtSunShadows = true;
     std::uint32_t rtShadowSamples = 4;
     float rtSunAngularRadiusDegrees = 0.5f;
+    // Accumulate the ray traced sun mask over frames (motion reprojected). Disabling shows the raw
+    // per-frame trace and is mainly useful for diagnostics.
+    bool rtShadowAccumulation = true;
     // When enabled, a point light's shadow map is only re-rendered when the light or the scene
     // geometry changed (moving lights still update every frame). When disabled, every point face
     // is re-rendered each frame.
