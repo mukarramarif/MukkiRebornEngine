@@ -363,6 +363,112 @@ bool ReadClouds(const Json& node, CloudSettings& clouds, std::string& error)
     return true;
 }
 
+// Parses the optional scene root "terrain" block into the procedural terrain settings.
+bool ReadTerrain(const Json& node, SceneTerrain& terrain, std::string& error)
+{
+    const auto it = node.find("terrain");
+    if (it == node.end())
+    {
+        return true;
+    }
+    if (!it->is_object())
+    {
+        error = "'terrain' must be an object";
+        return false;
+    }
+
+    terrain.enabled = true;
+    TerrainSettings& settings = terrain.settings;
+    if (!ReadBool(*it, "enabled", terrain.enabled, error) ||
+        !ReadU32(*it, "seed", settings.seed, error) ||
+        !ReadU32(*it, "resolution", settings.resolution, error) ||
+        !ReadFloat(*it, "sizeMeters", settings.sizeMeters, error) ||
+        !ReadFloat(*it, "maxHeightMeters", settings.maxHeightMeters, error) ||
+        !ReadFloat(*it, "continentFrequency", settings.continentFrequency, error) ||
+        !ReadFloat(*it, "mountainFrequency", settings.mountainFrequency, error) ||
+        !ReadU32(*it, "octaves", settings.octaves, error) ||
+        !ReadFloat(*it, "lacunarity", settings.lacunarity, error) ||
+        !ReadFloat(*it, "persistence", settings.persistence, error) ||
+        !ReadFloat(*it, "ridgeSharpness", settings.ridgeSharpness, error) ||
+        !ReadFloat(*it, "mountainCoverage", settings.mountainCoverage, error) ||
+        !ReadFloat(*it, "domainWarp", settings.domainWarp, error) ||
+        !ReadBool(*it, "hydraulicErosion", settings.hydraulicErosion, error) ||
+        !ReadFloat(*it, "hydraulicDropletDensity", settings.hydraulicDropletDensity, error) ||
+        !ReadU32(*it, "hydraulicLifetime", settings.hydraulicLifetime, error) ||
+        !ReadU32(*it, "hydraulicBrushRadius", settings.hydraulicBrushRadius, error) ||
+        !ReadFloat(*it, "hydraulicInertia", settings.hydraulicInertia, error) ||
+        !ReadFloat(*it, "hydraulicCapacity", settings.hydraulicCapacity, error) ||
+        !ReadFloat(*it, "hydraulicMinCapacity", settings.hydraulicMinCapacity, error) ||
+        !ReadFloat(*it, "hydraulicErodeSpeed", settings.hydraulicErodeSpeed, error) ||
+        !ReadFloat(*it, "hydraulicDepositSpeed", settings.hydraulicDepositSpeed, error) ||
+        !ReadFloat(*it, "hydraulicEvaporateSpeed", settings.hydraulicEvaporateSpeed, error) ||
+        !ReadFloat(*it, "hydraulicGravity", settings.hydraulicGravity, error) ||
+        !ReadBool(*it, "thermalErosion", settings.thermalErosion, error) ||
+        !ReadU32(*it, "thermalIterations", settings.thermalIterations, error) ||
+        !ReadFloat(*it, "thermalTalusAngleDegrees", settings.thermalTalusAngleDegrees, error) ||
+        !ReadFloat(*it, "thermalRate", settings.thermalRate, error) ||
+        !ReadFloat(*it, "waterLevel", settings.waterLevel, error) ||
+        !ReadFloat(*it, "beachBand", settings.beachBand, error) ||
+        !ReadFloat(*it, "snowLine", settings.snowLine, error) ||
+        !ReadFloat(*it, "treeLine", settings.treeLine, error) ||
+        !ReadFloat(*it, "rockSlope", settings.rockSlope, error) ||
+        !ReadFloat(*it, "forestMoisture", settings.forestMoisture, error) ||
+        !ReadBool(*it, "collision", terrain.collision, error) ||
+        !ReadFloat(*it, "friction", terrain.friction, error))
+    {
+        return false;
+    }
+
+    if (settings.resolution < kMinTerrainResolution ||
+        settings.resolution > kMaxTerrainResolution)
+    {
+        error = "terrain 'resolution' must be between " +
+                std::to_string(kMinTerrainResolution) + " and " +
+                std::to_string(kMaxTerrainResolution);
+        return false;
+    }
+    if (settings.sizeMeters <= 0.0f || settings.maxHeightMeters <= 0.0f)
+    {
+        error = "terrain 'sizeMeters' and 'maxHeightMeters' must be positive";
+        return false;
+    }
+    if (settings.octaves < 1u || settings.octaves > 12u)
+    {
+        error = "terrain 'octaves' must be between 1 and 12";
+        return false;
+    }
+    if (settings.hydraulicLifetime < 1u || settings.hydraulicLifetime > 128u ||
+        settings.hydraulicBrushRadius < 1u || settings.hydraulicBrushRadius > 12u)
+    {
+        error = "terrain hydraulic lifetime/brush radius is out of range";
+        return false;
+    }
+    if (settings.hydraulicDropletDensity < 0.0f || settings.thermalIterations > 100u)
+    {
+        error = "terrain erosion settings are out of range";
+        return false;
+    }
+    if (settings.thermalTalusAngleDegrees < 0.0f || settings.thermalTalusAngleDegrees > 70.0f)
+    {
+        error = "terrain 'thermalTalusAngleDegrees' must be between 0 and 70";
+        return false;
+    }
+    if (settings.waterLevel < 0.0f || settings.waterLevel > 1.0f ||
+        settings.snowLine < 0.0f || settings.snowLine > 1.0f ||
+        settings.treeLine < 0.0f || settings.treeLine > 1.0f ||
+        settings.beachBand < 0.0f || settings.beachBand > 1.0f)
+    {
+        error = "terrain biome height thresholds must be in [0, 1]";
+        return false;
+    }
+    if (terrain.friction < 0.0f)
+    {
+        error = "terrain 'friction' must not be negative";
+        return false;
+    }
+    return true;
+}
+
 Json Vec3ToJson(const glm::vec3& value)
 {
     return Json::array({value.x, value.y, value.z});
@@ -470,6 +576,7 @@ bool SceneJson::Parse(
 
     scene.hasClouds = root.contains("clouds");
     if (!ReadClouds(root, scene.clouds, error) ||
+        !ReadTerrain(root, scene.terrain, error) ||
         !ReadString(root, "playerPlane", scene.playerPlane, false, error))
     {
         return false;
@@ -666,6 +773,49 @@ std::string SceneJson::Serialize(const SceneDescription& scene)
     if (!scene.playerPlane.empty())
     {
         root["playerPlane"] = scene.playerPlane;
+    }
+
+    if (scene.terrain.enabled)
+    {
+        const TerrainSettings& settings = scene.terrain.settings;
+        Json terrain;
+        terrain["enabled"] = true;
+        terrain["seed"] = settings.seed;
+        terrain["resolution"] = settings.resolution;
+        terrain["sizeMeters"] = settings.sizeMeters;
+        terrain["maxHeightMeters"] = settings.maxHeightMeters;
+        terrain["continentFrequency"] = settings.continentFrequency;
+        terrain["mountainFrequency"] = settings.mountainFrequency;
+        terrain["octaves"] = settings.octaves;
+        terrain["lacunarity"] = settings.lacunarity;
+        terrain["persistence"] = settings.persistence;
+        terrain["ridgeSharpness"] = settings.ridgeSharpness;
+        terrain["mountainCoverage"] = settings.mountainCoverage;
+        terrain["domainWarp"] = settings.domainWarp;
+        terrain["hydraulicErosion"] = settings.hydraulicErosion;
+        terrain["hydraulicDropletDensity"] = settings.hydraulicDropletDensity;
+        terrain["hydraulicLifetime"] = settings.hydraulicLifetime;
+        terrain["hydraulicBrushRadius"] = settings.hydraulicBrushRadius;
+        terrain["hydraulicInertia"] = settings.hydraulicInertia;
+        terrain["hydraulicCapacity"] = settings.hydraulicCapacity;
+        terrain["hydraulicMinCapacity"] = settings.hydraulicMinCapacity;
+        terrain["hydraulicErodeSpeed"] = settings.hydraulicErodeSpeed;
+        terrain["hydraulicDepositSpeed"] = settings.hydraulicDepositSpeed;
+        terrain["hydraulicEvaporateSpeed"] = settings.hydraulicEvaporateSpeed;
+        terrain["hydraulicGravity"] = settings.hydraulicGravity;
+        terrain["thermalErosion"] = settings.thermalErosion;
+        terrain["thermalIterations"] = settings.thermalIterations;
+        terrain["thermalTalusAngleDegrees"] = settings.thermalTalusAngleDegrees;
+        terrain["thermalRate"] = settings.thermalRate;
+        terrain["waterLevel"] = settings.waterLevel;
+        terrain["beachBand"] = settings.beachBand;
+        terrain["snowLine"] = settings.snowLine;
+        terrain["treeLine"] = settings.treeLine;
+        terrain["rockSlope"] = settings.rockSlope;
+        terrain["forestMoisture"] = settings.forestMoisture;
+        terrain["collision"] = scene.terrain.collision;
+        terrain["friction"] = scene.terrain.friction;
+        root["terrain"] = std::move(terrain);
     }
 
     Json objects = Json::array();

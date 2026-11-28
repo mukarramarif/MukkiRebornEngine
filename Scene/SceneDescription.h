@@ -11,6 +11,7 @@
 
 #include "Renderer/Clouds/CloudSettings.h"
 #include "Renderer/Lighting/Light.h"
+#include "Terrain/TerrainTypes.h"
 
 namespace mukki
 {
@@ -97,6 +98,17 @@ struct SceneProbe
     bool enabled = true;
 };
 
+// Optional procedural terrain block. When enabled the renderer generates the landscape while
+// loading the scene, alongside the glTF objects, and the sandbox adds a static heightfield
+// collider by default.
+struct SceneTerrain
+{
+    bool enabled = false;
+    TerrainSettings settings{};
+    bool collision = true;
+    float friction = 0.8f;
+};
+
 // Authoring format shared by the JSON loader and the compiled scene binary. The assets referenced
 // by SceneObject::modelPath live under assetRoot.
 struct SceneDescription
@@ -107,6 +119,7 @@ struct SceneDescription
     std::vector<SceneLight> lights{};
     std::vector<SceneProbe> probes{};
     ScenePhysicsSettings physics{};
+    SceneTerrain terrain{};
     bool hasEnvironment = false;
     SceneEnvironment environment{};
     bool hasClouds = false;

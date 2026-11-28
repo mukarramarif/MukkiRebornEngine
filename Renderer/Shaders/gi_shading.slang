@@ -69,6 +69,14 @@ float Hash01(uint2 pixel, uint frame, uint salt)
     return float(HashUint(pixel + uint2(salt * 17u, salt * 131u), frame)) * (1.0 / 4294967296.0);
 }
 
+// Ray-origin bias that grows with the world-space coordinate magnitude. At kilometre scale a fixed
+// millimetre bias is below the float ray/BVH precision and the interpolated-normal error, which
+// shows up as self-shadowing bands that follow the terrain contours.
+float SceneBias(float3 position, float baseBias)
+{
+    return max(baseBias, length(position) * 2.5e-4);
+}
+
 float3 SampleBilinear(Texture2D texture, float2 uv)
 {
     const float2 size = gGi.screenSize.xy;
@@ -189,7 +197,7 @@ float SpecularVndfWeight(float nDotV, float nDotL, float alpha)
 // visible on screen or lies on a different surface, in which case the caller traces shadow rays.
 bool SampleRtSunVisibility(float3 position, float3 normal, out float visibility)
 {
-    const float4 clip = mul(gGi.viewProjection, float4(position + normal * 0.03, 1.0));
+    const float4 clip = mul(gGi.viewProjection, float4(position + normal * SceneBias(position, 0.03), 1.0));
     if (clip.w <= 0.0)
     {
         return false;
@@ -424,7 +432,7 @@ float TraceLightVisibility(
     float lightDistance,
     float bias)
 {
-    const float offset = max(bias, 0.005);
+    const float offset = max(bias, SceneBias(position, 0.005));
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
     RayDesc ray;
     ray.Origin = position + normal * offset;
@@ -476,7 +484,7 @@ float3 ShadeOpaqueSurface(
                 cross(abs(sunDirection.y) < 0.999 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0),
                       sunDirection));
             const float3 coneBitangent = cross(sunDirection, coneTangent);
-            const float3 shadowOrigin = hitPosition + normal * 0.02;
+            const float3 shadowOrigin = hitPosition + normal * SceneBias(hitPosition, 0.02);
 
             for (uint sampleIndex = 0; sampleIndex < sampleCount; ++sampleIndex)
             {
@@ -698,7 +706,7 @@ float3 TraceHitPath(
              Hash01(pixel, frame, 211u + bounce) > surface.alpha);
         if (alphaRejected)
         {
-            origin = surface.position + direction * 0.001;
+            origin = surface.position + direction * SceneBias(surface.position, 0.001);
             hasHit = TraceSceneRay(
                 origin,
                 direction,
@@ -725,7 +733,7 @@ float3 TraceHitPath(
             if (k < 0.0 || pick < fresnel)
             {
                 direction = reflect(direction, normal);
-                origin = surface.position + normal * 0.001;
+                origin = surface.position + normal * SceneBias(surface.position, 0.001);
             }
             else
             {
@@ -736,7 +744,7 @@ float3 TraceHitPath(
                 direction = refractedLengthSquared > 1e-8
                                 ? refracted * rsqrt(refractedLengthSquared)
                                 : reflect(direction, normal);
-                origin = surface.position - normal * 0.001;
+                origin = surface.position - normal * SceneBias(surface.position, 0.001);
                 if (surface.attenuationDistance > 0.0 && surface.thickness > 0.0)
                 {
                     const float3 sigma =

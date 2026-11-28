@@ -34,6 +34,16 @@ constexpr const char* kSceneText = R"({
     "temporalBlend": 0.85
   },
   "playerPlane": "Box",
+  "terrain": {
+    "enabled": true,
+    "seed": 99,
+    "resolution": 128,
+    "sizeMeters": 800.0,
+    "maxHeightMeters": 300.0,
+    "waterLevel": 0.05,
+    "collision": true,
+    "friction": 0.65
+  },
   "objects": [
     {
       "name": "Box",
@@ -171,6 +181,15 @@ TEST(SceneJson, ParsesObjectsAndLights)
 
     EXPECT_EQ(scene.playerPlane, "Box");
 
+    EXPECT_TRUE(scene.terrain.enabled);
+    EXPECT_EQ(scene.terrain.settings.seed, 99u);
+    EXPECT_EQ(scene.terrain.settings.resolution, 128u);
+    EXPECT_FLOAT_EQ(scene.terrain.settings.sizeMeters, 800.0f);
+    EXPECT_FLOAT_EQ(scene.terrain.settings.maxHeightMeters, 300.0f);
+    EXPECT_FLOAT_EQ(scene.terrain.settings.waterLevel, 0.05f);
+    EXPECT_TRUE(scene.terrain.collision);
+    EXPECT_FLOAT_EQ(scene.terrain.friction, 0.65f);
+
     ASSERT_EQ(scene.probes.size(), 2u);
     EXPECT_EQ(scene.probes[0].name, "Center");
     EXPECT_FLOAT_EQ(scene.probes[0].position.y, 2.5f);
@@ -267,6 +286,24 @@ TEST(SceneJson, RoundTripsThroughSerialization)
     EXPECT_FLOAT_EQ(reloaded.clouds.godRayIntensity, scene.clouds.godRayIntensity);
 
     EXPECT_EQ(reloaded.playerPlane, scene.playerPlane);
+
+    EXPECT_EQ(reloaded.terrain.enabled, scene.terrain.enabled);
+    EXPECT_EQ(reloaded.terrain.settings.seed, scene.terrain.settings.seed);
+    EXPECT_EQ(reloaded.terrain.settings.resolution, scene.terrain.settings.resolution);
+    EXPECT_FLOAT_EQ(reloaded.terrain.settings.sizeMeters, scene.terrain.settings.sizeMeters);
+    EXPECT_FLOAT_EQ(
+        reloaded.terrain.settings.maxHeightMeters,
+        scene.terrain.settings.maxHeightMeters);
+    EXPECT_FLOAT_EQ(reloaded.terrain.settings.waterLevel, scene.terrain.settings.waterLevel);
+    EXPECT_FLOAT_EQ(
+        reloaded.terrain.settings.hydraulicDropletDensity,
+        scene.terrain.settings.hydraulicDropletDensity);
+    EXPECT_EQ(
+        reloaded.terrain.settings.hydraulicLifetime,
+        scene.terrain.settings.hydraulicLifetime);
+    EXPECT_EQ(reloaded.terrain.settings.thermalIterations, scene.terrain.settings.thermalIterations);
+    EXPECT_EQ(reloaded.terrain.collision, scene.terrain.collision);
+    EXPECT_FLOAT_EQ(reloaded.terrain.friction, scene.terrain.friction);
 
     for (std::size_t index = 0; index < scene.probes.size(); ++index)
     {
@@ -365,6 +402,26 @@ TEST(SceneJson, RejectsInvalidInput)
     EXPECT_FALSE(mukki::SceneJson::Parse(R"({"environment": []})", base, scene, error));
 
     EXPECT_FALSE(mukki::SceneJson::Parse(R"({"playerPlane": 5})", base, scene, error));
+
+    EXPECT_FALSE(mukki::SceneJson::Parse(R"({"terrain": []})", base, scene, error));
+
+    EXPECT_FALSE(mukki::SceneJson::Parse(
+        R"({"terrain": {"resolution": 4}})",
+        base,
+        scene,
+        error));
+
+    EXPECT_FALSE(mukki::SceneJson::Parse(
+        R"({"terrain": {"sizeMeters": -10.0}})",
+        base,
+        scene,
+        error));
+
+    EXPECT_FALSE(mukki::SceneJson::Parse(
+        R"({"terrain": {"waterLevel": 2.0}})",
+        base,
+        scene,
+        error));
 }
 
 TEST(SceneJson, SceneSettingsAreOptional)
@@ -376,12 +433,21 @@ TEST(SceneJson, SceneSettingsAreOptional)
 
     EXPECT_FALSE(scene.hasEnvironment);
     EXPECT_FALSE(scene.hasClouds);
+    EXPECT_FALSE(scene.terrain.enabled);
     EXPECT_TRUE(scene.playerPlane.empty());
 
     const std::string serialized = mukki::SceneJson::Serialize(scene);
     EXPECT_EQ(serialized.find("\"environment\""), std::string::npos);
     EXPECT_EQ(serialized.find("\"clouds\""), std::string::npos);
+    EXPECT_EQ(serialized.find("\"terrain\""), std::string::npos);
     EXPECT_EQ(serialized.find("\"playerPlane\""), std::string::npos);
+
+    mukki::SceneDescription enabled{};
+    ASSERT_TRUE(mukki::SceneJson::Parse(R"({"terrain": {}})", TestBaseDirectory(), enabled, error))
+        << error;
+    EXPECT_TRUE(enabled.terrain.enabled);
+    EXPECT_EQ(enabled.terrain.settings.resolution, mukki::TerrainSettings{}.resolution);
+    EXPECT_TRUE(enabled.terrain.collision);
 }
 
 } // namespace

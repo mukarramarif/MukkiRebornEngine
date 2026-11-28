@@ -9,6 +9,8 @@
 #include "Renderer/Meshlets/MeshletBuilder.h"
 #include "Renderer/RHI/Device.h"
 #include "Scene/SceneDescription.h"
+#include "Terrain/TerrainGenerator.h"
+#include "Terrain/TerrainMesh.h"
 #include "Utilities/Assert.h"
 #include "Utilities/Log.h"
 #include "Utilities/PathUtils.h"
@@ -24,6 +26,7 @@
 #include <future>
 #include <iterator>
 #include <string>
+#include <utility>
 
 #include <glm/ext/matrix_transform.hpp>
 #include <glm/geometric.hpp>
@@ -531,7 +534,8 @@ void DeferredRenderer::Shutdown()
     m_geometryDataBuffers.clear();
     m_geometryData.clear();
     m_objectDataBuffers.clear();
-    m_previousModels.clear();
+    m_historyViewProjections.clear();
+    m_historyModels.clear();
     m_planeBlas.reset();
     m_tlasInstanceCounts.clear();
     m_blasDirty = false;
@@ -600,6 +604,7 @@ void DeferredRenderer::Shutdown()
     m_cloudCurlNoise.reset();
     m_cloudWeatherMap.reset();
     m_cloudSampler.reset();
+    m_cloudClampSampler.reset();
     m_cloudEmpty.reset();
     m_cloudUniformBuffers.clear();
     m_cloudSets.clear();
@@ -712,6 +717,36 @@ bool DeferredRenderer::LoadModel(const std::filesystem::path& path)
     return true;
 }
 
+bool DeferredRenderer::LoadGeneratedModel(std::string name, GltfModel model)
+{
+    MRE_ASSERT(
+        m_initialized,
+        "DeferredRenderer::LoadGeneratedModel called before DeferredRenderer::Init");
+    MRE_ASSERT(m_device != nullptr, "DeferredRenderer requires a device");
+
+    if (model.primitives.empty())
+    {
+        MRE_WARN("Generated model '{}' has no primitives", name);
+        return false;
+    }
+
+    // UnloadModel also cancels a pending asynchronous glTF load so it cannot replace the
+    // generated geometry when it finishes.
+    UnloadModel();
+
+    const std::optional<std::size_t> modelIndex = UploadModel(
+        std::filesystem::path{std::move(name)},
+        model,
+        false);
+    if (!modelIndex.has_value())
+    {
+        return false;
+    }
+
+    AddModelInstance(*modelIndex, glm::mat4{1.0f});
+    return true;
+}
+
 bool DeferredRenderer::LoadScene(const SceneDescription& scene)
 {
     MRE_ASSERT(m_initialized, "DeferredRenderer::LoadScene called before DeferredRenderer::Init");
@@ -749,6 +784,39 @@ bool DeferredRenderer::LoadScene(const SceneDescription& scene)
     for (std::size_t index = 0; index < scene.objects.size(); ++index)
     {
         AddModelInstance(modelIndices[index], BuildObjectTransform(scene.objects[index]));
+    }
+
+    if (scene.terrain.enabled)
+    {
+        TerrainHeightfield heightfield = GenerateTerrain(scene.terrain.settings);
+        if (heightfield.Empty())
+        {
+            MRE_ERROR("Failed to generate the terrain for scene '{}'", scene.name);
+            return false;
+        }
+
+        GltfModel terrainModel = BuildTerrainModel(heightfield);
+        const std::optional<std::size_t> terrainModelIndex = UploadModel(
+            std::filesystem::path{"terrain"},
+            terrainModel,
+            false);
+
+        if (!terrainModelIndex.has_value())
+        {
+            MRE_ERROR("Failed to upload the terrain for scene '{}'", scene.name);
+            m_sceneTerrain.reset();
+            return false;
+        }
+
+        // Appended after the scene objects so object indices keep matching SceneDescription::objects.
+        AddModelInstance(*terrainModelIndex, glm::mat4{1.0f});
+        modelIndices.push_back(*terrainModelIndex);
+        m_sceneTerrain = std::move(heightfield);
+        MRE_INFO(
+            "Generated scene terrain '{}' ({} vertices, {:.2f} s)",
+            scene.name,
+            m_sceneTerrain->VertexCount(),
+            m_sceneTerrain->stats.generationSeconds);
     }
 
     m_modelName = scene.name;
@@ -811,7 +879,10 @@ bool DeferredRenderer::PollModelLoad()
     return true;
 }
 
-std::optional<std::size_t> DeferredRenderer::UploadModel(const std::filesystem::path& path, GltfModel& model)
+std::optional<std::size_t> DeferredRenderer::UploadModel(
+    const std::filesystem::path& path,
+    GltfModel& model,
+    bool applyFit)
 {
     MRE_PROFILE_ZONE_N("UploadModel");
     MRE_ASSERT(m_device != nullptr, "DeferredRenderer requires a device");
@@ -821,18 +892,25 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(const std::filesystem::
     resources->vertexCount = model.vertexCount;
     resources->triangleCount = model.triangleCount;
 
-    const glm::vec3 center = (model.minBounds + model.maxBounds) * 0.5f;
-    const glm::vec3 extent = model.maxBounds - model.minBounds;
-    const float maxExtent = std::max({extent.x, extent.y, extent.z});
-    const float scale = maxExtent > 0.0f ? 2.5f / maxExtent : 1.0f;
-    const float lift = (center.y - model.minBounds.y) * scale;
+    glm::mat4 fit{1.0f};
+    glm::vec3 fittedMin = model.minBounds;
+    glm::vec3 fittedMax = model.maxBounds;
+    if (applyFit)
+    {
+        const glm::vec3 center = (model.minBounds + model.maxBounds) * 0.5f;
+        const glm::vec3 extent = model.maxBounds - model.minBounds;
+        const float maxExtent = std::max({extent.x, extent.y, extent.z});
+        const float scale = maxExtent > 0.0f ? 2.5f / maxExtent : 1.0f;
+        const float lift = (center.y - model.minBounds.y) * scale;
 
-    const glm::mat4 fit = glm::translate(glm::mat4{1.0f}, glm::vec3{0.0f, lift, 0.0f}) *
-                          glm::scale(glm::mat4{1.0f}, glm::vec3{scale}) *
-                          glm::translate(glm::mat4{1.0f}, -center);
+        fit = glm::translate(glm::mat4{1.0f}, glm::vec3{0.0f, lift, 0.0f}) *
+              glm::scale(glm::mat4{1.0f}, glm::vec3{scale}) *
+              glm::translate(glm::mat4{1.0f}, -center);
 
-    const glm::vec3 fittedMin = glm::vec3{fit * glm::vec4{model.minBounds, 1.0f}};
-    const glm::vec3 fittedMax = glm::vec3{fit * glm::vec4{model.maxBounds, 1.0f}};
+        fittedMin = glm::vec3{fit * glm::vec4{model.minBounds, 1.0f}};
+        fittedMax = glm::vec3{fit * glm::vec4{model.maxBounds, 1.0f}};
+    }
+
     resources->fitMatrix = fit;
     resources->fittedBounds.center = (fittedMin + fittedMax) * 0.5f;
     resources->fittedBounds.radius = glm::length(fittedMax - fittedMin) * 0.5f;
@@ -2127,6 +2205,7 @@ void DeferredRenderer::ClearModels()
 {
     m_modelCache.clear();
     m_models.clear();
+    m_sceneTerrain.reset();
     m_blasDirty = true;
     m_hasSssMaterials = false;
     m_meshletCount = 0;
@@ -2223,18 +2302,24 @@ void DeferredRenderer::UpdateObjectData(std::uint32_t frameIndex)
         return;
     }
 
-    if (m_previousModels.size() != itemCount)
+    if (m_historyModels.size() <= frameIndex)
+    {
+        m_historyModels.resize(frameIndex + 1u);
+    }
+    std::vector<glm::mat4>& historyModels = m_historyModels[frameIndex];
+
+    if (historyModels.size() != itemCount)
     {
         // Draw items were added or removed: assume no motion for one frame.
-        m_previousModels.clear();
-        m_previousModels.reserve(itemCount);
+        historyModels.clear();
+        historyModels.reserve(itemCount);
         for (const DrawItem& item : m_sceneDrawItems)
         {
-            m_previousModels.push_back(item.pushConstants.model);
+            historyModels.push_back(item.pushConstants.model);
         }
         for (const DrawItem& item : m_modelDrawItems)
         {
-            m_previousModels.push_back(item.pushConstants.model);
+            historyModels.push_back(item.pushConstants.model);
         }
     }
 
@@ -2244,8 +2329,8 @@ void DeferredRenderer::UpdateObjectData(std::uint32_t frameIndex)
     meshDraws.resize(itemCount);
 
     std::size_t index = 0;
-    const auto updateItem = [this, &objectData, &meshDraws, &index](DrawItem& item) {
-        objectData[index].previousModel = m_previousModels[index];
+    const auto updateItem = [&objectData, &meshDraws, &historyModels, &index](DrawItem& item) {
+        objectData[index].previousModel = historyModels[index];
         objectData[index].specular = item.specular;
         objectData[index].specularTextureIndices = item.specularTextureIndices;
         objectData[index].specularSamplerIndices = item.specularSamplerIndices;
@@ -2276,7 +2361,7 @@ void DeferredRenderer::UpdateObjectData(std::uint32_t frameIndex)
         meshDraws[index].vertexBufferIndex = item.vertexBufferIndex;
         meshDraws[index].meshletBufferIndex = item.meshletBufferIndex;
         meshDraws[index].compactedOffset = item.compactedOffset;
-        m_previousModels[index] = item.pushConstants.model;
+        historyModels[index] = item.pushConstants.model;
         ++index;
     };
 
@@ -2944,6 +3029,19 @@ bool DeferredRenderer::CreateCloudResources(rhi::Device& device)
         }
     }
 
+    if (m_cloudClampSampler == nullptr)
+    {
+        rhi::SamplerDesc samplerDesc{};
+        samplerDesc.addressModeU = rhi::AddressMode::ClampToEdge;
+        samplerDesc.addressModeV = rhi::AddressMode::ClampToEdge;
+        m_cloudClampSampler = device.CreateSampler(samplerDesc);
+        if (m_cloudClampSampler == nullptr)
+        {
+            MRE_CRITICAL("Failed to create the cloud clamp sampler");
+            return false;
+        }
+    }
+
     const auto createEmpty = [&device]() {
         const std::array<std::uint16_t, 4> emptyPixel{0u, 0u, 0u, 0x3C00u}; // 0,0,0,1 in half
         const rhi::TextureDesc desc{
@@ -3018,7 +3116,8 @@ bool DeferredRenderer::CreateCloudResources(rhi::Device& device)
         m_cloudDistance.push_back(createStorage(m_cloudWidth, m_cloudHeight, rhi::Format::R16Sfloat));
         m_cloudMask.push_back(createStorage(m_cloudWidth, m_cloudHeight, rhi::Format::R16Sfloat));
         m_cloudFull.push_back(createStorage(fullWidth, fullHeight, rhi::Format::R16G16B16A16Sfloat));
-        m_cloudGodRays.push_back(createStorage(m_cloudWidth, m_cloudHeight, rhi::Format::R16G16B16A16Sfloat));
+        m_cloudGodRays.push_back(
+            createStorage(fullWidth, fullHeight, rhi::Format::R16G16B16A16Sfloat));
 
         std::array<std::unique_ptr<rhi::Texture>, 2> history{};
         std::array<std::unique_ptr<rhi::Texture>, 2> historyDistance{};
@@ -3057,7 +3156,10 @@ bool DeferredRenderer::CreateCloudResources(rhi::Device& device)
     return true;
 }
 
-void DeferredRenderer::UpdateCloudUniform(std::uint32_t frameIndex, const FrameView& view)
+void DeferredRenderer::UpdateCloudUniform(
+    std::uint32_t frameIndex,
+    const FrameView& view,
+    const glm::mat4& historyViewProjection)
 {
     if (frameIndex >= m_cloudUniformBuffers.size() || m_cloudUniformBuffers[frameIndex] == nullptr)
     {
@@ -3065,7 +3167,7 @@ void DeferredRenderer::UpdateCloudUniform(std::uint32_t frameIndex, const FrameV
     }
 
     m_cloudUniform.inverseViewProjection = glm::inverse(view.viewProjection);
-    m_cloudUniform.previousViewProjection = view.previousViewProjection;
+    m_cloudUniform.previousViewProjection = historyViewProjection;
     m_cloudUniform.viewProjection = view.viewProjection;
     m_cloudUniform.cameraPosition = glm::vec4{view.position, 1.0f};
     m_cloudUniform.screenSize = glm::vec4{
@@ -3179,10 +3281,14 @@ void DeferredRenderer::RecordCloudPasses(rhi::CommandList& commandList, std::uin
     godRay.BindTexture(1, *m_cloudMask[frameIndex], 0u);
     godRay.BindTexture(2, *m_cloudHistoryMask[frameIndex][nextParity], 0u);
     godRay.BindStorageImage(3, *m_cloudGodRays[frameIndex]);
+    godRay.BindSampler(4, *m_cloudClampSampler);
 
     commandList.BindPipeline(*m_cloudGodRayPipeline);
     commandList.BindDescriptorSet(0, godRay);
-    commandList.Dispatch((m_cloudWidth + 7) / 8, (m_cloudHeight + 7) / 8, 1);
+    commandList.Dispatch(
+        (m_gbuffer.GetWidth() + 7) / 8,
+        (m_gbuffer.GetHeight() + 7) / 8,
+        1);
     commandList.ShaderMemoryBarrier(rhi::ShaderStageMask::Compute, rhi::ShaderStageMask::Compute);
 
     rhi::DescriptorSet& upsample = *m_cloudUpsampleSets[frameIndex];
@@ -3205,7 +3311,10 @@ void DeferredRenderer::RecordCloudPasses(rhi::CommandList& commandList, std::uin
     m_cloudHistoryValid[frameIndex] = true;
 }
 
-void DeferredRenderer::UpdateGiUniform(std::uint32_t frameIndex, const FrameView& view)
+void DeferredRenderer::UpdateGiUniform(
+    std::uint32_t frameIndex,
+    const FrameView& view,
+    const glm::mat4& historyViewProjection)
 {
     if (m_gi.size() <= frameIndex)
     {
@@ -3227,7 +3336,7 @@ void DeferredRenderer::UpdateGiUniform(std::uint32_t frameIndex, const FrameView
 
     m_giUniform = GiUniform{};
     m_giUniform.inverseViewProjection = glm::inverse(view.viewProjection);
-    m_giUniform.previousViewProjection = view.previousViewProjection;
+    m_giUniform.previousViewProjection = historyViewProjection;
     m_giUniform.viewProjection = view.viewProjection;
     m_giUniform.screenSize = glm::vec4{
         static_cast<float>(m_gbuffer.GetWidth()),
@@ -3359,10 +3468,8 @@ void DeferredRenderer::BindGiDescriptors(std::uint32_t frameIndex)
     gi.traceSet->BindStorageImage(6, *gi.diffuseNoisy);
     gi.traceSet->BindStorageImage(7, *gi.specularNoisy);
     gi.traceSet->BindStorageImage(8, *gi.hitDistance);
-    gi.traceSet->BindTexture(
-        9,
-        m_rtSunShadowMask != nullptr ? *m_rtSunShadowMask : *m_whiteTexture,
-        0u);
+    const rhi::Texture* sunMask = CurrentRtSunShadowMask(frameIndex);
+    gi.traceSet->BindTexture(9, sunMask != nullptr ? *sunMask : *m_whiteTexture, 0u);
     if (frameIndex < m_giLightBuffers.size() && m_giLightBuffers[frameIndex] != nullptr)
     {
         gi.traceSet->BindBuffer(13, *m_giLightBuffers[frameIndex]);
@@ -3937,16 +4044,19 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
     if (m_compositePipeline != nullptr && m_compositeSet != nullptr)
     {
         CompositePushConstants composite{};
-        const bool passthrough = m_clusterDebugView || m_meshletDebugView;
-        const bool useSharpSource = !IsSssActive();
-        const float strength = passthrough ? 0.0f
-                                           : (useSharpSource ? 1.0f
-                                                             : std::max(m_sssSettings.strength, 0.0f));
+        // Cluster-heatmap and meshlet debug views are already display referred, so the composite
+        // must not tone map them. The GI-only view is linear and is tone mapped normally.
+        const bool passthrough = m_clusterDebugView || m_meshletDebugView || m_shadowDebugView;
+        // The screen-space blur target is only written when subsurface materials are present. In
+        // the GI-only view and without SSS materials the composite must not sample it at all.
+        const float strength = (passthrough || m_giDebugView || !IsSssActive())
+                                   ? 0.0f
+                                   : std::max(m_sssSettings.strength, 0.0f);
         composite.params = glm::vec4{
             strength,
             static_cast<float>(m_sssSettings.debugView),
-            useSharpSource ? 1.0f : 0.0f,
-            passthrough ? 1.0f : 0.0f};
+            passthrough ? 1.0f : 0.0f,
+            0.0f};
         commandList.BindPipeline(*m_compositePipeline);
         commandList.BindDescriptorSet(0, *m_compositeSet);
         commandList.SetPushConstants(
@@ -5202,10 +5312,8 @@ void DeferredRenderer::CreateLightingSets(rhi::Device& device)
         }
         MRE_ASSERT(!m_gi.empty(), "GI resources must exist before creating the lighting sets");
         lightingSet->BindTexture(12, *m_gi[frame].indirect, 0u);
-        lightingSet->BindTexture(
-            13,
-            m_rtSunShadowMask != nullptr ? *m_rtSunShadowMask : *m_whiteTexture,
-            0u);
+        const rhi::Texture* sunMask = CurrentRtSunShadowMask(frame);
+        lightingSet->BindTexture(13, sunMask != nullptr ? *sunMask : *m_whiteTexture, 0u);
         lightingSet->BindStorageBuffer(
             14,
             m_giProbeBuffer != nullptr ? *m_giProbeBuffer : *m_giProbeDummyBuffer);
@@ -5222,15 +5330,16 @@ void DeferredRenderer::CreateLightingSets(rhi::Device& device)
         lightingSet->BindTexture(20, m_gbuffer.GetMotion(), 0u);
         lightingSet->BindTexture(21, *m_brdfLut, 0u);
         lightingSet->BindSampler(22, *m_brdfLutSampler);
-        // Clouds: the sky branch samples the full-res scattering/transmittance texture.
+        // Clouds: the sky branch samples the full-res scattering/transmittance texture and the
+        // full-res god rays. Both are screen-space, so clamp instead of wrapping at the edges.
         const bool cloudReady = IsCloudActive() && frame < m_cloudFull.size() &&
                                 m_cloudFull[frame] != nullptr && m_cloudEmpty != nullptr &&
-                                m_cloudSampler != nullptr;
+                                m_cloudClampSampler != nullptr;
         lightingSet->BindTexture(
             23,
             cloudReady ? *m_cloudFull[frame] : *m_cloudEmpty,
             0u);
-        lightingSet->BindSampler(24, *m_cloudSampler);
+        lightingSet->BindSampler(24, *m_cloudClampSampler);
         const bool godRayReady = cloudReady && frame < m_cloudGodRays.size() &&
                                  m_cloudGodRays[frame] != nullptr;
         lightingSet->BindTexture(
@@ -5570,6 +5679,13 @@ void DeferredRenderer::CreateMeshletResources(rhi::Device& device)
 
 void DeferredRenderer::SetLights(std::span<const Light> lights)
 {
+    // Capture the sun that drives the ray traced shadow mask before replacing the array.
+    const Light* previousSun = FindShadowLight();
+    const bool hadSun = previousSun != nullptr;
+    const glm::vec3 previousDirection = hadSun ? previousSun->direction : glm::vec3{0.0f};
+    const glm::vec3 previousColor = hadSun ? previousSun->color : glm::vec3{0.0f};
+    const float previousIntensity = hadSun ? previousSun->intensity : 0.0f;
+
     m_lights.assign(lights.begin(), lights.end());
     if (m_lights.size() > kMaxLights)
     {
@@ -5577,6 +5693,20 @@ void DeferredRenderer::SetLights(std::span<const Light> lights)
             "Scene registered {} lights, but only the first {} are rendered",
             m_lights.size(),
             kMaxLights);
+    }
+
+    const Light* currentSun = FindShadowLight();
+    const bool sunChanged =
+        (currentSun != nullptr) != hadSun ||
+        (currentSun != nullptr &&
+         (currentSun->direction != previousDirection || currentSun->color != previousColor ||
+          currentSun->intensity != previousIntensity));
+    if (sunChanged)
+    {
+        for (std::size_t frame = 0; frame < m_rtShadowHistoryValid.size(); ++frame)
+        {
+            m_rtShadowHistoryValid[frame] = false;
+        }
     }
 }
 
@@ -5614,6 +5744,15 @@ void DeferredRenderer::UpdateUniforms(std::uint32_t frameIndex, const FrameView&
 {
     MRE_ASSERT(frameIndex < m_uniformBuffers.size(), "Frame index out of range");
     MRE_ASSERT(frameIndex < m_lightBuffers.size(), "Frame index out of range");
+
+    // Temporal history textures are per frame slot: the slot's history was produced the last time
+    // the slot rendered (`framesInFlight` frames ago). Reproject with the view-projection recorded
+    // then, otherwise every temporal pass is off by one frame while the camera moves.
+    if (m_historyViewProjections.size() <= frameIndex)
+    {
+        m_historyViewProjections.resize(frameIndex + 1u, view.previousViewProjection);
+    }
+    const glm::mat4 historyViewProjection = m_historyViewProjections[frameIndex];
 
     const float tanHalfFovY = std::abs(view.projection[1][1]) > 0.0f
         ? 1.0f / std::abs(view.projection[1][1])
@@ -5664,7 +5803,7 @@ void DeferredRenderer::UpdateUniforms(std::uint32_t frameIndex, const FrameView&
     }
 
     m_sceneUniform.viewProjection = view.viewProjection;
-    m_sceneUniform.previousViewProjection = view.previousViewProjection;
+    m_sceneUniform.previousViewProjection = historyViewProjection;
     m_sceneUniform.view = view.view;
     m_sceneUniform.inverseViewProjection = glm::inverse(view.viewProjection);
     m_sceneUniform.cameraPosition = glm::vec4{view.position, 1.0f};
@@ -5699,9 +5838,12 @@ void DeferredRenderer::UpdateUniforms(std::uint32_t frameIndex, const FrameView&
         static_cast<float>(m_gbuffer.GetWidth()),
         static_cast<float>(m_gbuffer.GetHeight()),
         // z: debug view selection (0 = lit, 1 = cluster light count heatmap, 2 = GI only,
-        // 3 = per-meshlet colors).
-        m_meshletDebugView ? 3.0f
-                           : (m_giDebugView ? 2.0f : (m_clusterDebugView ? 1.0f : 0.0f)),
+        // 3 = per-meshlet colors, 4 = RT sun shadow mask).
+        m_meshletDebugView
+            ? 3.0f
+            : (m_giDebugView
+                   ? 2.0f
+                   : (m_clusterDebugView ? 1.0f : (m_shadowDebugView ? 4.0f : 0.0f))),
         IsPerPixelGiActive() ? 1.0f : 0.0f};
     // ambientColor.w carries the active GI probe count to the lighting pass (0 disables them).
     m_sceneUniform.ambientColor.w =
@@ -5760,9 +5902,12 @@ void DeferredRenderer::UpdateUniforms(std::uint32_t frameIndex, const FrameView&
         m_zeroClusterCounts.size() * sizeof(std::uint32_t));
 
     UpdateShadowUniforms(frameIndex, view);
-    UpdateGiUniform(frameIndex, view);
-    UpdateCloudUniform(frameIndex, view);
-    UpdateRtShadowUniform(frameIndex);
+    UpdateGiUniform(frameIndex, view, historyViewProjection);
+    UpdateCloudUniform(frameIndex, view, historyViewProjection);
+    UpdateRtShadowUniform(frameIndex, view);
+
+    // Record the transform for the next use of this frame slot.
+    m_historyViewProjections[frameIndex] = view.viewProjection;
 }
 
 const Light* DeferredRenderer::FindShadowLight() const
@@ -5835,33 +5980,61 @@ bool DeferredRenderer::IsRtShadowActive() const
 {
     return m_shadowSettings.rtSunShadows && m_shadowSettings.enabled &&
            m_device != nullptr && m_device->IsRayTracingSupported() &&
-           m_rtShadowPipeline != nullptr && m_rtSunShadowMask != nullptr &&
-           FindShadowLight() != nullptr;
+           m_rtShadowPipeline != nullptr && !m_rtSunShadowMasks.empty() &&
+           m_rtSunShadowMasks[0][0] != nullptr && FindShadowLight() != nullptr;
+}
+
+rhi::Texture* DeferredRenderer::CurrentRtSunShadowMask(std::uint32_t frameIndex) const
+{
+    if (frameIndex >= m_rtSunShadowMasks.size() ||
+        frameIndex >= m_rtShadowHistoryParity.size())
+    {
+        return nullptr;
+    }
+    const std::uint32_t parity = m_rtShadowHistoryParity[frameIndex];
+    return parity < m_rtSunShadowMasks[frameIndex].size()
+               ? m_rtSunShadowMasks[frameIndex][parity].get()
+               : nullptr;
 }
 
 bool DeferredRenderer::CreateRtShadowResources(rhi::Device& device)
 {
     m_rtShadowUniformBuffers.clear();
     m_rtShadowSets.clear();
-    m_rtSunShadowMask.reset();
+    m_rtSunShadowMasks.clear();
+    m_rtShadowHistoryParity.clear();
+    m_rtShadowHistoryValid.clear();
 
     if (!device.IsRayTracingSupported() || m_rtShadowPipeline == nullptr)
     {
         return true;
     }
 
-    m_rtSunShadowMask = device.CreateTexture(rhi::TextureDesc{
-        m_gbuffer.GetWidth(),
-        m_gbuffer.GetHeight(),
-        rhi::Format::R16Sfloat,
-        rhi::TextureUsage::Storage});
-    if (m_rtSunShadowMask == nullptr)
+    const std::uint32_t framesInFlight = device.GetFramesInFlight();
+    m_rtSunShadowMasks.reserve(framesInFlight);
+    m_rtShadowHistoryParity.reserve(framesInFlight);
+    m_rtShadowHistoryValid.reserve(framesInFlight);
+    for (std::uint32_t frame = 0; frame < framesInFlight; ++frame)
     {
-        MRE_CRITICAL("Failed to create the ray traced sun shadow mask");
-        return false;
+        std::array<std::unique_ptr<rhi::Texture>, 2> masks{};
+        for (std::uint32_t parity = 0; parity < 2; ++parity)
+        {
+            masks[parity] = device.CreateTexture(rhi::TextureDesc{
+                m_gbuffer.GetWidth(),
+                m_gbuffer.GetHeight(),
+                rhi::Format::R16Sfloat,
+                rhi::TextureUsage::Storage});
+            if (masks[parity] == nullptr)
+            {
+                MRE_CRITICAL("Failed to create the ray traced sun shadow mask");
+                return false;
+            }
+        }
+        m_rtSunShadowMasks.push_back(std::move(masks));
+        m_rtShadowHistoryParity.push_back(0u);
+        m_rtShadowHistoryValid.push_back(false);
     }
 
-    const std::uint32_t framesInFlight = device.GetFramesInFlight();
     m_rtShadowUniformBuffers.reserve(framesInFlight);
     m_rtShadowSets.reserve(framesInFlight);
     for (std::uint32_t frame = 0; frame < framesInFlight; ++frame)
@@ -5882,7 +6055,9 @@ bool DeferredRenderer::CreateRtShadowResources(rhi::Device& device)
     return true;
 }
 
-void DeferredRenderer::UpdateRtShadowUniform(std::uint32_t frameIndex)
+void DeferredRenderer::UpdateRtShadowUniform(
+    std::uint32_t frameIndex,
+    const FrameView& view)
 {
     if (m_rtShadowSets.size() <= frameIndex || !IsRtShadowActive())
     {
@@ -5898,6 +6073,10 @@ void DeferredRenderer::UpdateRtShadowUniform(std::uint32_t frameIndex)
     const float length = glm::length(sun->direction);
     const glm::vec3 direction = length > 1e-4f ? -sun->direction / length : glm::vec3{0.0f, -1.0f, 0.0f};
 
+    // The mask traces from the surface reconstructed from the float depth buffer; the half-float
+    // G-buffer position is only used for the sky test because its precision (~1 m at terrain
+    // scale) would produce self-intersection acne in the shadow rays.
+    m_rtShadowUniform.inverseViewProjection = glm::inverse(view.viewProjection);
     m_rtShadowUniform.screenSize = glm::vec4{
         static_cast<float>(m_gbuffer.GetWidth()),
         static_cast<float>(m_gbuffer.GetHeight()),
@@ -5909,26 +6088,56 @@ void DeferredRenderer::UpdateRtShadowUniform(std::uint32_t frameIndex)
         m_shadowSettings.rtSunAngularRadiusDegrees * 3.14159265358979323846f / 180.0f,
         static_cast<float>(m_giFrameCounter),
         std::max(m_shadowSettings.normalBias, 0.0f)};
+    const bool historyValid =
+        frameIndex < m_rtShadowHistoryValid.size() && m_rtShadowHistoryValid[frameIndex];
+    m_rtShadowUniform.temporalParams = glm::vec4{
+        // Exponential blend toward the new trace; the accumulated mask is what the lighting pass
+        // samples, so penumbra noise converges instead of re-randomising while the camera moves.
+        0.15f,
+        historyValid ? 0.0f : 1.0f,
+        m_shadowSettings.rtShadowAccumulation ? 1.0f : 0.0f,
+        0.0f};
 
     m_rtShadowUniformBuffers[frameIndex]->Write(&m_rtShadowUniform, sizeof(RtShadowUniform));
 }
 
 void DeferredRenderer::RecordRtShadowPass(rhi::CommandList& commandList, std::uint32_t frameIndex)
 {
-    if (!IsRtShadowActive() || m_rtShadowSets.size() <= frameIndex)
+    if (!IsRtShadowActive() || m_rtShadowSets.size() <= frameIndex ||
+        m_rtSunShadowMasks.size() <= frameIndex ||
+        m_rtShadowHistoryParity.size() <= frameIndex)
     {
+        // Skipping the pass means this slot's history no longer matches the frame it was captured
+        // for; reset it so re-enabling converges from the current trace.
+        if (frameIndex < m_rtShadowHistoryValid.size())
+        {
+            m_rtShadowHistoryValid[frameIndex] = false;
+        }
         return;
     }
 
-    // Bind after the G-buffer pass so the position/normal textures are shader readable.
-    m_rtShadowSets[frameIndex]->BindAccelerationStructure(1, *m_tlas[frameIndex]);
-    m_rtShadowSets[frameIndex]->BindTexture(2, m_gbuffer.GetPosition(), 0u);
-    m_rtShadowSets[frameIndex]->BindTexture(3, m_gbuffer.GetNormal(), 0u);
-    m_rtShadowSets[frameIndex]->BindStorageImage(4, *m_rtSunShadowMask);
+    const std::uint32_t historyParity = m_rtShadowHistoryParity[frameIndex];
+    const std::uint32_t writeParity = historyParity ^ 1u;
+    if (m_rtSunShadowMasks[frameIndex][historyParity] == nullptr ||
+        m_rtSunShadowMasks[frameIndex][writeParity] == nullptr)
+    {
+        m_rtShadowHistoryValid[frameIndex] = false;
+        return;
+    }
+
+    // Bind after the G-buffer pass so the position/normal/motion/depth textures are shader readable.
+    rhi::DescriptorSet& set = *m_rtShadowSets[frameIndex];
+    set.BindAccelerationStructure(1, *m_tlas[frameIndex]);
+    set.BindTexture(2, m_gbuffer.GetPosition(), 0u);
+    set.BindTexture(3, m_gbuffer.GetNormal(), 0u);
+    set.BindStorageImage(4, *m_rtSunShadowMasks[frameIndex][writeParity]);
+    set.BindTexture(5, *m_rtSunShadowMasks[frameIndex][historyParity], 0u);
+    set.BindTexture(6, m_gbuffer.GetMotion(), 0u);
+    set.BindTexture(7, m_gbuffer.GetDepth(), 0u);
 
     commandList.BeginGpuZone("RtSunShadows");
     commandList.BindPipeline(*m_rtShadowPipeline);
-    commandList.BindDescriptorSet(0, *m_rtShadowSets[frameIndex]);
+    commandList.BindDescriptorSet(0, set);
     commandList.Dispatch(
         (m_gbuffer.GetWidth() + 7) / 8,
         (m_gbuffer.GetHeight() + 7) / 8,
@@ -5938,6 +6147,18 @@ void DeferredRenderer::RecordRtShadowPass(rhi::CommandList& commandList, std::ui
         rhi::ShaderStageMask::Compute,
         rhi::ShaderStageMask::FragmentCompute);
     commandList.EndGpuZone();
+
+    // Publish the accumulated mask: the GI and lighting passes later this frame sample the new
+    // parity. The lighting set is updated per frame because the parity flips every use.
+    m_rtShadowHistoryParity[frameIndex] = writeParity;
+    m_rtShadowHistoryValid[frameIndex] = true;
+    if (frameIndex < m_lightingSets.size() && m_lightingSets[frameIndex] != nullptr)
+    {
+        m_lightingSets[frameIndex]->BindTexture(
+            13,
+            *m_rtSunShadowMasks[frameIndex][writeParity],
+            0u);
+    }
 }
 
 bool DeferredRenderer::IsProbeGiActive() const
@@ -6256,10 +6477,8 @@ void DeferredRenderer::RecordGiProbes(rhi::CommandList& commandList, std::uint32
     set.BindTexture(4, *m_whiteTexture, 0u);
     set.BindStorageBuffer(5, *m_giProbeBuffer);
     set.BindStorageBuffer(6, *m_giProbeBuffer);
-    set.BindTexture(
-        9,
-        m_rtSunShadowMask != nullptr ? *m_rtSunShadowMask : *m_whiteTexture,
-        0u);
+    const rhi::Texture* sunMask = CurrentRtSunShadowMask(frameIndex);
+    set.BindTexture(9, sunMask != nullptr ? *sunMask : *m_whiteTexture, 0u);
     if (frameIndex < m_giLightBuffers.size() && m_giLightBuffers[frameIndex] != nullptr)
     {
         set.BindBuffer(13, *m_giLightBuffers[frameIndex]);
@@ -6296,10 +6515,8 @@ void DeferredRenderer::BindReflectionDescriptors(std::uint32_t frameIndex)
     gi.reflectionTraceSet->BindStorageImage(6, *gi.reflectionNoisy);
     gi.reflectionTraceSet->BindStorageImage(7, *gi.reflectionHitDistance);
     gi.reflectionTraceSet->BindTexture(8, m_gbuffer.GetAlbedo(), 0u);
-    gi.reflectionTraceSet->BindTexture(
-        9,
-        m_rtSunShadowMask != nullptr ? *m_rtSunShadowMask : *m_whiteTexture,
-        0u);
+    const rhi::Texture* sunMask = CurrentRtSunShadowMask(frameIndex);
+    gi.reflectionTraceSet->BindTexture(9, sunMask != nullptr ? *sunMask : *m_whiteTexture, 0u);
     gi.reflectionTraceSet->BindTexture(10, m_gbuffer.GetSpecularF0(), 0u);
     gi.reflectionTraceSet->BindTexture(11, m_gbuffer.GetTransmission(), 0u);
     gi.reflectionTraceSet->BindTexture(12, m_gbuffer.GetAttenuation(), 0u);

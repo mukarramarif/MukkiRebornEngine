@@ -349,6 +349,13 @@ LightingOutput MakeOutput(float3 color, float3 subsurface, float subsurfaceCover
 [shader("fragment")]
 LightingOutput fragmentMain(VertexOutput input)
 {
+    // Ray traced sun shadow mask debug view (0 = occluded, 1 = lit).
+    if (gScene.screenSize.z > 3.5)
+    {
+        const float visibility = gRtSunShadow.Load(int3(int2(input.position.xy), 0)).r;
+        return MakeOutput(float3(visibility, visibility, visibility), float3(0.0), 0.0);
+    }
+
     const float4 albedoMetalness = gAlbedo.Sample(input.uv);
     const float4 normalRoughness = gNormal.Sample(input.uv);
     const float4 worldPosition = gPosition.Sample(input.uv);
@@ -386,7 +393,7 @@ LightingOutput fragmentMain(VertexOutput input)
     const float3 albedo = albedoMetalness.rgb;
     // Meshlet debug view: the G-buffer albedo carries the per-meshlet color written by the mesh
     // shader; skip all lighting so the colors stay readable.
-    if (gScene.screenSize.z > 2.5)
+    if (gScene.screenSize.z > 2.5 && gScene.screenSize.z < 3.5)
     {
         return MakeOutput(albedo, float3(0.0), 0.0);
     }

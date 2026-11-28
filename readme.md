@@ -115,18 +115,26 @@ copied next to the executable automatically.
 
 Pass `--frames N` to run a fixed number of frames and exit (used for smoke testing). Pass
 `--model <path>` to load a specific glTF/GLB file instead of the default scene, `--scene <path>`
-to load a JSON scene (compiled to bytecode next to the executable, see [Scenes](#scenes)), or
+to load a JSON scene (compiled to bytecode next to the executable, see [Scenes](#scenes)),
 `--env <path>` to use a Radiance `.hdr` equirectangular environment map for the image based
-lighting (a sample lives in `AssetLibrary/lakeside_sunrise_2k.hdr`).
+lighting (a sample lives in `AssetLibrary/lakeside_sunrise_2k.hdr`), or `--terrain` to generate
+and display the default procedural terrain at startup. `--shadow-mask` shows the accumulated ray
+traced sun visibility mask and `--static-camera` freezes the free camera (temporal diagnostics).
 
 Controls: `WASD`/`QE` to move, mouse to look, `Shift` to move faster, `Tab` to toggle the cursor for
 UI interaction (or hold `Left Alt`), `Esc` to quit.
 
 The sandbox uses a docked ImGui layout persisted next to the executable (`imgui.ini`): `Stats`,
 `Scenes` and `G-buffer` tab together in the left group, while `GI & Lights`, `Objects & Physics`,
-`Volumetrics` (environment + clouds) and `Flight` tab together in the main group. `View -> Reset
-layout` in the `Stats` menu restores the default layout; stale layouts from older window sets are
-rebuilt automatically. glTF objects loaded from a scene are auto-fitted to the ground plane.
+`Volumetrics` (environment + clouds), `Terrain` and `Flight` tab together in the main group. `View
+-> Reset layout` in the `Stats` menu restores the default layout; stale layouts from older window
+sets are rebuilt automatically. glTF objects loaded from a scene are auto-fitted to the ground
+plane.
+
+The `Terrain` window generates seeded PCG landscapes: Perlin-based mountains and greenland, hydraulic
+and thermal erosion, biome classification (water, beach, grassland, forest, rock, snow), and a
+hill-shaded biome preview. Generation runs asynchronously on the job system; `Generate` uploads the
+new mesh and hides the ground plane.
 
 ## Rendering pipeline
 
@@ -297,12 +305,15 @@ A minimal scene:
   environment map (resolved like model paths), and `clouds` overrides the volumetric cloud settings
   (same fields as the `Volumetrics` UI). Scenes without these blocks keep the current renderer
   settings, so `--env` still works for older scenes.
+- The optional root `terrain` block authors a procedural PCG landscape that is generated while the
+  scene loads; see [Procedural terrain](#procedural-terrain).
 - `playerPlane` names the scene object that enters flight mode on load; see the
   [Airplane demo](#airplane-demo).
 - `Sandbox/Scenes/demo.scene.json` is a complete example with 11 glTF objects (including two dynamic
   bodies and one static body) and 10 lights; `Sandbox/Scenes/flight.scene.json` is the playable
-  airplane demo and `Sandbox/Scenes/sss.scene.json` demonstrates subsurface scattering on the
-  Khronos diffuse transmission plant.
+  airplane demo, `Sandbox/Scenes/terrain.scene.json` drops dynamic crates onto procedural terrain
+  and `Sandbox/Scenes/sss.scene.json` demonstrates subsurface scattering on the Khronos diffuse
+  transmission plant.
 
 ### Compiling
 
@@ -330,6 +341,9 @@ then loads only that bytecode:
 
 # any scene JSON
 .\build\windows-debug\Debug\mukki_sandbox.exe --scene C:\scenes\city.scene.json
+
+# procedural terrain with dynamic crates falling onto its heightfield collider
+.\build\windows-debug\Debug\mukki_sandbox.exe --scene Sandbox\Scenes\terrain.scene.json
 
 # smoke test a scene for a fixed number of frames
 .\build\windows-debug\Debug\mukki_sandbox.exe --scene Sandbox\Scenes\demo.scene.json --frames 240
@@ -363,6 +377,8 @@ bottom of the scene bounds.
 ```
 
 - `body` is `none` (default), `static` or `dynamic`; `shape` is `box`, `sphere` or `capsule`.
+  Scenes with terrain additionally get a static heightfield collider when `terrain.collision` is
+  true (the collider uses the generated heights and follows the uniform model scale).
 - With zero `halfExtents`/`radius`/`height` the collider is fitted to the loaded model bounds (a
   single box for boxes, the max extent as radius for spheres/capsules); set them to override.
   `offset` moves the collider in body local space and `density`/`friction`/`restitution` set the
@@ -379,9 +395,51 @@ bottom of the scene bounds.
 - The `Static floor` controls adjust the default ground collider at runtime: enable/disable, top
   surface height (Y), XZ center, half extents and thickness. `Reset floor` fits it to the loaded
   scene bounds again; only the floor collider is recreated while editing so moving bodies keep
-  simulating. The floor is runtime only (not serialized into the scene JSON).
-- Scene files with physics require scene binary version 5+ (`MRES`); older files still load with
-  physics defaults.
+  simulating. The floor is runtime only (not serialized into the scene JSON) and is disabled
+  automatically for terrain scenes with collision.
+- Scene files with physics require scene binary version 5+ (`MRES`); scene terrain requires version
+  8+; older files still load with physics/terrain defaults.
+
+### Procedural terrain
+
+Scenes can author a PCG landscape in the root `terrain` block. The renderer generates it while
+loading the scene (after the glTF objects), appends it as an extra scene instance, and the sandbox
+builds a static Box3D heightfield collider when `collision` is true. The built-in ground plane is
+hidden and the default floor body is disabled so the terrain is the ground.
+
+```json
+{
+  "assetRoot": "../../ThirdParty/glTF-Sample-Models/2.0",
+  "terrain": {
+    "enabled": true,
+    "seed": 2026,
+    "resolution": 192,
+    "sizeMeters": 1200.0,
+    "maxHeightMeters": 420.0,
+    "waterLevel": 0.04,
+    "snowLine": 0.62,
+    "collision": true,
+    "friction": 0.8
+  },
+  "objects": [
+    {
+      "name": "Crate",
+      "model": "Box/glTF/Box.gltf",
+      "position": [0.0, 500.0, 0.0],
+      "physics": { "body": "dynamic", "shape": "box" }
+    }
+  ]
+}
+```
+
+- The block accepts every `TerrainSettings` field exposed in the `Terrain` window; omitted fields use
+  the defaults (`resolution` 256, `sizeMeters` 2048, `maxHeightMeters` 700, ...).
+- `collision` (default `true`) builds the static heightfield collider and `friction` sets its
+  material. Dynamic bodies dropped on the landscape settle on the rendered surface.
+- The landscape is deterministic for a given seed. The scene binary stores only the settings
+  (version 8), not the generated mesh. A scene with terrain and no `playerPlane` frames the
+  landscape on load.
+- `Sandbox/Scenes/terrain.scene.json` drops seven dynamic crates onto the default landscape.
 
 ### Airplane demo
 
@@ -443,8 +501,12 @@ The renderer implements shadow mapping for all light types:
   chain rails and foliage in Sponza cast shaped shadows instead of solid quads.
 - On ray tracing hardware the `Shadows` section can switch the sun to **ray traced sun shadows**
   (`RT shadow samples`, `RT sun angular radius`): a compute pass traces jittered rays from the
-  G-buffer and the lighting pass reads the resulting full-resolution visibility mask instead of the
-  cascades. Spot and point lights keep using shadow maps.
+  G-buffer and accumulates the visibility mask temporally per frame slot (motion reprojection;
+  near-static pixels are depth/normal validated, moving pixels trust the motion vector) so
+  penumbrae are stable while the camera moves. The lighting pass reads the resulting
+  full-resolution mask instead of the cascades. Spot and point lights keep using shadow maps.
+  `Accumulate RT shadows` disables the temporal blend (raw trace, diagnostics) and
+  `Shadow mask view` displays the accumulated mask as grayscale.
 
 The `Scene` window exposes `Enabled`, `Distance`, `Depth bias`, `Normal bias` and
 `Dynamic point shadows` controls, and every light editor has a `Casts shadows` checkbox (subject
@@ -462,7 +524,9 @@ clustered lights:
   rays plus GGX VNDF specular rays (`Trace samples` path pairs per pixel). Sun visibility uses the
   smoothed ray traced sun shadow mask when it is enabled and falls back to `sunShadowSamples`
   jittered rays within `Sun angular radius` otherwise. Hits are shaded with the bindless material
-  textures, and the previous frame's indirect result feeds multi-bounce energy back in.
+  textures, and the previous use of the frame slot's indirect result feeds multi-bounce energy
+  back in. Temporal history is stored per frame in flight, so reprojection uses the transform
+  recorded when that slot last rendered rather than the immediately preceding frame.
 - Fireflies are rejected against the accumulated moments (mean + 4 sigma) before the history
   clamp, the a-trous taps are clamped to the center variance, and the history accumulates up to 64
   frames (`Temporal alpha min`).
@@ -492,9 +556,9 @@ clustered lights:
   assets; ~4 s Debug, <1 s Release). The half-resolution trace (0.25x-1x) reads the G-buffer
   depth, applies curl distortion and height gradients per cloud type, light-marches toward the sun
   (cone sampling, dual-lobe HG, double Beer-Lambert and powder), temporally reprojects per frame
-  and upsamples depth/distance-aware;
-  god rays radially blur the sun-occlusion mask. Clouds composite over the sky in the lighting
-  pass only (no cloud shadows on geometry yet). Controls: `Clouds`, `Coverage`, `Cloud type`,
+  and upsamples depth/distance-aware; god rays radially blur the sun-occlusion mask at full
+  resolution with jittered bilinear taps so the streaks do not inherit the half-res cloud grid.
+  Clouds composite over the sky in the lighting pass only (no cloud shadows on geometry yet). Controls: `Clouds`, `Coverage`, `Cloud type`,
   `Density`, `Detail erosion`, `Coverage variation`, layer/altitude, `Wind speed`/`direction`,
   `Curl strength`, `Primary/Light steps`, `Cloud trace scale`, `Cloud temporal blend`, `God rays`.
 - **Emissive materials**: glTF `emissiveFactor` (scaled by `KHR_materials_emissive_strength`) and

@@ -1,12 +1,15 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <memory>
+#include <vector>
 
 #include <glm/gtc/quaternion.hpp>
 #include <glm/trigonometric.hpp>
 
 #include "Physics/PhysicsWorld.h"
 #include "Renderer/Debug/DebugLines.h"
+#include "Terrain/TerrainGenerator.h"
 
 namespace
 {
@@ -187,7 +190,7 @@ TEST(PhysicsWorld, BuildsColliderDebugLines)
     sphere.type = mukki::BodyType::Dynamic;
     sphere.position = glm::vec3{0.0f, 3.0f, 0.0f};
     sphere.collider.shape = mukki::ColliderShapeType::Sphere;
-    world.CreateBody(sphere);
+    ASSERT_NE(world.CreateBody(sphere), 0u);
 
     mukki::BodyDesc capsule{};
     capsule.type = mukki::BodyType::Dynamic;
@@ -195,7 +198,7 @@ TEST(PhysicsWorld, BuildsColliderDebugLines)
     capsule.collider.shape = mukki::ColliderShapeType::Capsule;
     capsule.collider.radius = 0.3f;
     capsule.collider.height = 1.4f;
-    world.CreateBody(capsule);
+    ASSERT_NE(world.CreateBody(capsule), 0u);
 
     mukki::DebugLines lines{};
     world.BuildDebugLines(lines);
@@ -205,6 +208,151 @@ TEST(PhysicsWorld, BuildsColliderDebugLines)
     mukki::DebugLines cleared{};
     world.BuildDebugLines(cleared);
     EXPECT_EQ(cleared.VertexCount(), 0u);
+}
+
+TEST(PhysicsWorld, DynamicSphereRestsOnHeightfield)
+{
+    mukki::PhysicsWorld world{};
+    ASSERT_TRUE(world.Init(TestSettings()));
+
+    auto heightfield = std::make_shared<mukki::HeightfieldCollider>();
+    heightfield->countX = 3u;
+    heightfield->countZ = 3u;
+    heightfield->cellSize = glm::vec3{1.0f, 1.0f, 1.0f};
+    heightfield->heights.assign(9u, 4.0f);
+
+    mukki::BodyDesc terrain{};
+    terrain.type = mukki::BodyType::Static;
+    terrain.position = glm::vec3{-1.0f, 0.0f, -1.0f};
+    terrain.collider.shape = mukki::ColliderShapeType::Heightfield;
+    terrain.collider.friction = 0.8f;
+    terrain.collider.heightfield = heightfield;
+    const std::uint32_t terrainHandle = world.CreateBody(terrain);
+    ASSERT_NE(terrainHandle, 0u);
+
+    mukki::BodyDesc sphere{};
+    sphere.type = mukki::BodyType::Dynamic;
+    sphere.position = glm::vec3{0.0f, 8.0f, 0.0f};
+    sphere.collider.shape = mukki::ColliderShapeType::Sphere;
+    sphere.collider.radius = 0.5f;
+    const std::uint32_t sphereHandle = world.CreateBody(sphere);
+    ASSERT_NE(sphereHandle, 0u);
+
+    for (int step = 0; step < 300; ++step)
+    {
+        world.Step(1.0f / 60.0f);
+    }
+
+    glm::vec3 position{0.0f};
+    glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
+    ASSERT_TRUE(world.GetBodyTransform(sphereHandle, position, rotation));
+    EXPECT_NEAR(position.y, 4.5f, 0.1f);
+    EXPECT_NEAR(position.x, 0.0f, 0.05f);
+    EXPECT_NEAR(position.z, 0.0f, 0.05f);
+    EXPECT_EQ(world.GetBodyCount(), 2u);
+
+    mukki::DebugLines lines{};
+    world.BuildDebugLines(lines);
+    EXPECT_GT(lines.VertexCount(), 0u);
+}
+
+TEST(PhysicsWorld, RejectsDynamicHeightfield)
+{
+    mukki::PhysicsWorld world{};
+    ASSERT_TRUE(world.Init(TestSettings()));
+
+    auto heightfield = std::make_shared<mukki::HeightfieldCollider>();
+    heightfield->countX = 2u;
+    heightfield->countZ = 2u;
+    heightfield->heights.assign(4u, 0.0f);
+
+    mukki::BodyDesc terrain{};
+    terrain.type = mukki::BodyType::Dynamic;
+    terrain.collider.shape = mukki::ColliderShapeType::Heightfield;
+    terrain.collider.heightfield = heightfield;
+    EXPECT_EQ(world.CreateBody(terrain), 0u);
+    EXPECT_EQ(world.GetBodyCount(), 0u);
+}
+
+TEST(PhysicsWorld, DynamicBodyRestsOnGeneratedTerrain)
+{
+    mukki::TerrainSettings settings{};
+    settings.seed = 99u;
+    settings.resolution = 48u;
+    settings.sizeMeters = 480.0f;
+    settings.maxHeightMeters = 160.0f;
+    settings.hydraulicDropletDensity = 0.08f;
+    settings.thermalIterations = 2u;
+    const mukki::TerrainHeightfield terrain = mukki::GenerateTerrain(settings);
+    ASSERT_FALSE(terrain.Empty());
+
+    // Choose the flattest grid vertex so the crate does not slide off the terrain during the test.
+    const float halfSize = settings.sizeMeters * 0.5f;
+    glm::vec2 dropXz{0.0f, 0.0f};
+    float flattestSlope = 2.0f;
+    for (std::uint32_t z = 0; z <= terrain.resolution; ++z)
+    {
+        for (std::uint32_t x = 0; x <= terrain.resolution; ++x)
+        {
+            const glm::vec3& normal = terrain.normals[terrain.Index(x, z)];
+            const float slope = 1.0f - normal.y;
+            if (slope < flattestSlope)
+            {
+                flattestSlope = slope;
+                dropXz = glm::vec2{
+                    static_cast<float>(x) / static_cast<float>(terrain.resolution) *
+                            settings.sizeMeters -
+                        halfSize,
+                    static_cast<float>(z) / static_cast<float>(terrain.resolution) *
+                            settings.sizeMeters -
+                        halfSize};
+            }
+        }
+    }
+
+    float centerHeight = 0.0f;
+    ASSERT_TRUE(mukki::SampleTerrainHeight(terrain, dropXz, centerHeight));
+
+    mukki::PhysicsWorld world{};
+    ASSERT_TRUE(world.Init(TestSettings()));
+
+    auto heightfield = std::make_shared<mukki::HeightfieldCollider>();
+    heightfield->countX = terrain.SideVertices();
+    heightfield->countZ = terrain.SideVertices();
+    heightfield->cellSize = glm::vec3{terrain.cellSizeMeters, 1.0f, terrain.cellSizeMeters};
+    heightfield->heights = terrain.heights;
+
+    mukki::BodyDesc terrainBody{};
+    terrainBody.type = mukki::BodyType::Static;
+    terrainBody.position = glm::vec3{
+        -0.5f * static_cast<float>(heightfield->countX - 1u) * heightfield->cellSize.x,
+        0.0f,
+        -0.5f * static_cast<float>(heightfield->countZ - 1u) * heightfield->cellSize.z};
+    terrainBody.collider.shape = mukki::ColliderShapeType::Heightfield;
+    terrainBody.collider.heightfield = heightfield;
+    terrainBody.collider.friction = 0.8f;
+    ASSERT_NE(world.CreateBody(terrainBody), 0u);
+
+    mukki::BodyDesc crate{};
+    crate.type = mukki::BodyType::Dynamic;
+    crate.position = glm::vec3{dropXz.x, centerHeight + 30.0f, dropXz.y};
+    crate.collider.shape = mukki::ColliderShapeType::Box;
+    crate.collider.halfExtents = glm::vec3{0.5f};
+    crate.collider.friction = 0.8f;
+    const std::uint32_t crateHandle = world.CreateBody(crate);
+    ASSERT_NE(crateHandle, 0u);
+
+    for (int step = 0; step < 600; ++step)
+    {
+        world.Step(1.0f / 60.0f);
+    }
+
+    glm::vec3 position{0.0f};
+    glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
+    ASSERT_TRUE(world.GetBodyTransform(crateHandle, position, rotation));
+    EXPECT_LT(position.y, centerHeight + 30.0f);
+    EXPECT_GT(position.y, terrain.stats.minHeightMeters - 1.0f);
+    EXPECT_EQ(world.GetBodyCount(), 2u);
 }
 
 TEST(PhysicsWorld, UsesNoSharedStateAcrossWorlds)

@@ -60,6 +60,17 @@ mukki::SceneDescription MakeScene()
     scene.clouds.temporalBlend = 0.85f;
     scene.playerPlane = "Box";
 
+    scene.terrain.enabled = true;
+    scene.terrain.settings.seed = 123u;
+    scene.terrain.settings.resolution = 96u;
+    scene.terrain.settings.sizeMeters = 640.0f;
+    scene.terrain.settings.maxHeightMeters = 250.0f;
+    scene.terrain.settings.waterLevel = 0.06f;
+    scene.terrain.settings.hydraulicDropletDensity = 0.2f;
+    scene.terrain.settings.thermalIterations = 5u;
+    scene.terrain.collision = true;
+    scene.terrain.friction = 0.65f;
+
     mukki::SceneProbe probe{};
     probe.name = "Probe";
     probe.position = glm::vec3{-1.0f, 2.5f, 3.5f};
@@ -140,6 +151,21 @@ TEST(SceneBinary, RoundTrips)
     EXPECT_FLOAT_EQ(decoded.clouds.windSpeed, scene.clouds.windSpeed);
     EXPECT_FLOAT_EQ(decoded.clouds.temporalBlend, scene.clouds.temporalBlend);
     EXPECT_EQ(decoded.playerPlane, "Box");
+
+    EXPECT_TRUE(decoded.terrain.enabled);
+    EXPECT_EQ(decoded.terrain.settings.seed, scene.terrain.settings.seed);
+    EXPECT_EQ(decoded.terrain.settings.resolution, scene.terrain.settings.resolution);
+    EXPECT_FLOAT_EQ(decoded.terrain.settings.sizeMeters, scene.terrain.settings.sizeMeters);
+    EXPECT_FLOAT_EQ(
+        decoded.terrain.settings.maxHeightMeters,
+        scene.terrain.settings.maxHeightMeters);
+    EXPECT_FLOAT_EQ(decoded.terrain.settings.waterLevel, scene.terrain.settings.waterLevel);
+    EXPECT_FLOAT_EQ(
+        decoded.terrain.settings.hydraulicDropletDensity,
+        scene.terrain.settings.hydraulicDropletDensity);
+    EXPECT_EQ(decoded.terrain.settings.thermalIterations, scene.terrain.settings.thermalIterations);
+    EXPECT_EQ(decoded.terrain.collision, scene.terrain.collision);
+    EXPECT_FLOAT_EQ(decoded.terrain.friction, scene.terrain.friction);
 
     ASSERT_EQ(decoded.probes.size(), scene.probes.size());
     EXPECT_EQ(decoded.probes[0].name, scene.probes[0].name);
@@ -252,6 +278,7 @@ TEST(SceneBinary, DecodesLegacyVersionFourWithoutPhysics)
     EXPECT_EQ(decoded.physics.subSteps, 4u);
     EXPECT_FALSE(decoded.hasEnvironment);
     EXPECT_FALSE(decoded.hasClouds);
+    EXPECT_FALSE(decoded.terrain.enabled);
     EXPECT_TRUE(decoded.playerPlane.empty());
 }
 
