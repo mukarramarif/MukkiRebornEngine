@@ -59,6 +59,8 @@ mukki::SceneDescription MakeScene()
     scene.clouds.layerTopKm = 2.8f;
     scene.clouds.windSpeed = 25.0f;
     scene.clouds.temporalBlend = 0.85f;
+    scene.clouds.shadowEnabled = false;
+    scene.clouds.shadowStrength = 0.55f;
     scene.playerPlane = "Box";
 
     scene.terrain.enabled = true;
@@ -153,6 +155,8 @@ TEST(SceneBinary, RoundTrips)
     EXPECT_FLOAT_EQ(decoded.clouds.layerTopKm, scene.clouds.layerTopKm);
     EXPECT_FLOAT_EQ(decoded.clouds.windSpeed, scene.clouds.windSpeed);
     EXPECT_FLOAT_EQ(decoded.clouds.temporalBlend, scene.clouds.temporalBlend);
+    EXPECT_EQ(decoded.clouds.shadowEnabled, scene.clouds.shadowEnabled);
+    EXPECT_FLOAT_EQ(decoded.clouds.shadowStrength, scene.clouds.shadowStrength);
     EXPECT_EQ(decoded.playerPlane, "Box");
 
     EXPECT_TRUE(decoded.terrain.enabled);
@@ -282,6 +286,8 @@ TEST(SceneBinary, DecodesLegacyVersionFourWithoutPhysics)
     EXPECT_EQ(decoded.physics.subSteps, 4u);
     EXPECT_FALSE(decoded.hasEnvironment);
     EXPECT_FALSE(decoded.hasClouds);
+    EXPECT_TRUE(decoded.clouds.shadowEnabled);
+    EXPECT_FLOAT_EQ(decoded.clouds.shadowStrength, 0.9f);
     EXPECT_FALSE(decoded.terrain.enabled);
     EXPECT_TRUE(decoded.playerPlane.empty());
 }

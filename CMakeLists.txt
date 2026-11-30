@@ -231,6 +231,7 @@ if(MRE_BUILD_SANDBOX)
         Renderer/Shaders/reflection_upsample.comp.slang
         Renderer/Shaders/rt_shadows.comp.slang
         Renderer/Shaders/clouds.comp.slang
+        Renderer/Shaders/cloud_shadows.comp.slang
         Renderer/Shaders/cloud_reproject.comp.slang
         Renderer/Shaders/cloud_godrays.comp.slang
         Renderer/Shaders/cloud_upsample.comp.slang

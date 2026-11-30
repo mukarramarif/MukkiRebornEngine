@@ -2578,6 +2578,17 @@ private:
         changed |= ImGui::SliderFloat("Cloud temporal blend", &settings.temporalBlend, 0.0f, 0.98f, "%.2f");
         changed |= ImGui::SliderFloat("God rays", &settings.godRayIntensity, 0.0f, 3.0f, "%.2f");
 
+        changed |= ImGui::Checkbox("Cloud shadows", &settings.shadowEnabled);
+        ImGui::SetItemTooltip(
+            "Sun-projected cloud layer shadows on the terrain, objects and water.\n"
+            "Uses a ray marched transmittance map centred on the camera.");
+        changed |= ImGui::SliderFloat(
+            "Shadow strength",
+            &settings.shadowStrength,
+            0.0f,
+            1.0f,
+            "%.2f");
+
         if (changed)
         {
             m_renderer->SetCloudSettings(settings);

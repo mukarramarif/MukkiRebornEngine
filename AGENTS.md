@@ -32,8 +32,9 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   a per-object `modelRotation` (degrees, YXZ applied inside the heading, before `scale`;
   `BuildRotation`) so assets whose local forward axis is not the engine's -Z line up with their
   motion; `Sandbox/Scenes/terrain.scene.json` uses `[0, 90, 0]` for the F-16 asset (nose on +X)
-  and the sandbox's `Model rotation (deg)` editor keeps the flying plane in sync. A scene graph and
-  entity-component-system architecture is still planned.
+  and the sandbox's `Model rotation (deg)` editor keeps the flying plane in sync. Scene binary v10
+  adds the cloud shadow settings (`shadowEnabled`/`shadowStrength`) to the `clouds` block. A scene
+  graph and entity-component-system architecture is still planned.
 - Physics: optional per-object Box3D rigid bodies (`ScenePhysics`: `body` none/static/dynamic,
   `shape` box/sphere/capsule, fitted to the model bounds unless `halfExtents`/`radius`/`height` are
   authored). `Physics/` (`PhysicsWorld`, pimpl) is the only place Box3D types appear; the port is a
@@ -278,6 +279,19 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   `sky * transmittance + scattering + godRays` on sky pixels (bindings 23-25). `CloudSettings`/`CloudUniform` (`Renderer/Clouds/CloudSettings.h`) mirror the shaders;
   noise generation costs ~4 s Debug (<1 s Release) at startup. `.hdr` environment maps, the
   gradient sky, GI and reflections are unaffected (clouds are sky-only).
+  Cloud shadows: `Renderer/Shaders/cloud_shadows.comp.slang` marches
+  `cloud_density.slang` (shared with `clouds.comp.slang`, so the pattern matches the visible
+  clouds) along the sun direction from the layer bottom and writes a 1024^2 `R16Sfloat`
+  transmittance map per frame slot (`kCloudShadowResolution`/`kCloudShadowExtentMetres`, 16 km,
+  entry-point indexed, camera-relative and snapped to whole texels). `CloudShadowUniform` carries
+  the map transform, layer/density, coverage/type/curl, wind offset (same animated cloud time),
+  sun direction/strength and the enable flag. The lighting set binds the map at 26 and the uniform
+  at 27; `SampleCloudShadow` projects the shaded world position to the layer bottom and multiplies
+  the directional sun radiance by the bilinearly sampled value (bindings compose with RT/cascaded
+  shadows). The march uses the base shape (no detail erosion) and nominal layer heights, so it is
+  smooth at the 15 m texel scale. Scene binary v10 adds `CloudSettings::shadowEnabled` and
+  `shadowStrength` (JSON `shadows`/`shadowStrength`); the sandbox `Volumetrics` window exposes
+  `Cloud shadows` and `Shadow strength`.
 - PCG terrain: `Terrain/` generates deterministic landscapes for landscaping (`TerrainSettings`,
   `GenerateTerrain`). Seeded 2D Perlin noise (`TerrainNoise`, explicit permutation shuffle) is
   layered into domain-warped ridged multifractal mountains blended with FBM greenland and coast

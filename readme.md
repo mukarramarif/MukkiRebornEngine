@@ -566,9 +566,16 @@ clustered lights:
   (cone sampling, dual-lobe HG, double Beer-Lambert and powder), temporally reprojects per frame
   and upsamples depth/distance-aware; god rays radially blur the sun-occlusion mask at full
   resolution with jittered bilinear taps so the streaks do not inherit the half-res cloud grid.
-  Clouds composite over the sky in the lighting pass only (no cloud shadows on geometry yet). Controls: `Clouds`, `Coverage`, `Cloud type`,
-  `Density`, `Detail erosion`, `Coverage variation`, layer/altitude, `Wind speed`/`direction`,
-  `Curl strength`, `Primary/Light steps`, `Cloud trace scale`, `Cloud temporal blend`, `God rays`.
+  Clouds composite over the sky in the lighting pass only; the terrain, objects and water receive
+  sun-projected cloud shadows: `cloud_shadows.comp.slang` marches the same density model along the
+  sun for a 1024^2 transmittance map (16 km extent centred on the camera, indexed by where the sun
+  rays enter the layer bottom, snapped to whole texels) and the lighting pass multiplies the
+  directional sun radiance by the bilinearly sampled value. The shadow march uses the base cloud
+  shape (no detail erosion) and the nominal layer heights, so it does not fight the 15 m texel
+  resolution; `Cloud shadows` and `Shadow strength` control it. Controls: `Clouds`, `Coverage`,
+  `Cloud type`, `Density`, `Detail erosion`, `Coverage variation`, layer/altitude,
+  `Wind speed`/`direction`, `Curl strength`, `Primary/Light steps`, `Cloud trace scale`,
+  `Cloud temporal blend`, `God rays`, `Cloud shadows` and `Shadow strength`.
 - **Emissive materials**: glTF `emissiveFactor` (scaled by `KHR_materials_emissive_strength`) and
   `emissiveTexture` are lit into the HDR image before tonemapping, in the transparent forward pass,
   and in ray traced hits (so emissive surfaces glow in GI and reflections).
@@ -628,8 +635,8 @@ parameters, `A-trous iterations`, `Sun shadow ray` and the punctual-light contro
 (`Point/spot lights in GI`, `GI light count`, `GI light shadows`, `GI light shadow bias`). Devices
 without ray tracing report `(ray tracing unavailable)` and render the clustered lights only. The
 `Volumetrics` window hosts the environment controls and the `Volumetric clouds (Nubis)`
-coverage/type/density, layer, wind/curl, step count, trace scale, temporal blend and god-ray
-controls.
+coverage/type/density, layer, wind/curl, step count, trace scale, temporal blend, god-ray and cloud
+shadow controls.
 
 In the sandbox, the `Scenes` window browses and loads the JSON scenes found in `Sandbox/Scenes`
 (with a global transform scale). The `Objects & Physics` window lists the loaded objects and

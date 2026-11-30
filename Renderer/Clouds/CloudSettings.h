@@ -30,7 +30,29 @@ struct CloudSettings
     float resolutionScale = 0.5f;    // cloud trace scale relative to the swapchain
     float temporalBlend = 0.9f;      // history weight (Phase 4)
     float godRayIntensity = 0.5f;
+    // Sun-projected cloud shadow map: large soft shadows on the terrain, geometry and water.
+    bool shadowEnabled = true;
+    float shadowStrength = 0.9f;     // 0 disables the darkening, 1 is full transmittance
 };
+
+// Cloud shadow map resolution and world extent around the camera (texel = extent / resolution).
+inline constexpr std::uint32_t kCloudShadowResolution = 1024u;
+inline constexpr float kCloudShadowExtentMetres = 16000.0f;
+
+// Matches Renderer/Shaders/cloud_shadows.comp.slang and the cloud shadow sampling in
+// lighting.frag.slang.
+struct CloudShadowUniform
+{
+    glm::vec4 mapParams{0.0f};   // x/y: world entry point at the map centre, z: extent (m), w: texel size
+    glm::vec4 layerParams{0.0f}; // x: bottom (m), y: top (m), z: density, w: unused (base shape only)
+    glm::vec4 cloudParams{0.0f}; // x: coverage, y: cloud type, z: curl strength, w: unused
+    glm::vec4 windParams{0.0f};  // xyz: wind offset (m)
+    glm::vec4 sunParams{0.0f};   // xyz: direction toward the sun, w: strength
+    glm::vec4 noiseScales{0.0f}; // x/y/z: base/detail/curl (1 / metres)
+    glm::vec4 shadowParams{0.0f}; // x: resolution, y: enabled, z/w: unused
+};
+
+static_assert(sizeof(CloudShadowUniform) % 16 == 0, "CloudShadowUniform must stay 16-byte aligned");
 
 // Matches Renderer/Shaders/clouds.comp.slang / cloud_reproject.comp.slang /
 // cloud_upsample.comp.slang.

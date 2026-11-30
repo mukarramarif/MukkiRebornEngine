@@ -45,10 +45,8 @@ static const float3 kConeOffsets[6] = {
     float3(-0.5, -0.2, 0.0),
     float3(0.0, 0.0, 0.0)};
 
-float Remap(float value, float inMin, float inMax, float outMin, float outMax)
-{
-    return outMin + clamp((value - inMin) / max(inMax - inMin, 1e-5), 0.0, 1.0) * (outMax - outMin);
-}
+// Shared with the cloud shadow pass; see cloud_density.slang.
+#include "cloud_density.slang"
 
 uint HashUint(uint2 pixel, uint frame, uint salt)
 {
@@ -82,98 +80,11 @@ float3 EvaluateSkySh(float3 direction)
            gCloud.skySh[8].rgb * (0.546274 * (x * x - y * y));
 }
 
-// Cloud type height gradients: (fade in start, full start, full end, fade out end).
-float4 TypeGradient(float cloudType)
-{
-    const float4 stratus = float4(0.0, 0.15, 0.45, 0.55);
-    const float4 cumulus = float4(0.05, 0.25, 0.55, 0.8);
-    const float4 cumulonimbus = float4(0.0, 0.1, 0.45, 1.0);
-    const float4 cirrus = float4(0.1, 0.3, 0.6, 0.85);
-
-    const float t = clamp(cloudType, 0.0, 1.0) * 3.0;
-    if (t < 1.0)
-    {
-        return lerp(stratus, cumulus, t);
-    }
-    if (t < 2.0)
-    {
-        return lerp(cumulus, cumulonimbus, t - 1.0);
-    }
-    return lerp(cumulonimbus, cirrus, t - 2.0);
-}
-
-float HeightGradient(float height01, float cloudType)
-{
-    const float4 gradient = TypeGradient(cloudType);
-    const float lower = smoothstep(gradient.x, max(gradient.y, gradient.x + 1e-4), height01);
-    const float upper = 1.0 - smoothstep(gradient.z, max(gradient.w, gradient.z + 1e-4), height01);
-    return lower * upper;
-}
-
 // Wind offset in noise space, shared by the base/detail/curl sampling.
 float3 WindOffset(float time)
 {
     const float2 direction = float2(cos(gCloud.cloudParams3.x), sin(gCloud.cloudParams3.x));
     return float3(direction.x, 0.0, direction.y) * (gCloud.cloudParams3.y * time);
-}
-
-// Cheap base density used by the light march (no detail erosion).
-float CheapDensity(float3 position, float3 windOffset)
-{
-    const float3 baseCoord = (position + windOffset) * gCloud.noiseScales.x;
-    const float4 baseSample = gCloudBase.SampleLevel(gCloudSampler, baseCoord, 0.0);
-
-    const float lowFreqFbm = baseSample.g * 0.625 + baseSample.b * 0.25 + baseSample.a * 0.125;
-    const float coverage = gCloud.cloudParams.x;
-    float baseCloud = Remap(baseSample.r, lowFreqFbm - 1.0 + coverage, 1.0, 0.0, 1.0);
-    return baseCloud;
-}
-
-// Full density: base shape, height gradient, curl distortion and detail erosion.
-float SampleDensity(
-    float3 position,
-    float height01,
-    float3 windOffset,
-    out float extinction)
-{
-    extinction = 0.0;
-    if (height01 <= 0.0 || height01 >= 1.0)
-    {
-        return 0.0;
-    }
-
-    const float3 scroll = windOffset * 0.00004;
-    float3 baseCoord = (position + windOffset) * gCloud.noiseScales.x + scroll;
-
-    // Curl distortion (sampled at the base scale, with its own scrolling).
-    const float3 curl = gCloudCurl
-                            .SampleLevel(
-                                gCloudSampler,
-                                baseCoord.xz * gCloud.noiseScales.z + scroll.xz,
-                                0.0)
-                            .rgb;
-    const float3 curlOffset = (curl * 2.0 - 1.0) * gCloud.cloudParams2.w * 0.15;
-    baseCoord += curlOffset;
-
-    const float4 baseSample = gCloudBase.SampleLevel(gCloudSampler, baseCoord, 0.0);
-    const float lowFreqFbm = baseSample.g * 0.625 + baseSample.b * 0.25 + baseSample.a * 0.125;
-    const float coverage = gCloud.cloudParams.x;
-    float baseCloud = Remap(baseSample.r, lowFreqFbm - 1.0 + coverage, 1.0, 0.0, 1.0);
-    baseCloud *= HeightGradient(height01, gCloud.cloudParams.y);
-    if (baseCloud <= 0.001)
-    {
-        return 0.0;
-    }
-
-    const float3 detailCoord = baseCoord * (gCloud.noiseScales.y / gCloud.noiseScales.x) + curlOffset;
-    const float3 detailSample = gCloudDetail.SampleLevel(gCloudSampler, detailCoord, 0.0).rgb;
-    const float detailFbm = detailSample.r * 0.625 + detailSample.g * 0.25 + detailSample.b * 0.125;
-    // Erode the bottoms more (detail appears at the edges/bottoms of the cloud).
-    const float erosion = lerp(1.0 - detailFbm, detailFbm, clamp(height01 * 8.0, 0.0, 1.0));
-
-    const float density = Remap(baseCloud, erosion * gCloud.cloudParams.w, 1.0, 0.0, 1.0);
-    extinction = density * gCloud.cloudParams.z;
-    return density;
 }
 
 float LightMarchOpticalDepth(
@@ -189,7 +100,13 @@ float LightMarchOpticalDepth(
     {
         const float3 offset = kConeOffsets[step] * lightStep * 0.25;
         const float3 samplePosition = position + sunDirection * ((float(step) + 0.5) * lightStep) + offset;
-        const float density = CheapDensity(samplePosition, windOffset);
+        const float density = CloudCheapDensity(
+            samplePosition,
+            windOffset,
+            gCloud.noiseScales.xyz,
+            gCloud.cloudParams.x,
+            gCloudBase,
+            gCloudSampler);
         opticalDepth += density * gCloud.cloudParams.z * lightStep;
     }
     return opticalDepth;
@@ -339,7 +256,21 @@ void computeMain(uint3 dispatchThreadId : SV_DispatchThreadID)
         const float height01 = saturate((position.y - bottom) / (top - bottom));
 
         float extinction = 0.0;
-        const float density = SampleDensity(position, height01, windOffset, extinction);
+        const float density = CloudDensity(
+            position,
+            height01,
+            windOffset,
+            gCloud.noiseScales.xyz,
+            gCloud.cloudParams.x,
+            gCloud.cloudParams.y,
+            gCloud.cloudParams.w,
+            gCloud.cloudParams2.w,
+            gCloud.cloudParams.z,
+            gCloudBase,
+            gCloudDetail,
+            gCloudCurl,
+            gCloudSampler,
+            extinction);
 
         if (density > 0.001)
         {

@@ -332,7 +332,9 @@ bool ReadClouds(const Json& node, CloudSettings& clouds, std::string& error)
         !ReadU32(*it, "lightSteps", clouds.lightSteps, error) ||
         !ReadFloat(*it, "resolutionScale", clouds.resolutionScale, error) ||
         !ReadFloat(*it, "temporalBlend", clouds.temporalBlend, error) ||
-        !ReadFloat(*it, "godRayIntensity", clouds.godRayIntensity, error))
+        !ReadFloat(*it, "godRayIntensity", clouds.godRayIntensity, error) ||
+        !ReadBool(*it, "shadows", clouds.shadowEnabled, error) ||
+        !ReadFloat(*it, "shadowStrength", clouds.shadowStrength, error))
     {
         return false;
     }
@@ -358,6 +360,11 @@ bool ReadClouds(const Json& node, CloudSettings& clouds, std::string& error)
     if (clouds.temporalBlend < 0.0f || clouds.temporalBlend >= 1.0f)
     {
         error = "clouds temporalBlend must be in [0, 1)";
+        return false;
+    }
+    if (clouds.shadowStrength < 0.0f || clouds.shadowStrength > 1.0f)
+    {
+        error = "clouds shadowStrength must be in [0, 1]";
         return false;
     }
     return true;
@@ -768,6 +775,8 @@ std::string SceneJson::Serialize(const SceneDescription& scene)
         cloudsNode["resolutionScale"] = clouds.resolutionScale;
         cloudsNode["temporalBlend"] = clouds.temporalBlend;
         cloudsNode["godRayIntensity"] = clouds.godRayIntensity;
+        cloudsNode["shadows"] = clouds.shadowEnabled;
+        cloudsNode["shadowStrength"] = clouds.shadowStrength;
         root["clouds"] = std::move(cloudsNode);
     }
 

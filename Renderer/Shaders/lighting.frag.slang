@@ -40,6 +40,18 @@ struct ShadowUniform
     float4 rtParams; // x: ray traced sun shadows enabled, y/z/w: unused
 };
 
+// Mirrors mukki::CloudShadowUniform in Renderer/Clouds/CloudSettings.h.
+struct CloudShadowUniform
+{
+    float4 mapParams;    // x/y: world entry point at the map centre, z: extent (m), w: texel size
+    float4 layerParams;  // x: bottom (m), y: top (m), z: density, w: detail strength
+    float4 cloudParams;  // x: coverage, y: cloud type, z: curl strength, w: unused
+    float4 windParams;   // xyz: wind offset (m)
+    float4 sunParams;    // xyz: direction toward the sun, w: strength
+    float4 noiseScales;  // x/y/z: base/detail/curl (1 / metres)
+    float4 shadowParams; // x: resolution, y: enabled, z/w: unused
+};
+
 struct GpuGiProbe
 {
     float4 position; // xyz: world position
@@ -101,6 +113,8 @@ struct GpuObjectData
 [[vk::binding(23, 0)]] Texture2D gClouds; // rgb: scattering, a: transmittance
 [[vk::binding(24, 0)]] SamplerState gCloudSampler;
 [[vk::binding(25, 0)]] Texture2D gGodRays; // rgb: sun-tinted god rays
+[[vk::binding(26, 0)]] Texture2D<float> gCloudShadowMap; // cloud shadow transmittance (1 = lit)
+[[vk::binding(27, 0)]] ConstantBuffer<CloudShadowUniform> gCloudShadow;
 
 [[vk::binding(0, 1)]] Texture2D gTextures[];
 [[vk::binding(1, 1)]] SamplerState gSamplers[16];
@@ -211,6 +225,31 @@ float sampleShadowFactor(float3 worldPosition, float3 normal, int2 pixel)
     }
 
     return shadow / 9.0;
+}
+
+// Cloud shadows: project the shaded point toward the sun to the cloud layer bottom, where the
+// sun-projected transmittance map is indexed. Returns 1 outside the map / when disabled.
+float SampleCloudShadow(float3 worldPosition)
+{
+    if (gCloudShadow.shadowParams.y < 0.5)
+    {
+        return 1.0;
+    }
+
+    const float3 sunDirection = gCloudShadow.sunParams.xyz;
+    if (sunDirection.y <= 1e-3)
+    {
+        return 1.0;
+    }
+
+    const float entryDistance = (gCloudShadow.layerParams.x - worldPosition.y) / sunDirection.y;
+    const float2 entry = worldPosition.xz + sunDirection.xz * entryDistance;
+    const float2 uv = (entry - gCloudShadow.mapParams.xy) / gCloudShadow.mapParams.z + 0.5;
+    if (any(uv < 0.0) || any(uv > 1.0))
+    {
+        return 1.0;
+    }
+    return gCloudShadowMap.SampleLevel(gCloudSampler, uv, 0);
 }
 
 float sampleSpotShadowFactor(uint shadowIndex, float3 worldPosition, float3 normal)
@@ -457,6 +496,7 @@ LightingOutput fragmentMain(VertexOutput input)
     const float subsurfaceCoverage = subsurfaceFactor > 0.0 ? 1.0 : 0.0;
 
     const float shadowFactor = sampleShadowFactor(worldPosition.xyz, normal, int2(input.position.xy));
+    const float cloudShadowFactor = SampleCloudShadow(worldPosition.xyz);
 
     const uint clusterIndex = clusterIndexOf(worldPosition.xyz, input.position.xy);
     const uint clusterBase = clusterIndex * kMaxLightsPerCluster;
@@ -490,7 +530,7 @@ LightingOutput fragmentMain(VertexOutput input)
         if (type == kLightTypeDirectional)
         {
             lightDirection = -light.directionIntensity.xyz;
-            radiance *= shadowFactor;
+            radiance *= shadowFactor * cloudShadowFactor;
         }
         else
         {
