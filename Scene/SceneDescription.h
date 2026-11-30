@@ -77,6 +77,10 @@ struct SceneObject
     std::string modelPath{};              // absolute or relative to SceneDescription::assetRoot
     glm::vec3 position{0.0f};             // world units
     glm::vec3 rotation{0.0f};             // degrees around X, Y and Z, applied in YXZ order
+    // Extra local rotation (degrees, YXZ) applied to the model inside the object transform. It lets
+    // assets whose local forward axis is not the engine's -Z line up with their motion (the flight
+    // player plane); the object rotation above still defines the world/initial heading.
+    glm::vec3 modelRotation{0.0f};
     glm::vec3 scale{1.0f};
     ScenePhysics physics{};
     SceneAnimation animation{};
@@ -128,6 +132,10 @@ struct SceneDescription
 };
 
 [[nodiscard]] glm::mat4 BuildObjectTransform(const SceneObject& object);
+
+// Quaternion for an Euler rotation in degrees using the YXZ composition shared by the scene
+// transforms (yaw, then pitch, then roll).
+[[nodiscard]] glm::quat BuildRotation(const glm::vec3& eulerDegrees);
 
 // Quaternion for SceneObject::rotation using the same YXZ composition as BuildObjectTransform.
 [[nodiscard]] glm::quat BuildObjectRotation(const SceneObject& object);

@@ -92,7 +92,8 @@ public:
         std::filesystem::path requestedEnvironment,
         bool terrainDemo,
         bool shadowMaskView,
-        bool staticCamera)
+        bool staticCamera,
+        bool hideUi)
         : m_maxFrames(maxFrames)
         , m_shaderDirectory(std::move(shaderDirectory))
         , m_requestedModel(std::move(requestedModel))
@@ -101,6 +102,7 @@ public:
         , m_terrainDemo(terrainDemo)
         , m_shadowMaskView(shadowMaskView)
         , m_staticCamera(staticCamera)
+        , m_hideUi(hideUi)
     {
     }
 
@@ -363,35 +365,38 @@ protected:
         commandList.Begin();
 
         m_ui.BeginFrame();
-        DrawDockspace();
-        DrawStatsWindow();
-        if (m_showScenesWindow)
+        if (!m_hideUi)
         {
-            DrawSceneBrowser();
-        }
-        if (m_showGiLightsWindow)
-        {
-            DrawGiLightsWindow();
-        }
-        if (m_showObjectsPhysicsWindow)
-        {
-            DrawObjectsPhysicsWindow();
-        }
-        if (m_showVolumetricsWindow)
-        {
-            DrawVolumetricsWindow();
-        }
-        if (m_showTerrainWindow)
-        {
-            DrawTerrainWindow();
-        }
-        if (m_showFlightWindow)
-        {
-            DrawFlightWindow();
-        }
-        if (m_showGBuffer)
-        {
-            DrawGBufferWindow();
+            DrawDockspace();
+            DrawStatsWindow();
+            if (m_showScenesWindow)
+            {
+                DrawSceneBrowser();
+            }
+            if (m_showGiLightsWindow)
+            {
+                DrawGiLightsWindow();
+            }
+            if (m_showObjectsPhysicsWindow)
+            {
+                DrawObjectsPhysicsWindow();
+            }
+            if (m_showVolumetricsWindow)
+            {
+                DrawVolumetricsWindow();
+            }
+            if (m_showTerrainWindow)
+            {
+                DrawTerrainWindow();
+            }
+            if (m_showFlightWindow)
+            {
+                DrawFlightWindow();
+            }
+            if (m_showGBuffer)
+            {
+                DrawGBufferWindow();
+            }
         }
         if (m_showDemoWindow)
         {
@@ -1286,7 +1291,8 @@ private:
 
         const glm::mat4 transform =
             glm::translate(glm::mat4{1.0f}, m_plane.GetPosition()) *
-            glm::mat4_cast(m_plane.GetOrientation());
+            glm::mat4_cast(m_plane.GetOrientation()) *
+            glm::mat4_cast(m_planeModelRotation);
         m_renderer->UpdateSceneObjectTransform(
             static_cast<std::size_t>(m_planeObjectIndex),
             transform);
@@ -1337,6 +1343,8 @@ private:
                     m_planeObjectIndex = static_cast<int>(index);
                     m_planeStartPosition = m_scene.objects[index].position;
                     m_planeStartRotation = mukki::BuildObjectRotation(m_scene.objects[index]);
+                    m_planeModelRotation =
+                        mukki::BuildRotation(m_scene.objects[index].modelRotation);
                     break;
                 }
             }
@@ -2570,6 +2578,17 @@ private:
         changed |= ImGui::SliderFloat("Cloud temporal blend", &settings.temporalBlend, 0.0f, 0.98f, "%.2f");
         changed |= ImGui::SliderFloat("God rays", &settings.godRayIntensity, 0.0f, 3.0f, "%.2f");
 
+        changed |= ImGui::Checkbox("Cloud shadows", &settings.shadowEnabled);
+        ImGui::SetItemTooltip(
+            "Sun-projected cloud layer shadows on the terrain, objects and water.\n"
+            "Uses a ray marched transmittance map centred on the camera.");
+        changed |= ImGui::SliderFloat(
+            "Shadow strength",
+            &settings.shadowStrength,
+            0.0f,
+            1.0f,
+            "%.2f");
+
         if (changed)
         {
             m_renderer->SetCloudSettings(settings);
@@ -3091,6 +3110,15 @@ private:
         bool changed = false;
         changed |= ImGui::DragFloat3("Object position", &object.position.x, 0.05f, -100.0f, 100.0f);
         changed |= ImGui::DragFloat3("Object rotation (deg)", &object.rotation.x, 0.5f, -360.0f, 360.0f);
+        changed |= ImGui::DragFloat3(
+            "Model rotation (deg)",
+            &object.modelRotation.x,
+            0.5f,
+            -360.0f,
+            360.0f);
+        ImGui::SetItemTooltip(
+            "Local rotation of the model inside the object. Use it when the asset's forward axis\n"
+            "is not the engine's -Z.");
         if (dynamicBody)
         {
             ImGui::BeginDisabled();
@@ -3119,6 +3147,11 @@ private:
                             object.position,
                             mukki::BuildObjectRotation(object));
                     }
+                }
+                if (m_flightEnabled && static_cast<int>(index) == m_planeObjectIndex)
+                {
+                    m_planeModelRotation = mukki::BuildRotation(object.modelRotation);
+                    SyncPlaneObject();
                 }
                 m_sceneStatus = "object '" + object.name + "' updated";
             }
@@ -3626,6 +3659,7 @@ private:
     mukki::PlaneController m_plane{};
     glm::vec3 m_planeStartPosition{0.0f};
     glm::quat m_planeStartRotation{1.0f, 0.0f, 0.0f, 0.0f};
+    glm::quat m_planeModelRotation{1.0f, 0.0f, 0.0f, 0.0f};
     glm::vec3 m_chaseCameraPosition{0.0f};
     std::vector<glm::vec3> m_collisionBoundsMin{};
     std::vector<glm::vec3> m_collisionBoundsMax{};
@@ -3686,6 +3720,7 @@ private:
     bool m_terrainDemo = false;
     bool m_shadowMaskView = false;
     bool m_staticCamera = false;
+    bool m_hideUi = false;
     bool m_sceneLightsDirty = false;
     bool m_physicsDirty = false;
     bool m_debugTexturesRegistered = false;
@@ -3719,6 +3754,7 @@ int main(int argc, char** argv)
     bool terrainDemo = false;
     bool shadowMaskView = false;
     bool staticCamera = false;
+    bool hideUi = false;
     for (int i = 1; i < argc; ++i)
     {
         if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc)
@@ -3736,6 +3772,10 @@ int main(int argc, char** argv)
         else if (std::strcmp(argv[i], "--static-camera") == 0)
         {
             staticCamera = true;
+        }
+        else if (std::strcmp(argv[i], "--hide-ui") == 0)
+        {
+            hideUi = true;
         }
         else if (std::strcmp(argv[i], "--model") == 0 && i + 1 < argc)
         {
@@ -3774,7 +3814,8 @@ int main(int argc, char** argv)
             requestedEnvironment,
             terrainDemo,
             shadowMaskView,
-            staticCamera};
+            staticCamera,
+            hideUi};
         if (!app.Init(mukki::WindowDesc{}))
         {
             MRE_CRITICAL("Failed to initialize the application");

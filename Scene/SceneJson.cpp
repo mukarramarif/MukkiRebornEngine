@@ -332,7 +332,9 @@ bool ReadClouds(const Json& node, CloudSettings& clouds, std::string& error)
         !ReadU32(*it, "lightSteps", clouds.lightSteps, error) ||
         !ReadFloat(*it, "resolutionScale", clouds.resolutionScale, error) ||
         !ReadFloat(*it, "temporalBlend", clouds.temporalBlend, error) ||
-        !ReadFloat(*it, "godRayIntensity", clouds.godRayIntensity, error))
+        !ReadFloat(*it, "godRayIntensity", clouds.godRayIntensity, error) ||
+        !ReadBool(*it, "shadows", clouds.shadowEnabled, error) ||
+        !ReadFloat(*it, "shadowStrength", clouds.shadowStrength, error))
     {
         return false;
     }
@@ -358,6 +360,11 @@ bool ReadClouds(const Json& node, CloudSettings& clouds, std::string& error)
     if (clouds.temporalBlend < 0.0f || clouds.temporalBlend >= 1.0f)
     {
         error = "clouds temporalBlend must be in [0, 1)";
+        return false;
+    }
+    if (clouds.shadowStrength < 0.0f || clouds.shadowStrength > 1.0f)
+    {
+        error = "clouds shadowStrength must be in [0, 1]";
         return false;
     }
     return true;
@@ -605,6 +612,7 @@ bool SceneJson::Parse(
                 !ReadString(node, "model", object.modelPath, true, entryError) ||
                 !ReadVec3(node, "position", object.position, entryError) ||
                 !ReadVec3(node, "rotation", object.rotation, entryError) ||
+                !ReadVec3(node, "modelRotation", object.modelRotation, entryError) ||
                 !ReadVec3(node, "scale", object.scale, entryError) ||
                 !ReadScenePhysics(node, object.physics, entryError) ||
                 !ReadSceneAnimation(node, object.animation, entryError))
@@ -767,6 +775,8 @@ std::string SceneJson::Serialize(const SceneDescription& scene)
         cloudsNode["resolutionScale"] = clouds.resolutionScale;
         cloudsNode["temporalBlend"] = clouds.temporalBlend;
         cloudsNode["godRayIntensity"] = clouds.godRayIntensity;
+        cloudsNode["shadows"] = clouds.shadowEnabled;
+        cloudsNode["shadowStrength"] = clouds.shadowStrength;
         root["clouds"] = std::move(cloudsNode);
     }
 
@@ -826,6 +836,7 @@ std::string SceneJson::Serialize(const SceneDescription& scene)
         node["model"] = object.modelPath;
         node["position"] = Vec3ToJson(object.position);
         node["rotation"] = Vec3ToJson(object.rotation);
+        node["modelRotation"] = Vec3ToJson(object.modelRotation);
         node["scale"] = Vec3ToJson(object.scale);
 
         if (object.physics.body != ScenePhysicsBody::None)

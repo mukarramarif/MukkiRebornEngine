@@ -315,6 +315,9 @@ bool DeferredRenderer::Init(rhi::Device& device, const Desc& desc)
     const std::array<const rhi::Shader*, 1> cloudGodRayStages{m_cloudGodRayShader.get()};
     m_cloudGodRaySetLayout =
         device.CreateDescriptorSetLayout(rhi::MergeShaderReflectionBindings(cloudGodRayStages, 0));
+    const std::array<const rhi::Shader*, 1> cloudShadowStages{m_cloudShadowShader.get()};
+    m_cloudShadowSetLayout =
+        device.CreateDescriptorSetLayout(rhi::MergeShaderReflectionBindings(cloudShadowStages, 0));
 
     MRE_ASSERT(
         m_sceneSetLayout != nullptr && m_bindlessSetLayout != nullptr &&
@@ -621,6 +624,12 @@ void DeferredRenderer::Shutdown()
     m_cloudGodRays.clear();
     m_cloudHistoryParity.clear();
     m_cloudHistoryValid.clear();
+    m_cloudShadowShader.reset();
+    m_cloudShadowSetLayout.reset();
+    m_cloudShadowPipeline.reset();
+    m_cloudShadowUniformBuffers.clear();
+    m_cloudShadowSets.clear();
+    m_cloudShadowMaps.clear();
     m_cloudNoiseReady = false;
     m_cloudFrameCounter = 0;
     m_bindlessSamplers.clear();
@@ -3094,6 +3103,12 @@ bool DeferredRenderer::CreateCloudResources(rhi::Device& device)
     m_cloudGodRays.clear();
     m_cloudHistoryParity.clear();
     m_cloudHistoryValid.clear();
+    m_cloudShadowUniformBuffers.clear();
+    m_cloudShadowSets.clear();
+    m_cloudShadowMaps.clear();
+    m_cloudShadowUniformBuffers.reserve(framesInFlight);
+    m_cloudShadowSets.reserve(framesInFlight);
+    m_cloudShadowMaps.reserve(framesInFlight);
     m_cloudUniformBuffers.reserve(framesInFlight);
     m_cloudSets.reserve(framesInFlight);
     m_cloudUpsampleSets.reserve(framesInFlight);
@@ -3149,6 +3164,33 @@ bool DeferredRenderer::CreateCloudResources(rhi::Device& device)
             MRE_CRITICAL("Failed to create the cloud resources");
             return false;
         }
+    }
+
+    // Sun-projected cloud shadow maps: one transmittance texture and uniform buffer per frame slot.
+    for (std::uint32_t frame = 0; frame < framesInFlight; ++frame)
+    {
+        std::unique_ptr<rhi::Buffer> uniformBuffer = device.CreateBuffer(
+            rhi::BufferDesc{sizeof(CloudShadowUniform), rhi::BufferUsage::Uniform, true});
+        std::unique_ptr<rhi::DescriptorSet> set = device.CreateDescriptorSet(*m_cloudShadowSetLayout);
+        std::unique_ptr<rhi::Texture> shadowMap = createStorage(
+            kCloudShadowResolution,
+            kCloudShadowResolution,
+            rhi::Format::R16Sfloat);
+        if (uniformBuffer == nullptr || set == nullptr || shadowMap == nullptr)
+        {
+            MRE_CRITICAL("Failed to create the cloud shadow resources");
+            return false;
+        }
+
+        set->BindBuffer(0, *uniformBuffer);
+        set->BindTexture(1, *m_cloudBaseNoise, 0u);
+        set->BindTexture(2, *m_cloudCurlNoise, 0u);
+        set->BindStorageImage(3, *shadowMap);
+        set->BindSampler(4, *m_cloudSampler);
+
+        m_cloudShadowUniformBuffers.push_back(std::move(uniformBuffer));
+        m_cloudShadowSets.push_back(std::move(set));
+        m_cloudShadowMaps.push_back(std::move(shadowMap));
     }
 
     m_lightingSetsDirty = true;
@@ -3223,6 +3265,77 @@ void DeferredRenderer::UpdateCloudUniform(
 
     m_cloudUniformBuffers[frameIndex]->Write(&m_cloudUniform, sizeof(CloudUniform));
     ++m_cloudFrameCounter;
+}
+
+void DeferredRenderer::UpdateCloudShadowUniform(std::uint32_t frameIndex, const FrameView& view)
+{
+    if (frameIndex >= m_cloudShadowUniformBuffers.size() ||
+        m_cloudShadowUniformBuffers[frameIndex] == nullptr)
+    {
+        return;
+    }
+
+    const glm::vec3 sunDirection = glm::vec3{m_sceneUniform.sunDirection};
+    const float bottom = m_cloudSettings.layerBottomKm * 1000.0f;
+    const float top = m_cloudSettings.layerTopKm * 1000.0f;
+    const float texelSize =
+        kCloudShadowExtentMetres / static_cast<float>(kCloudShadowResolution);
+
+    // The map is indexed by where the sun rays enter the layer, so centre it on the entry point of a
+    // ground-level receiver below the camera (not the camera altitude, which can be above the
+    // layer). Snapping to whole texels keeps the pattern from crawling as the camera moves.
+    glm::vec2 centre{view.position.x, view.position.z};
+    if (sunDirection.y > 1e-3f)
+    {
+        const float entryDistance = bottom / sunDirection.y;
+        centre += glm::vec2{sunDirection.x, sunDirection.z} * entryDistance;
+    }
+    centre = glm::vec2{
+        std::round(centre.x / texelSize) * texelSize,
+        std::round(centre.y / texelSize) * texelSize};
+
+    // Drive the wind offset from the same animated cloud time the sky pass uses.
+    const float time = m_cloudUniform.cloudParams3.z;
+    const glm::vec2 wind{
+        std::cos(m_cloudSettings.windDirectionRadians),
+        std::sin(m_cloudSettings.windDirectionRadians)};
+    const glm::vec2 windOffset = wind * (m_cloudSettings.windSpeed * time);
+
+    const bool enabled = IsCloudActive() && m_cloudSettings.shadowEnabled &&
+                         m_cloudShadowPipeline != nullptr &&
+                         frameIndex < m_cloudShadowSets.size() &&
+                         frameIndex < m_cloudShadowMaps.size() &&
+                         m_cloudShadowMaps[frameIndex] != nullptr;
+
+    m_cloudShadowUniform.mapParams = glm::vec4{
+        centre.x,
+        centre.y,
+        kCloudShadowExtentMetres,
+        texelSize};
+    m_cloudShadowUniform.layerParams = glm::vec4{
+        bottom,
+        top,
+        m_cloudSettings.density,
+        m_cloudSettings.detailStrength};
+    m_cloudShadowUniform.cloudParams = glm::vec4{
+        m_cloudSettings.coverage,
+        m_cloudSettings.cloudType,
+        m_cloudSettings.curlStrength,
+        0.0f};
+    m_cloudShadowUniform.windParams = glm::vec4{windOffset.x, 0.0f, windOffset.y, 0.0f};
+    m_cloudShadowUniform.sunParams = glm::vec4{
+        sunDirection,
+        std::clamp(m_cloudSettings.shadowStrength, 0.0f, 1.0f)};
+    m_cloudShadowUniform.noiseScales = glm::vec4{m_cloudUniform.noiseScales};
+    m_cloudShadowUniform.shadowParams = glm::vec4{
+        static_cast<float>(kCloudShadowResolution),
+        enabled ? 1.0f : 0.0f,
+        0.0f,
+        0.0f};
+
+    m_cloudShadowUniformBuffers[frameIndex]->Write(
+        &m_cloudShadowUniform,
+        sizeof(CloudShadowUniform));
 }
 
 void DeferredRenderer::RecordCloudPasses(rhi::CommandList& commandList, std::uint32_t frameIndex)
@@ -3309,6 +3422,34 @@ void DeferredRenderer::RecordCloudPasses(rhi::CommandList& commandList, std::uin
 
     m_cloudHistoryParity[frameIndex] = nextParity;
     m_cloudHistoryValid[frameIndex] = true;
+}
+
+void DeferredRenderer::RecordCloudShadowPass(
+    rhi::CommandList& commandList,
+    std::uint32_t frameIndex)
+{
+    if (!m_cloudSettings.shadowEnabled || m_cloudShadowPipeline == nullptr ||
+        m_cloudShadowSetLayout == nullptr || frameIndex >= m_cloudShadowSets.size() ||
+        frameIndex >= m_cloudShadowMaps.size() ||
+        frameIndex >= m_cloudShadowUniformBuffers.size() ||
+        m_cloudShadowSets[frameIndex] == nullptr || m_cloudShadowMaps[frameIndex] == nullptr ||
+        m_cloudShadowUniformBuffers[frameIndex] == nullptr)
+    {
+        return;
+    }
+
+    commandList.BeginGpuZone("CloudShadows");
+    commandList.BindPipeline(*m_cloudShadowPipeline);
+    commandList.BindDescriptorSet(0, *m_cloudShadowSets[frameIndex]);
+    commandList.Dispatch(
+        (kCloudShadowResolution + 7) / 8,
+        (kCloudShadowResolution + 7) / 8,
+        1);
+    // The lighting pass samples the map later this frame; the GI/reflection compute passes may too.
+    commandList.ShaderMemoryBarrier(
+        rhi::ShaderStageMask::Compute,
+        rhi::ShaderStageMask::FragmentCompute);
+    commandList.EndGpuZone();
 }
 
 void DeferredRenderer::UpdateGiUniform(
@@ -3991,6 +4132,7 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
     RecordGiPasses(commandList, frameIndex);
     RecordReflectionPasses(commandList, frameIndex);
     RecordCloudPasses(commandList, frameIndex);
+    RecordCloudShadowPass(commandList, frameIndex);
 
     commandList.BeginGpuZone("Lighting");
     // Lighting and the transparent pass render offscreen in HDR with two attachments: the lit
@@ -4841,6 +4983,9 @@ bool DeferredRenderer::LoadShaders(rhi::Device& device, const std::filesystem::p
     m_cloudGodRayShader = device.CreateShader(
         rhi::ShaderStage::Compute,
         shaderDirectory / "cloud_godrays.comp.spv");
+    m_cloudShadowShader = device.CreateShader(
+        rhi::ShaderStage::Compute,
+        shaderDirectory / "cloud_shadows.comp.spv");
     m_sssBlurShader = device.CreateShader(
         rhi::ShaderStage::Compute,
         shaderDirectory / "sss_blur.comp.spv");
@@ -5183,6 +5328,12 @@ bool DeferredRenderer::CreatePipelines(rhi::Device& device)
         cloudGodRayDesc.descriptorSetLayouts = {m_cloudGodRaySetLayout.get()};
         cloudGodRayDesc.pushConstantStages = rhi::ShaderStageMask::Compute;
         m_cloudGodRayPipeline = device.CreatePipeline(cloudGodRayDesc);
+
+        rhi::PipelineDesc cloudShadowDesc{};
+        cloudShadowDesc.computeShader = m_cloudShadowShader.get();
+        cloudShadowDesc.descriptorSetLayouts = {m_cloudShadowSetLayout.get()};
+        cloudShadowDesc.pushConstantStages = rhi::ShaderStageMask::Compute;
+        m_cloudShadowPipeline = device.CreatePipeline(cloudShadowDesc);
     }
 
     const std::array<const rhi::Shader*, 2> debugLineStages{
@@ -5346,6 +5497,21 @@ void DeferredRenderer::CreateLightingSets(rhi::Device& device)
             25,
             godRayReady ? *m_cloudGodRays[frame] : *m_cloudEmpty,
             0u);
+        // Cloud shadows: sun-projected transmittance (1 = fully lit). The uniform carries the
+        // enable flag, so the binding itself does not change when shadows are toggled.
+        const bool cloudShadowReady = frame < m_cloudShadowMaps.size() &&
+                                      m_cloudShadowMaps[frame] != nullptr &&
+                                      frame < m_cloudShadowUniformBuffers.size() &&
+                                      m_cloudShadowUniformBuffers[frame] != nullptr;
+        lightingSet->BindTexture(
+            26,
+            cloudShadowReady ? *m_cloudShadowMaps[frame] : *m_whiteTexture,
+            0u);
+        MRE_ASSERT(
+            frame < m_cloudShadowUniformBuffers.size() &&
+                m_cloudShadowUniformBuffers[frame] != nullptr,
+            "Cloud shadow uniforms must exist before creating the lighting sets");
+        lightingSet->BindBuffer(27, *m_cloudShadowUniformBuffers[frame]);
         m_lightingSets.push_back(std::move(lightingSet));
     }
 }
@@ -5904,6 +6070,7 @@ void DeferredRenderer::UpdateUniforms(std::uint32_t frameIndex, const FrameView&
     UpdateShadowUniforms(frameIndex, view);
     UpdateGiUniform(frameIndex, view, historyViewProjection);
     UpdateCloudUniform(frameIndex, view, historyViewProjection);
+    UpdateCloudShadowUniform(frameIndex, view);
     UpdateRtShadowUniform(frameIndex, view);
 
     // Record the transform for the next use of this frame slot.
@@ -6083,6 +6250,17 @@ void DeferredRenderer::UpdateRtShadowUniform(
         0.0f,
         0.0f};
     m_rtShadowUniform.sunDirectionIntensity = glm::vec4{direction, sun->intensity};
+    // Float32 depth ULP (2^-23 for values in [0.5, 1)) mapped through the projection's nonlinear
+    // distribution: the world-space depth reconstruction error grows with the square of the
+    // distance. The shader pulls the shadow ray origin toward the camera by that error.
+    const float nearPlane = std::max(view.nearPlane, 1e-4f);
+    const float farPlane = std::max(view.farPlane, nearPlane * 1.01f);
+    m_rtShadowUniform.cameraPosition = glm::vec4{view.position, 1.0f};
+    m_rtShadowUniform.depthParams = glm::vec4{
+        1.1920929e-7f * (farPlane - nearPlane) / (farPlane * nearPlane),
+        50.0f,
+        0.0f,
+        0.0f};
     m_rtShadowUniform.params = glm::vec4{
         static_cast<float>(std::clamp(m_shadowSettings.rtShadowSamples, 1u, 16u)),
         m_shadowSettings.rtSunAngularRadiusDegrees * 3.14159265358979323846f / 180.0f,
@@ -6091,9 +6269,10 @@ void DeferredRenderer::UpdateRtShadowUniform(
     const bool historyValid =
         frameIndex < m_rtShadowHistoryValid.size() && m_rtShadowHistoryValid[frameIndex];
     m_rtShadowUniform.temporalParams = glm::vec4{
-        // Exponential blend toward the new trace; the accumulated mask is what the lighting pass
-        // samples, so penumbra noise converges instead of re-randomising while the camera moves.
-        0.15f,
+        // Exponential blend toward the new trace. A low weight keeps the converged mask stable
+        // (the two frame slots alternate, so a high weight leaves visible residual flicker while
+        // the camera moves); the history reset converges from the raw trace in ~50 frames.
+        0.04f,
         historyValid ? 0.0f : 1.0f,
         m_shadowSettings.rtShadowAccumulation ? 1.0f : 0.0f,
         0.0f};

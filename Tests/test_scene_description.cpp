@@ -39,6 +39,41 @@ TEST(SceneDescription, BuildObjectRotationMatchesTransformOrder)
     }
 }
 
+TEST(SceneDescription, BuildRotationAlignsModelForwardAxis)
+{
+    // The airplane asset points along model-space +X; a +90 degree yaw maps it onto the engine's
+    // forward axis (-Z) without touching the up vector.
+    const glm::quat rotation = mukki::BuildRotation(glm::vec3{0.0f, 90.0f, 0.0f});
+    const glm::vec3 forward = rotation * glm::vec3{1.0f, 0.0f, 0.0f};
+    EXPECT_NEAR(forward.x, 0.0f, 1.0e-5f);
+    EXPECT_NEAR(forward.y, 0.0f, 1.0e-5f);
+    EXPECT_NEAR(forward.z, -1.0f, 1.0e-5f);
+
+    const glm::vec3 up = rotation * glm::vec3{0.0f, 1.0f, 0.0f};
+    EXPECT_NEAR(up.y, 1.0f, 1.0e-5f);
+}
+
+TEST(SceneDescription, BuildObjectTransformAppliesModelRotationInsideHeading)
+{
+    // Matches the terrain scene: a heading of -90 degrees with a +90 degree model alignment leaves
+    // the model's local +X forward vector pointing along the object's world heading (+X).
+    mukki::SceneObject object = MakeObject(glm::vec3{0.0f, -90.0f, 0.0f});
+    object.modelRotation = glm::vec3{0.0f, 90.0f, 0.0f};
+
+    const glm::mat4 transform = mukki::BuildObjectTransform(object);
+    const glm::vec3 actual =
+        glm::vec3{transform * glm::vec4{1.0f, 0.0f, 0.0f, 1.0f}} - object.position;
+    EXPECT_NEAR(actual.x, 1.0f, 1.0e-5f);
+    EXPECT_NEAR(actual.y, 0.0f, 1.0e-5f);
+    EXPECT_NEAR(actual.z, 0.0f, 1.0e-5f);
+
+    // The heading quaternion excludes the model rotation: engine forward (-Z) points along +X.
+    const glm::vec3 headingForward =
+        mukki::BuildObjectRotation(object) * glm::vec3{0.0f, 0.0f, -1.0f};
+    EXPECT_NEAR(headingForward.x, 1.0f, 1.0e-5f);
+    EXPECT_NEAR(headingForward.z, 0.0f, 1.0e-5f);
+}
+
 TEST(SceneDescription, ObjectRotationRoundTripsThroughQuaternion)
 {
     const glm::vec3 cases[] = {

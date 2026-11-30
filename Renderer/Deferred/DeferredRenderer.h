@@ -573,7 +573,9 @@ private:
         glm::mat4 inverseViewProjection{1.0f};
         glm::vec4 screenSize{0.0f};            // x: width, y: height
         glm::vec4 sunDirectionIntensity{0.0f}; // xyz: toward the sun, w: intensity
+        glm::vec4 cameraPosition{0.0f};        // xyz: camera world position
         glm::vec4 params{0.0f}; // x: samples, y: angular radius (radians), z: frame counter, w: normal bias
+        glm::vec4 depthParams{0.0f};   // x: depth error scale, y: max view bias (metres)
         glm::vec4 temporalParams{0.0f}; // x: new-sample alpha, y: reset history, z: accumulate, w: unused
     };
 
@@ -699,6 +701,8 @@ private:
         const FrameView& view,
         const glm::mat4& historyViewProjection);
     void RecordCloudPasses(rhi::CommandList& commandList, std::uint32_t frameIndex);
+    void UpdateCloudShadowUniform(std::uint32_t frameIndex, const FrameView& view);
+    void RecordCloudShadowPass(rhi::CommandList& commandList, std::uint32_t frameIndex);
     void RecordGiPasses(rhi::CommandList& commandList, std::uint32_t frameIndex);
     bool CreateRtShadowResources(rhi::Device& device);
     void UpdateRtShadowUniform(std::uint32_t frameIndex, const FrameView& view);
@@ -944,6 +948,14 @@ private:
     std::vector<std::unique_ptr<rhi::Texture>> m_cloudGodRays{};
     std::vector<std::uint32_t> m_cloudHistoryParity{};
     std::vector<bool> m_cloudHistoryValid{};
+    // Sun-projected cloud shadow map (one per frame slot), sampled by the lighting pass.
+    std::unique_ptr<rhi::Shader> m_cloudShadowShader{};
+    std::unique_ptr<rhi::DescriptorSetLayout> m_cloudShadowSetLayout{};
+    std::unique_ptr<rhi::Pipeline> m_cloudShadowPipeline{};
+    std::vector<std::unique_ptr<rhi::Buffer>> m_cloudShadowUniformBuffers{};
+    std::vector<std::unique_ptr<rhi::DescriptorSet>> m_cloudShadowSets{};
+    std::vector<std::unique_ptr<rhi::Texture>> m_cloudShadowMaps{};
+    CloudShadowUniform m_cloudShadowUniform{};
     std::uint32_t m_cloudWidth = 0;
     std::uint32_t m_cloudHeight = 0;
     std::uint32_t m_cloudFrameCounter = 0;

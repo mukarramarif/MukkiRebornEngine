@@ -3,7 +3,9 @@ struct RtShadowUniform
     float4x4 inverseViewProjection;
     float4 screenSize;            // x: width, y: height
     float4 sunDirectionIntensity; // xyz: direction toward the sun, w: intensity
+    float4 cameraPosition;        // xyz: camera world position
     float4 params; // x: samples, y: angular radius (radians), z: frame counter, w: normal bias
+    float4 depthParams; // x: depth error scale, y: max view bias (metres), z/w: unused
     float4 temporalParams; // x: new-sample alpha, y: reset history, z: accumulation on, w: unused
 };
 
@@ -61,6 +63,42 @@ bool ValidateHistory(float depth, float3 normal, int2 previousPixel)
     return dot(normal, previousNormal) > 0.9;
 }
 
+// Disocclusion guard for moving pixels: the current G-buffer at the reprojected position shows a
+// different surface point once the camera moves, so the exact test above would reject valid
+// history. Only clearly discontinuous depth/normal pairs are treated as disocclusions; this still
+// rejects history that was written for the sky or for a surface far behind the current one.
+bool IsDisoccluded(float depth, float3 normal, int2 previousPixel)
+{
+    const float previousDepth = gDepth.Load(int3(previousPixel, 0)).r;
+    if (previousDepth <= 0.0 || previousDepth >= 1.0)
+    {
+        return true;
+    }
+    if (depth > previousDepth * 2.0 || previousDepth > depth * 2.0)
+    {
+        return true;
+    }
+
+    const float3 previousNormal = normalize(gNormal.Load(int3(previousPixel, 0)).xyz * 2.0 - 1.0);
+    return dot(normal, previousNormal) < 0.5;
+}
+
+// Bilinear history fetch. Reprojection is sub-pixel, and nearest sampling would snap to a different
+// texel every frame while the camera moves, re-randomising the accumulated residual (visible as
+// flicker in penumbrae and on shadowed surfaces).
+float SampleHistoryBilinear(float2 previousUv)
+{
+    const int2 maxPixel = int2(gRt.screenSize.xy) - 1;
+    const float2 texel = previousUv * gRt.screenSize.xy - 0.5;
+    const int2 base = int2(floor(texel));
+    const float2 fraction = texel - floor(texel);
+    const float h00 = gHistory.Load(int3(clamp(base + int2(0, 0), int2(0, 0), maxPixel), 0)).r;
+    const float h10 = gHistory.Load(int3(clamp(base + int2(1, 0), int2(0, 0), maxPixel), 0)).r;
+    const float h01 = gHistory.Load(int3(clamp(base + int2(0, 1), int2(0, 0), maxPixel), 0)).r;
+    const float h11 = gHistory.Load(int3(clamp(base + int2(1, 1), int2(0, 0), maxPixel), 0)).r;
+    return lerp(lerp(h00, h10, fraction.x), lerp(h01, h11, fraction.x), fraction.y);
+}
+
 // Traces a small cone of rays toward the sun and accumulates the unoccluded fraction into a per
 // frame-slot history mask. The result is consumed by the lighting pass instead of the cascaded
 // shadow map when RT sun shadows are on. History is reprojected with the G-buffer motion vectors
@@ -106,7 +144,17 @@ void computeMain(uint3 dispatchThreadId : SV_DispatchThreadID)
     // averages the samples into a smooth penumbra. A fixed screen-space dither would instead swim
     // over the surface whenever the camera moves.
     const uint frame = uint(max(gRt.params.z, 0.0));
-    const float3 origin = worldPosition + normal * SceneBias(worldPosition, gRt.params.w);
+    // The position above is reconstructed from the nonlinear depth buffer, whose float precision at
+    // kilometre range is metres (the world-space error grows with the square of the view distance).
+    // Pull the origin toward the camera by that error: a fixed normal bias alone cannot cover it and
+    // leaves a view-dependent acne pattern that shimmers as the camera moves.
+    const float3 toSurface = worldPosition - gRt.cameraPosition.xyz;
+    const float viewDistance = length(toSurface);
+    const float3 viewDirection = toSurface / max(viewDistance, 1e-4);
+    const float depthBias =
+        min(gRt.depthParams.x * viewDistance * viewDistance, gRt.depthParams.y);
+    const float3 origin = worldPosition - viewDirection * depthBias +
+        normal * SceneBias(worldPosition, gRt.params.w);
 
     const float3 coneTangent = normalize(
         cross(abs(sunDirection.y) < 0.999 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0),
@@ -114,13 +162,20 @@ void computeMain(uint3 dispatchThreadId : SV_DispatchThreadID)
     const float3 coneBitangent = cross(sunDirection, coneTangent);
 
     float visibility = 0.0;
+    // Stratified low-discrepancy cone: each sample gets its own radius ring and a golden-angle
+    // offset, and the whole pattern is rotated per pixel and frame. This has a lower per-frame
+    // variance than independent random directions (the penumbra residual is what accumulates into
+    // visible shimmer), while the per-frame rotation still decorrelates the history.
+    const float coneRotation = 2.0 * kPi * Hash01(pixel, frame, 211u);
+    const float goldenAngle = 2.39996322973;
     for (uint sampleIndex = 0; sampleIndex < sampleCount; ++sampleIndex)
     {
         float3 direction = sunDirection;
         if (angularRadius > 0.0)
         {
-            const float radius = angularRadius * sqrt(Hash01(pixel, frame, 101u + sampleIndex));
-            const float phi = 2.0 * kPi * Hash01(pixel, frame, 137u + sampleIndex);
+            const float t = (float(sampleIndex) + 0.5) / float(sampleCount);
+            const float radius = angularRadius * sqrt(t);
+            const float phi = coneRotation + float(sampleIndex) * goldenAngle;
             direction = normalize(
                 sunDirection + (coneTangent * cos(phi) + coneBitangent * sin(phi)) * radius);
         }
@@ -158,9 +213,11 @@ void computeMain(uint3 dispatchThreadId : SV_DispatchThreadID)
                 int2(0, 0),
                 size - 1);
             const bool moving = length(motion) > 1.5;
-            if (moving || ValidateHistory(depth, normal, previousPixel))
+            const bool historyValid = moving ? !IsDisoccluded(depth, normal, previousPixel)
+                                             : ValidateHistory(depth, normal, previousPixel);
+            if (historyValid)
             {
-                const float history = gHistory.Load(int3(previousPixel, 0)).r;
+                const float history = SampleHistoryBilinear(previousUv);
                 const float alpha = clamp(gRt.temporalParams.x, 0.0, 1.0);
                 visibility = lerp(history, visibility, alpha);
             }

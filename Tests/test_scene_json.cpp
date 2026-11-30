@@ -31,7 +31,9 @@ constexpr const char* kSceneText = R"({
     "windSpeed": 25.0,
     "windDirectionRadians": 0.7,
     "coverageVariation": 0.5,
-    "temporalBlend": 0.85
+    "temporalBlend": 0.85,
+    "shadows": false,
+    "shadowStrength": 0.6
   },
   "playerPlane": "Box",
   "terrain": {
@@ -50,6 +52,7 @@ constexpr const char* kSceneText = R"({
       "model": "Box/glTF/Box.gltf",
       "position": [1.0, 2.0, 3.0],
       "rotation": [10.0, 20.0, 30.0],
+      "modelRotation": [0.0, 90.0, 0.0],
       "scale": [2.0, 2.0, 2.0],
       "physics": {
         "body": "dynamic",
@@ -139,6 +142,8 @@ TEST(SceneJson, ParsesObjectsAndLights)
     EXPECT_FLOAT_EQ(scene.objects[0].position.y, 2.0f);
     EXPECT_FLOAT_EQ(scene.objects[0].position.z, 3.0f);
     EXPECT_FLOAT_EQ(scene.objects[0].rotation.y, 20.0f);
+    EXPECT_FLOAT_EQ(scene.objects[0].modelRotation.y, 90.0f);
+    EXPECT_FLOAT_EQ(scene.objects[1].modelRotation.y, 0.0f);
     EXPECT_FLOAT_EQ(scene.objects[0].scale.x, 2.0f);
 
     EXPECT_EQ(scene.objects[1].name, "Object 1");
@@ -176,6 +181,8 @@ TEST(SceneJson, ParsesObjectsAndLights)
     EXPECT_FLOAT_EQ(scene.clouds.layerTopKm, 2.8f);
     EXPECT_FLOAT_EQ(scene.clouds.windSpeed, 25.0f);
     EXPECT_FLOAT_EQ(scene.clouds.temporalBlend, 0.85f);
+    EXPECT_FALSE(scene.clouds.shadowEnabled);
+    EXPECT_FLOAT_EQ(scene.clouds.shadowStrength, 0.6f);
     EXPECT_EQ(scene.clouds.primarySteps, 64u);
     EXPECT_EQ(scene.clouds.lightSteps, 6u);
 
@@ -237,6 +244,9 @@ TEST(SceneJson, RoundTripsThroughSerialization)
         EXPECT_EQ(reloaded.objects[index].modelPath, scene.objects[index].modelPath);
         EXPECT_FLOAT_EQ(reloaded.objects[index].position.x, scene.objects[index].position.x);
         EXPECT_FLOAT_EQ(reloaded.objects[index].rotation.z, scene.objects[index].rotation.z);
+        EXPECT_FLOAT_EQ(
+            reloaded.objects[index].modelRotation.z,
+            scene.objects[index].modelRotation.z);
         EXPECT_FLOAT_EQ(reloaded.objects[index].scale.z, scene.objects[index].scale.z);
         EXPECT_EQ(reloaded.objects[index].physics.body, scene.objects[index].physics.body);
         EXPECT_EQ(reloaded.objects[index].physics.shape, scene.objects[index].physics.shape);
@@ -283,6 +293,8 @@ TEST(SceneJson, RoundTripsThroughSerialization)
     EXPECT_EQ(reloaded.clouds.lightSteps, scene.clouds.lightSteps);
     EXPECT_FLOAT_EQ(reloaded.clouds.resolutionScale, scene.clouds.resolutionScale);
     EXPECT_FLOAT_EQ(reloaded.clouds.temporalBlend, scene.clouds.temporalBlend);
+    EXPECT_EQ(reloaded.clouds.shadowEnabled, scene.clouds.shadowEnabled);
+    EXPECT_FLOAT_EQ(reloaded.clouds.shadowStrength, scene.clouds.shadowStrength);
     EXPECT_FLOAT_EQ(reloaded.clouds.godRayIntensity, scene.clouds.godRayIntensity);
 
     EXPECT_EQ(reloaded.playerPlane, scene.playerPlane);

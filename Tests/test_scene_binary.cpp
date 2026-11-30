@@ -21,6 +21,7 @@ mukki::SceneDescription MakeScene()
     box.modelPath = "Box/glTF/Box.gltf";
     box.position = glm::vec3{1.0f, 2.0f, 3.0f};
     box.rotation = glm::vec3{10.0f, 20.0f, 30.0f};
+    box.modelRotation = glm::vec3{0.0f, 90.0f, 0.0f};
     box.scale = glm::vec3{2.0f, 2.0f, 2.0f};
     box.physics.body = mukki::ScenePhysicsBody::Dynamic;
     box.physics.shape = mukki::ScenePhysicsShape::Capsule;
@@ -58,6 +59,8 @@ mukki::SceneDescription MakeScene()
     scene.clouds.layerTopKm = 2.8f;
     scene.clouds.windSpeed = 25.0f;
     scene.clouds.temporalBlend = 0.85f;
+    scene.clouds.shadowEnabled = false;
+    scene.clouds.shadowStrength = 0.55f;
     scene.playerPlane = "Box";
 
     scene.terrain.enabled = true;
@@ -119,6 +122,8 @@ TEST(SceneBinary, RoundTrips)
     EXPECT_EQ(decoded.objects[0].modelPath, scene.objects[0].modelPath);
     EXPECT_FLOAT_EQ(decoded.objects[0].position.y, scene.objects[0].position.y);
     EXPECT_FLOAT_EQ(decoded.objects[0].rotation.z, scene.objects[0].rotation.z);
+    EXPECT_FLOAT_EQ(decoded.objects[0].modelRotation.y, scene.objects[0].modelRotation.y);
+    EXPECT_FLOAT_EQ(decoded.objects[1].modelRotation.y, 0.0f);
     EXPECT_FLOAT_EQ(decoded.objects[0].scale.x, scene.objects[0].scale.x);
     EXPECT_EQ(decoded.objects[0].physics.body, mukki::ScenePhysicsBody::Dynamic);
     EXPECT_EQ(decoded.objects[0].physics.shape, mukki::ScenePhysicsShape::Capsule);
@@ -150,6 +155,8 @@ TEST(SceneBinary, RoundTrips)
     EXPECT_FLOAT_EQ(decoded.clouds.layerTopKm, scene.clouds.layerTopKm);
     EXPECT_FLOAT_EQ(decoded.clouds.windSpeed, scene.clouds.windSpeed);
     EXPECT_FLOAT_EQ(decoded.clouds.temporalBlend, scene.clouds.temporalBlend);
+    EXPECT_EQ(decoded.clouds.shadowEnabled, scene.clouds.shadowEnabled);
+    EXPECT_FLOAT_EQ(decoded.clouds.shadowStrength, scene.clouds.shadowStrength);
     EXPECT_EQ(decoded.playerPlane, "Box");
 
     EXPECT_TRUE(decoded.terrain.enabled);
@@ -273,11 +280,14 @@ TEST(SceneBinary, DecodesLegacyVersionFourWithoutPhysics)
     ASSERT_EQ(decoded.objects.size(), 1u);
     EXPECT_EQ(decoded.objects[0].name, "LegacyBox");
     EXPECT_EQ(decoded.objects[0].physics.body, mukki::ScenePhysicsBody::None);
+    EXPECT_FLOAT_EQ(decoded.objects[0].modelRotation.y, 0.0f);
     EXPECT_FLOAT_EQ(decoded.physics.gravity.y, -9.81f);
     EXPECT_FLOAT_EQ(decoded.physics.stepHz, 60.0f);
     EXPECT_EQ(decoded.physics.subSteps, 4u);
     EXPECT_FALSE(decoded.hasEnvironment);
     EXPECT_FALSE(decoded.hasClouds);
+    EXPECT_TRUE(decoded.clouds.shadowEnabled);
+    EXPECT_FLOAT_EQ(decoded.clouds.shadowStrength, 0.9f);
     EXPECT_FALSE(decoded.terrain.enabled);
     EXPECT_TRUE(decoded.playerPlane.empty());
 }
