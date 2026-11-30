@@ -92,7 +92,8 @@ public:
         std::filesystem::path requestedEnvironment,
         bool terrainDemo,
         bool shadowMaskView,
-        bool staticCamera)
+        bool staticCamera,
+        bool hideUi)
         : m_maxFrames(maxFrames)
         , m_shaderDirectory(std::move(shaderDirectory))
         , m_requestedModel(std::move(requestedModel))
@@ -101,6 +102,7 @@ public:
         , m_terrainDemo(terrainDemo)
         , m_shadowMaskView(shadowMaskView)
         , m_staticCamera(staticCamera)
+        , m_hideUi(hideUi)
     {
     }
 
@@ -363,35 +365,38 @@ protected:
         commandList.Begin();
 
         m_ui.BeginFrame();
-        DrawDockspace();
-        DrawStatsWindow();
-        if (m_showScenesWindow)
+        if (!m_hideUi)
         {
-            DrawSceneBrowser();
-        }
-        if (m_showGiLightsWindow)
-        {
-            DrawGiLightsWindow();
-        }
-        if (m_showObjectsPhysicsWindow)
-        {
-            DrawObjectsPhysicsWindow();
-        }
-        if (m_showVolumetricsWindow)
-        {
-            DrawVolumetricsWindow();
-        }
-        if (m_showTerrainWindow)
-        {
-            DrawTerrainWindow();
-        }
-        if (m_showFlightWindow)
-        {
-            DrawFlightWindow();
-        }
-        if (m_showGBuffer)
-        {
-            DrawGBufferWindow();
+            DrawDockspace();
+            DrawStatsWindow();
+            if (m_showScenesWindow)
+            {
+                DrawSceneBrowser();
+            }
+            if (m_showGiLightsWindow)
+            {
+                DrawGiLightsWindow();
+            }
+            if (m_showObjectsPhysicsWindow)
+            {
+                DrawObjectsPhysicsWindow();
+            }
+            if (m_showVolumetricsWindow)
+            {
+                DrawVolumetricsWindow();
+            }
+            if (m_showTerrainWindow)
+            {
+                DrawTerrainWindow();
+            }
+            if (m_showFlightWindow)
+            {
+                DrawFlightWindow();
+            }
+            if (m_showGBuffer)
+            {
+                DrawGBufferWindow();
+            }
         }
         if (m_showDemoWindow)
         {
@@ -3704,6 +3709,7 @@ private:
     bool m_terrainDemo = false;
     bool m_shadowMaskView = false;
     bool m_staticCamera = false;
+    bool m_hideUi = false;
     bool m_sceneLightsDirty = false;
     bool m_physicsDirty = false;
     bool m_debugTexturesRegistered = false;
@@ -3737,6 +3743,7 @@ int main(int argc, char** argv)
     bool terrainDemo = false;
     bool shadowMaskView = false;
     bool staticCamera = false;
+    bool hideUi = false;
     for (int i = 1; i < argc; ++i)
     {
         if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc)
@@ -3754,6 +3761,10 @@ int main(int argc, char** argv)
         else if (std::strcmp(argv[i], "--static-camera") == 0)
         {
             staticCamera = true;
+        }
+        else if (std::strcmp(argv[i], "--hide-ui") == 0)
+        {
+            hideUi = true;
         }
         else if (std::strcmp(argv[i], "--model") == 0 && i + 1 < argc)
         {
@@ -3792,7 +3803,8 @@ int main(int argc, char** argv)
             requestedEnvironment,
             terrainDemo,
             shadowMaskView,
-            staticCamera};
+            staticCamera,
+            hideUi};
         if (!app.Init(mukki::WindowDesc{}))
         {
             MRE_CRITICAL("Failed to initialize the application");
