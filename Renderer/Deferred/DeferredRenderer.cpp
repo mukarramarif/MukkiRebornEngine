@@ -6083,6 +6083,17 @@ void DeferredRenderer::UpdateRtShadowUniform(
         0.0f,
         0.0f};
     m_rtShadowUniform.sunDirectionIntensity = glm::vec4{direction, sun->intensity};
+    // Float32 depth ULP (2^-23 for values in [0.5, 1)) mapped through the projection's nonlinear
+    // distribution: the world-space depth reconstruction error grows with the square of the
+    // distance. The shader pulls the shadow ray origin toward the camera by that error.
+    const float nearPlane = std::max(view.nearPlane, 1e-4f);
+    const float farPlane = std::max(view.farPlane, nearPlane * 1.01f);
+    m_rtShadowUniform.cameraPosition = glm::vec4{view.position, 1.0f};
+    m_rtShadowUniform.depthParams = glm::vec4{
+        1.1920929e-7f * (farPlane - nearPlane) / (farPlane * nearPlane),
+        50.0f,
+        0.0f,
+        0.0f};
     m_rtShadowUniform.params = glm::vec4{
         static_cast<float>(std::clamp(m_shadowSettings.rtShadowSamples, 1u, 16u)),
         m_shadowSettings.rtSunAngularRadiusDegrees * 3.14159265358979323846f / 180.0f,
@@ -6091,9 +6102,10 @@ void DeferredRenderer::UpdateRtShadowUniform(
     const bool historyValid =
         frameIndex < m_rtShadowHistoryValid.size() && m_rtShadowHistoryValid[frameIndex];
     m_rtShadowUniform.temporalParams = glm::vec4{
-        // Exponential blend toward the new trace; the accumulated mask is what the lighting pass
-        // samples, so penumbra noise converges instead of re-randomising while the camera moves.
-        0.15f,
+        // Exponential blend toward the new trace. A low weight keeps the converged mask stable
+        // (the two frame slots alternate, so a high weight leaves visible residual flicker while
+        // the camera moves); the history reset converges from the raw trace in ~50 frames.
+        0.04f,
         historyValid ? 0.0f : 1.0f,
         m_shadowSettings.rtShadowAccumulation ? 1.0f : 0.0f,
         0.0f};

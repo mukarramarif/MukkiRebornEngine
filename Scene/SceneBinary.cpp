@@ -174,6 +174,7 @@ std::vector<std::byte> SceneBinary::Encode(const SceneDescription& scene)
         writer.String(object.modelPath);
         writer.Vec3(object.position);
         writer.Vec3(object.rotation);
+        writer.Vec3(object.modelRotation);
         writer.Vec3(object.scale);
         writer.U32(static_cast<std::uint32_t>(object.physics.body));
         writer.U32(static_cast<std::uint32_t>(object.physics.shape));
@@ -312,7 +313,7 @@ bool SceneBinary::Decode(std::span<const std::byte> data, SceneDescription& scen
         return false;
     }
     if (version != kVersion && version != kLegacyVersion && version != 5u && version != 6u &&
-        version != 7u)
+        version != 7u && version != 8u)
     {
         error = "unsupported scene binary version " + std::to_string(version);
         return false;
@@ -321,6 +322,7 @@ bool SceneBinary::Decode(std::span<const std::byte> data, SceneDescription& scen
     const bool hasSceneSettings = version >= 6;
     const bool hasAnimation = version >= 7;
     const bool hasTerrain = version >= 8;
+    const bool hasModelRotation = version >= 9;
 
     SceneDescription result{};
 
@@ -346,7 +348,17 @@ bool SceneBinary::Decode(std::span<const std::byte> data, SceneDescription& scen
     {
         SceneObject object{};
         if (!reader.String(object.name) || !reader.String(object.modelPath) ||
-            !reader.Vec3(object.position) || !reader.Vec3(object.rotation) || !reader.Vec3(object.scale))
+            !reader.Vec3(object.position) || !reader.Vec3(object.rotation))
+        {
+            error = "scene binary is truncated while reading objects";
+            return false;
+        }
+        if (hasModelRotation && !reader.Vec3(object.modelRotation))
+        {
+            error = "scene binary is truncated while reading the object model rotation";
+            return false;
+        }
+        if (!reader.Vec3(object.scale))
         {
             error = "scene binary is truncated while reading objects";
             return false;

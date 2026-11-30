@@ -119,7 +119,8 @@ to load a JSON scene (compiled to bytecode next to the executable, see [Scenes](
 `--env <path>` to use a Radiance `.hdr` equirectangular environment map for the image based
 lighting (a sample lives in `AssetLibrary/lakeside_sunrise_2k.hdr`), or `--terrain` to generate
 and display the default procedural terrain at startup. `--shadow-mask` shows the accumulated ray
-traced sun visibility mask and `--static-camera` freezes the free camera (temporal diagnostics).
+traced sun visibility mask, `--static-camera` freezes the free camera (temporal diagnostics) and
+`--hide-ui` hides the sandbox windows (clean screenshots and captures).
 
 Controls: `WASD`/`QE` to move, mouse to look, `Shift` to move faster, `Tab` to toggle the cursor for
 UI interaction (or hold `Left Alt`), `Esc` to quit.
@@ -294,7 +295,12 @@ A minimal scene:
 
 - `assetRoot` is optional; relative `model` paths are resolved against it. It defaults to the
   directory containing the JSON file.
-- `rotation` is Euler degrees applied in YXZ order. `position` and `scale` are in world units.
+- `rotation` is Euler degrees applied in YXZ order and defines the object's world heading. `position`
+  and `scale` are in world units.
+- `modelRotation` is an optional extra local rotation (degrees, YXZ) applied inside the object
+  transform, before `scale`. Use it when the asset's forward axis is not the engine's `-Z` (the
+  F-16 in `Sandbox/Scenes/terrain.scene.json` points along `+X`, so it authors `[0, 90, 0]`) while
+  `rotation` keeps describing the world heading. Requires scene binary version 9+.
 - Light `type` is `directional`, `point` or `spot`; cone angles are degrees. Point and spot lights
   use `range`, directional lights ignore `position`/`range`, and point lights ignore `direction`.
 - Up to 256 lights (`kMaxLights`) and any number of glTF objects are supported. Models referenced
@@ -398,7 +404,7 @@ bottom of the scene bounds.
   simulating. The floor is runtime only (not serialized into the scene JSON) and is disabled
   automatically for terrain scenes with collision.
 - Scene files with physics require scene binary version 5+ (`MRES`); scene terrain requires version
-  8+; older files still load with physics/terrain defaults.
+  8+ and a per-object `modelRotation` version 9+; older files still load with defaults.
 
 ### Procedural terrain
 
@@ -500,13 +506,15 @@ The renderer implements shadow mapping for all light types:
 - Alpha-masked materials (glTF `MASK`) are cut out in both the G-buffer and the shadow pass, so the
   chain rails and foliage in Sponza cast shaped shadows instead of solid quads.
 - On ray tracing hardware the `Shadows` section can switch the sun to **ray traced sun shadows**
-  (`RT shadow samples`, `RT sun angular radius`): a compute pass traces jittered rays from the
-  G-buffer and accumulates the visibility mask temporally per frame slot (motion reprojection;
-  near-static pixels are depth/normal validated, moving pixels trust the motion vector) so
-  penumbrae are stable while the camera moves. The lighting pass reads the resulting
-  full-resolution mask instead of the cascades. Spot and point lights keep using shadow maps.
-  `Accumulate RT shadows` disables the temporal blend (raw trace, diagnostics) and
-  `Shadow mask view` displays the accumulated mask as grayscale.
+  (`RT shadow samples`, `RT sun angular radius`): a compute pass traces a stratified cone of
+  jittered rays from the G-buffer (8 samples by default, golden-angle pattern rotated per frame)
+  and accumulates the visibility mask temporally per frame slot (bilinear motion reprojection;
+  near-static pixels are depth/normal validated, moving pixels only reject clearly discontinuous
+  history) so penumbrae are stable while the camera moves. The lighting pass reads the resulting
+  full-resolution mask instead of the cascades and tent-filters it (7x7) to soften the residual
+  noise. `Accumulate RT shadows` (on by default) keeps the temporal blend; disable it to inspect
+  the raw per-frame trace. `Shadow mask view` displays the accumulated mask as grayscale. Spot and
+  point lights keep using shadow maps.
 
 The `Scene` window exposes `Enabled`, `Distance`, `Depth bias`, `Normal bias` and
 `Dynamic point shadows` controls, and every light editor has a `Casts shadows` checkbox (subject
@@ -627,8 +635,8 @@ In the sandbox, the `Scenes` window browses and loads the JSON scenes found in `
 (with a global transform scale). The `Objects & Physics` window lists the loaded objects and
 lights:
 
-- Selecting an object lets you edit its position, rotation (degrees, YXZ) and scale; the change is
-  applied to the renderer immediately. The `Probes` section below the objects manages the
+- Selecting an object lets you edit its position, rotation (degrees, YXZ), model rotation and
+  scale; the change is applied to the renderer immediately. The `Probes` section below the objects manages the
   world-space GI probes (`Add probe` places one in front of the camera, `Add grid` drops a 3x2x3
   grid, and the selected probe has position/radius/enabled controls); they are persisted in the
   scene JSON and bytecode. The fill controls place the GPU-budget of `kMaxGiProbes` probes without

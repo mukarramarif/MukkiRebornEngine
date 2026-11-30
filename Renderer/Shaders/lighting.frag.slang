@@ -143,21 +143,24 @@ float sampleShadowFactor(float3 worldPosition, float3 normal, int2 pixel)
 
     if (gShadow.rtParams.x > 0.5)
     {
-        // Ray traced sun visibility. The mask is binary per sample, so average a small
-        // neighborhood to soften the shadow edges.
+        // Ray traced sun visibility. The accumulated mask still carries residual temporal noise, so
+        // a small tent filter blends the neighborhood at display time (radius 3 px).
         const int2 size = int2(gScene.screenSize.xy);
         float visibility = 0.0;
+        float weightSum = 0.0;
         [unroll]
-        for (int y = -1; y <= 1; ++y)
+        for (int y = -3; y <= 3; ++y)
         {
             [unroll]
-            for (int x = -1; x <= 1; ++x)
+            for (int x = -3; x <= 3; ++x)
             {
+                const float weight = float((4 - abs(x)) * (4 - abs(y)));
                 const int2 tap = clamp(pixel + int2(x, y), int2(0, 0), size - 1);
-                visibility += gRtSunShadow.Load(int3(tap, 0)).r;
+                visibility += gRtSunShadow.Load(int3(tap, 0)).r * weight;
+                weightSum += weight;
             }
         }
-        return visibility / 9.0;
+        return visibility / weightSum;
     }
 
     const float viewDepth = -mul(gScene.view, float4(worldPosition, 1.0)).z;

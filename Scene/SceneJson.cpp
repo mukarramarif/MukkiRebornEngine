@@ -605,6 +605,7 @@ bool SceneJson::Parse(
                 !ReadString(node, "model", object.modelPath, true, entryError) ||
                 !ReadVec3(node, "position", object.position, entryError) ||
                 !ReadVec3(node, "rotation", object.rotation, entryError) ||
+                !ReadVec3(node, "modelRotation", object.modelRotation, entryError) ||
                 !ReadVec3(node, "scale", object.scale, entryError) ||
                 !ReadScenePhysics(node, object.physics, entryError) ||
                 !ReadSceneAnimation(node, object.animation, entryError))
@@ -826,6 +827,7 @@ std::string SceneJson::Serialize(const SceneDescription& scene)
         node["model"] = object.modelPath;
         node["position"] = Vec3ToJson(object.position);
         node["rotation"] = Vec3ToJson(object.rotation);
+        node["modelRotation"] = Vec3ToJson(object.modelRotation);
         node["scale"] = Vec3ToJson(object.scale);
 
         if (object.physics.body != ScenePhysicsBody::None)

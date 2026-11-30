@@ -573,7 +573,9 @@ private:
         glm::mat4 inverseViewProjection{1.0f};
         glm::vec4 screenSize{0.0f};            // x: width, y: height
         glm::vec4 sunDirectionIntensity{0.0f}; // xyz: toward the sun, w: intensity
+        glm::vec4 cameraPosition{0.0f};        // xyz: camera world position
         glm::vec4 params{0.0f}; // x: samples, y: angular radius (radians), z: frame counter, w: normal bias
+        glm::vec4 depthParams{0.0f};   // x: depth error scale, y: max view bias (metres)
         glm::vec4 temporalParams{0.0f}; // x: new-sample alpha, y: reset history, z: accumulate, w: unused
     };
 

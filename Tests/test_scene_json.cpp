@@ -50,6 +50,7 @@ constexpr const char* kSceneText = R"({
       "model": "Box/glTF/Box.gltf",
       "position": [1.0, 2.0, 3.0],
       "rotation": [10.0, 20.0, 30.0],
+      "modelRotation": [0.0, 90.0, 0.0],
       "scale": [2.0, 2.0, 2.0],
       "physics": {
         "body": "dynamic",
@@ -139,6 +140,8 @@ TEST(SceneJson, ParsesObjectsAndLights)
     EXPECT_FLOAT_EQ(scene.objects[0].position.y, 2.0f);
     EXPECT_FLOAT_EQ(scene.objects[0].position.z, 3.0f);
     EXPECT_FLOAT_EQ(scene.objects[0].rotation.y, 20.0f);
+    EXPECT_FLOAT_EQ(scene.objects[0].modelRotation.y, 90.0f);
+    EXPECT_FLOAT_EQ(scene.objects[1].modelRotation.y, 0.0f);
     EXPECT_FLOAT_EQ(scene.objects[0].scale.x, 2.0f);
 
     EXPECT_EQ(scene.objects[1].name, "Object 1");
@@ -237,6 +240,9 @@ TEST(SceneJson, RoundTripsThroughSerialization)
         EXPECT_EQ(reloaded.objects[index].modelPath, scene.objects[index].modelPath);
         EXPECT_FLOAT_EQ(reloaded.objects[index].position.x, scene.objects[index].position.x);
         EXPECT_FLOAT_EQ(reloaded.objects[index].rotation.z, scene.objects[index].rotation.z);
+        EXPECT_FLOAT_EQ(
+            reloaded.objects[index].modelRotation.z,
+            scene.objects[index].modelRotation.z);
         EXPECT_FLOAT_EQ(reloaded.objects[index].scale.z, scene.objects[index].scale.z);
         EXPECT_EQ(reloaded.objects[index].physics.body, scene.objects[index].physics.body);
         EXPECT_EQ(reloaded.objects[index].physics.shape, scene.objects[index].physics.shape);

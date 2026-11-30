@@ -1286,7 +1286,8 @@ private:
 
         const glm::mat4 transform =
             glm::translate(glm::mat4{1.0f}, m_plane.GetPosition()) *
-            glm::mat4_cast(m_plane.GetOrientation());
+            glm::mat4_cast(m_plane.GetOrientation()) *
+            glm::mat4_cast(m_planeModelRotation);
         m_renderer->UpdateSceneObjectTransform(
             static_cast<std::size_t>(m_planeObjectIndex),
             transform);
@@ -1337,6 +1338,8 @@ private:
                     m_planeObjectIndex = static_cast<int>(index);
                     m_planeStartPosition = m_scene.objects[index].position;
                     m_planeStartRotation = mukki::BuildObjectRotation(m_scene.objects[index]);
+                    m_planeModelRotation =
+                        mukki::BuildRotation(m_scene.objects[index].modelRotation);
                     break;
                 }
             }
@@ -3091,6 +3094,15 @@ private:
         bool changed = false;
         changed |= ImGui::DragFloat3("Object position", &object.position.x, 0.05f, -100.0f, 100.0f);
         changed |= ImGui::DragFloat3("Object rotation (deg)", &object.rotation.x, 0.5f, -360.0f, 360.0f);
+        changed |= ImGui::DragFloat3(
+            "Model rotation (deg)",
+            &object.modelRotation.x,
+            0.5f,
+            -360.0f,
+            360.0f);
+        ImGui::SetItemTooltip(
+            "Local rotation of the model inside the object. Use it when the asset's forward axis\n"
+            "is not the engine's -Z.");
         if (dynamicBody)
         {
             ImGui::BeginDisabled();
@@ -3119,6 +3131,11 @@ private:
                             object.position,
                             mukki::BuildObjectRotation(object));
                     }
+                }
+                if (m_flightEnabled && static_cast<int>(index) == m_planeObjectIndex)
+                {
+                    m_planeModelRotation = mukki::BuildRotation(object.modelRotation);
+                    SyncPlaneObject();
                 }
                 m_sceneStatus = "object '" + object.name + "' updated";
             }
@@ -3626,6 +3643,7 @@ private:
     mukki::PlaneController m_plane{};
     glm::vec3 m_planeStartPosition{0.0f};
     glm::quat m_planeStartRotation{1.0f, 0.0f, 0.0f, 0.0f};
+    glm::quat m_planeModelRotation{1.0f, 0.0f, 0.0f, 0.0f};
     glm::vec3 m_chaseCameraPosition{0.0f};
     std::vector<glm::vec3> m_collisionBoundsMin{};
     std::vector<glm::vec3> m_collisionBoundsMax{};

@@ -10,7 +10,7 @@
     "enabled": true,
     "seed": 2026,
     "resolution": 192,
-    "sizeMeters": 4200.0,
+    "sizeMeters": 8400.0,
     "maxHeightMeters": 420.0,
     "continentFrequency": 1.6,
     "mountainFrequency": 5.5,
@@ -37,7 +37,7 @@
   "objects": [
     {
       "name": "Player Plane",
-      "model": "../../../AssetLibrary/aviation_aircraft_airplane_model/scene.gltf",
+      "model": "../../../AssetLibrary/airplanes/scene.gltf",
       "position": [
         0.0,
         900.0,
@@ -45,7 +45,12 @@
       ],
       "rotation": [
         0.0,
-        180.0,
+        -90.0,
+        0.0
+      ],
+      "modelRotation": [
+        0.0,
+        90.0,
         0.0
       ],
       "scale": [

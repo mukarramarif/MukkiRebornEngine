@@ -28,7 +28,11 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   from that bytecode at runtime. `SceneDescription` holds glTF object instances (model path plus
   position/rotation/scale) and named lights. Compile with `mukki_scene_compiler <scene.json>
   [scene.mres]`; the sandbox compiles and loads `Sandbox/Scenes/demo.scene.json`. `DeferredRenderer
-  ::LoadScene` loads/caches the referenced glTF models and instantiates them. A scene graph and
+  ::LoadScene` loads/caches the referenced glTF models and instantiates them. Scene binary v9 adds
+  a per-object `modelRotation` (degrees, YXZ applied inside the heading, before `scale`;
+  `BuildRotation`) so assets whose local forward axis is not the engine's -Z line up with their
+  motion; `Sandbox/Scenes/terrain.scene.json` uses `[0, 90, 0]` for the F-16 asset (nose on +X)
+  and the sandbox's `Model rotation (deg)` editor keeps the flying plane in sync. A scene graph and
   entity-component-system architecture is still planned.
 - Physics: optional per-object Box3D rigid bodies (`ScenePhysics`: `body` none/static/dynamic,
   `shape` box/sphere/capsule, fitted to the model bounds unless `halfExtents`/`radius`/`height` are
@@ -218,22 +222,29 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   hardware PCF with a normal bias from `ShadowSettings` (UI-adjustable); spot/point slot indices
   are packed into `GpuLight::params.w`.
 - Ray traced sun shadows: optional (`ShadowSettings.rtSunShadows`, requires ray tracing).
-  `Renderer/Shaders/rt_shadows.comp.slang` reconstructs the surface from the G-buffer position/normal
+  `Renderer/Shaders/rt_shadows.comp.slang` reconstructs the surface from the G-buffer depth/normal
   and traces `rtShadowSamples` jittered rays toward the sun into a full-res `R16Sfloat` mask. Each
   frame slot owns two masks: the pass reads the history parity, writes the other and flips, so the
   lighting pass samples the accumulated result; motion-vector reprojection converges the penumbrae
-  (the depth/normal validation only runs for near-static pixels, because the current-frame G-buffer
-  describes a different surface once the camera moves; moving pixels trust the motion vector), the
-  jitter changes every frame, and the history is reset when the sun or the RT shadow settings
-  change. The lighting pass samples binding 13 and uses the mask instead
+  (the exact depth/normal validation only runs for near-static pixels, because the current-frame
+  G-buffer describes a different surface once the camera moves; moving pixels only reject clearly
+  discontinuous history), the jitter changes every frame, and the history is reset when the sun or
+  the RT shadow settings change. The lighting pass samples binding 13 and uses the mask instead
   of the cascades while `ShadowUniform.rtParams.x` is set; the GI trace also samples it (set 0
   binding 9, `GiUniform.params4.w`) for hit points that are visible on screen, falling back to
   jittered shadow rays otherwise. The pass binds the TLAS + G-buffer position/normal/motion/depth
   per frame after the G-buffer pass; the mask is bound as a fallback white texture when inactive.
-  Ray origins are reconstructed from the float depth buffer and biased by `SceneBias` (bias grows
-  with the world-space coordinate magnitude, because a fixed millimetre offset is below the float
-  ray precision at kilometre scale and shows up as contour-shaped self-shadowing). Spot/point
-  shadows remain cascaded maps. The `Shadows` UI has a `Shadow mask view` toggle (and the sandbox
+  Ray origins are reconstructed from the float depth buffer. Because the nonlinear `D32Sfloat`
+  depth is only metre-accurate at kilometre range (the world-space error grows with the squared
+  view distance), the origin is pulled toward the camera by `depthParams.x * distance^2` (scale
+  derived from the view's near/far planes) on top of the `SceneBias` normal offset; a fixed normal
+  bias alone leaves a view-dependent self-shadow acne pattern that shimmers as the camera moves.
+  The mask history is sampled bilinearly and blended with a low weight (0.04) so the per-slot
+  accumulations stay stable; moving pixels only reject clearly discontinuous history (sky or a
+  surface far behind). The cone is traced with a per-frame rotated golden-angle stratification
+  (default 8 samples) to keep the per-frame penumbra variance low, and the lighting pass applies a
+  7x7 tent filter to the mask. Spot/point shadows remain cascaded maps. The `Shadows` UI has a `Shadow mask
+  view` toggle (and the sandbox
   accepts `--shadow-mask`) that displays the accumulated mask as grayscale for diagnostics, and an
   `Accumulate RT shadows` toggle that disables the temporal blend to show the raw per-frame trace.
 - Ray traced reflections: optional (`ReflectionSettings`, requires ray tracing).

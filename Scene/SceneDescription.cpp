@@ -14,19 +14,36 @@ glm::mat4 BuildObjectTransform(const SceneObject& object)
     transform = glm::rotate(transform, glm::radians(object.rotation.y), glm::vec3{0.0f, 1.0f, 0.0f});
     transform = glm::rotate(transform, glm::radians(object.rotation.x), glm::vec3{1.0f, 0.0f, 0.0f});
     transform = glm::rotate(transform, glm::radians(object.rotation.z), glm::vec3{0.0f, 0.0f, 1.0f});
+    transform = glm::rotate(
+        transform,
+        glm::radians(object.modelRotation.y),
+        glm::vec3{0.0f, 1.0f, 0.0f});
+    transform = glm::rotate(
+        transform,
+        glm::radians(object.modelRotation.x),
+        glm::vec3{1.0f, 0.0f, 0.0f});
+    transform = glm::rotate(
+        transform,
+        glm::radians(object.modelRotation.z),
+        glm::vec3{0.0f, 0.0f, 1.0f});
     transform = glm::scale(transform, object.scale);
     return transform;
 }
 
-glm::quat BuildObjectRotation(const SceneObject& object)
+glm::quat BuildRotation(const glm::vec3& eulerDegrees)
 {
     const glm::quat yaw =
-        glm::angleAxis(glm::radians(object.rotation.y), glm::vec3{0.0f, 1.0f, 0.0f});
+        glm::angleAxis(glm::radians(eulerDegrees.y), glm::vec3{0.0f, 1.0f, 0.0f});
     const glm::quat pitch =
-        glm::angleAxis(glm::radians(object.rotation.x), glm::vec3{1.0f, 0.0f, 0.0f});
+        glm::angleAxis(glm::radians(eulerDegrees.x), glm::vec3{1.0f, 0.0f, 0.0f});
     const glm::quat roll =
-        glm::angleAxis(glm::radians(object.rotation.z), glm::vec3{0.0f, 0.0f, 1.0f});
+        glm::angleAxis(glm::radians(eulerDegrees.z), glm::vec3{0.0f, 0.0f, 1.0f});
     return yaw * pitch * roll;
+}
+
+glm::quat BuildObjectRotation(const SceneObject& object)
+{
+    return BuildRotation(object.rotation);
 }
 
 glm::vec3 ExtractObjectRotationEuler(const glm::quat& rotation)
