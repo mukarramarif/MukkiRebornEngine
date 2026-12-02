@@ -33,7 +33,8 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   `BuildRotation`) so assets whose local forward axis is not the engine's -Z line up with their
   motion; `Sandbox/Scenes/terrain.scene.json` uses `[0, 90, 0]` for the F-16 asset (nose on +X)
   and the sandbox's `Model rotation (deg)` editor keeps the flying plane in sync. Scene binary v10
-  adds the cloud shadow settings (`shadowEnabled`/`shadowStrength`) to the `clouds` block. A scene
+  adds the cloud shadow settings (`shadowEnabled`/`shadowStrength`) to the `clouds` block and v11
+  adds the terrain `lod` settings (chunk size, level count, distances, skirt depth, RT proxy LOD). A scene
   graph and entity-component-system architecture is still planned.
 - Physics: optional per-object Box3D rigid bodies (`ScenePhysics`: `body` none/static/dynamic,
   `shape` box/sphere/capsule, fitted to the model bounds unless `halfExtents`/`radius`/`height` are
@@ -304,18 +305,70 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   emits a world-space Y-up `GltfModel` with the biome albedo as an sRGB base colour texture at
   `TerrainHeightfield::albedoResolution` (2x the grid, clamped to 256-1024) carrying coherent
   low-frequency detail rather than per-vertex white noise, and `DeferredRenderer::LoadGeneratedModel`
-  uploads such an in-memory model without the glTF fit-and-centre normalization. Scene terrain (root
+  uploads such an in-memory model without the glTF fit-and-centre normalization. Terrain rendering
+  uses chunked LOD (`TerrainLodSettings`, `BuildTerrainLodModel`, `LoadGeneratedTerrain`): the
+  heightfield is cut into square chunks meshed once per LOD (vertex stride 2^lod) with crack-hiding
+  skirts, and the renderer picks one LOD per chunk from the camera distance with hysteresis
+  (`TerrainLodForDistance`). Every chunk primitive is meshlet-buildable, so the existing mesh shader
+  and compute meshlet-culling path applies; hidden LOD copies are excluded from the G-buffer,
+  shadow views, object-data compaction and the TLAS. GI/reflections/RT shadows trace a single stable
+  ray tracing proxy primitive at `rayTracingLod` (raster-only chunks build no BLAS), so the TLAS does
+  not churn when the camera changes render LOD. Scene terrain (root
   `terrain`
-  block, binary v8) is generated inside `LoadScene` alongside the glTF objects; the sandbox uses
+  block, binary v8; binary v11 adds the `lod` block) is generated inside `LoadScene` alongside the
+  glTF objects; the sandbox uses
   `GetSceneTerrain` to build a static Box3D heightfield collider and to show the scene terrain in
   the `Terrain` window. The sandbox `Terrain` window regenerates standalone landscapes
   asynchronously on the JobSystem, replaces the scene geometry (keeping lights), hides the ground
   plane, frames the camera and shows a hill-shaded biome preview; the `--terrain` CLI flag generates
   the default standalone landscape at startup. `SampleTerrainHeight` bilinearly samples the
   heightfield for flight crash detection. `Sandbox/Scenes/terrain.scene.json` drops dynamic crates
-  onto an authored terrain. `Tests/test_terrain.cpp` covers determinism, noise ranges, both erosion
-  stages, biome classification, the mesh builder, sampling and the preview; `test_physics.cpp`
-  covers heightfield collisions.
+  onto an authored terrain and authors an explicit LOD block. `Tests/test_terrain.cpp` covers
+  determinism, noise ranges, both erosion stages, biome classification, the mesh builder, LOD
+  the chunked LOD model, sampling and the preview; `test_physics.cpp` covers heightfield
+  collisions.
+- PCG decorations (host-centric graph grammar, phases 0-3): `PCG/PcgCatalog` builds and loads
+  `AssetLibrary/PCG/catalog.json` from the extracted Poly Haven/Quixel assets; the
+  `mukki_pcg_catalog` tool regenerates it. Each entry maps an asset id to its glTF, role
+  (prop/groundcover/landmark), engine biome tags, world-space bounds, material alpha mode and
+  variant/LOD node names (grass = 3 variants x 3 LODs in one glTF). `PCG/PcgTerrainGraph` builds
+  the adaptive quadtree seed graph from a generated heightfield: regions split on biome entropy,
+  height range, slope deviation or a mixed water fraction, bounded by `maxDepth`/`minSizeMeters`;
+  leaves carry sampled statistics and boundaries between leaves carry the shared edge segments
+  (T-junctions produce one segment per touching pair). Sampling floors to the containing
+  heightfield cell so cliffs and biome boundaries never smear neighbouring leaves. To support the
+  tools, `GltfLoadOptions.skipImageDecode` loads glTF geometry without PNG decode and `GltfNode`
+  carries world-space bounds.
+  Grammar (`.pcgg`, phases 2-3): `PCG/PcgLexer`/`PcgParser`/`PcgValidator` parse and validate
+  programs (`catalog "..."`, `rule Name : hostType { match { host: ... guard field op value }
+  replace { nodes; edge a -type-> b } embed { host.adjacent|contains -> node } }`) with line:col
+  errors; guards cover `biome in {set}`, comparisons with `deg|m|m2` units, water bools, ranges
+  and `patchA.*`/`patchB.*` fields on boundary hosts. Nodes are terminal `scatter|cluster|asset|skip`
+  (asset args: `id`, `source`, `variant` weighted list, `scale`/`yaw`/`align`/`sink`, run-wide
+  `limit`, `gi|castShadows|collision`). `PCG/PcgRewriter::RunPcgDecorations` runs the program over
+  the graph: hosts are the leaves (`patch`) and boundary segments (`boundary`, canonicalised so
+  `patchA` is the wetter leaf and `patchB` the drier one, so asymmetric water guards match every
+  shoreline segment); the first matching rule in declaration order rewrites each host once.
+  Field mappings: patch `biome`=dominant, `slope`/`height`=mean, `water`=fraction (bool >= 0.5),
+  `area`=m2, `normalY`=cos(mean slope); boundary own fields average the two leaves, `length` is the
+  segment length. `scatter(host)` fills the patch on an exact grid at max(sqrt(1/density), spacing);
+  `scatter(along host)` walks a boundary segment with per-step spacing (ranges draw per step) and a
+  perpendicular jitter biased toward the drier leaf; `cluster(host, radius, count)` drops cluster
+  centres; embeds add curve anchors along the host's adjacent segments (patch: its emitted
+  North/East borders; boundary: the endpoint-sharing segments) or, for `contains` on a boundary
+  host, an area scatter over the drier leaf. Anchors reject outside the terrain, at/below water,
+  steeper than 60 degrees, or closer than the node spacing (curve anchors only; corner duplicates
+  between embedded segments dedup). Emission samples the bilinear surface height (exact) and the
+  nearest-vertex normal, applies the bottom-pivot transform (sink/scale/yaw/align) and the
+  per-instance flags; deterministic SplitMix streams are keyed (seed, host, rule) so placement is
+  reproducible. Budgets (`PcgDecorationBudgets`: rewrites/nodes/instances/anchors-per-node) and
+  per-asset `limit` (counted across the run) guarantee termination; region-host rules are rejected
+  (the quadtree stage is built in). Stats per rule cover hosts evaluated/applied, anchors,
+  emitted instances and rejections by reason. `mukki_pcg_catalog --check <program.pcgg>` validates
+  a program, `--graph <scene.json>` previews the quadtree, and `--decorate <scene.json> --program
+  <program.pcgg>` runs the full pipeline and can dump the instances as JSON;
+  `Sandbox/PCG/terrain.pcgg` is the demo grammar. Scene integration (binary v12, renderer-side
+  node filtering, groundcover batching with MASK materials) is the next phase.
 - Image based lighting: `Renderer/Lighting/Environment.h/.cpp` defines a parametric gradient sky
   (`EnvironmentSettings`); `ComputeEnvironmentSh` numerically projects it onto SH L2 with the
   Lambert band factors folded in (diffuse = `albedo * EvaluateSkySh`), and `BuildEnvironmentBrdfLut`

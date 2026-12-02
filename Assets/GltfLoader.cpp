@@ -615,7 +615,7 @@ glm::mat4 ComposeNodeTransform(
     return glm::scale(transform, scale);
 }
 
-bool LoadGltfModel(const std::filesystem::path& path, GltfModel& model)
+bool LoadGltfModel(const std::filesystem::path& path, GltfModel& model, const GltfLoadOptions& options)
 {
     MRE_PROFILE_ZONE_N("LoadGltfModel");
 
@@ -683,7 +683,16 @@ bool LoadGltfModel(const std::filesystem::path& path, GltfModel& model)
     for (const tinygltf::Image& image : gltf.images)
     {
         GltfImage converted{};
-        ConvertImageToRgba(image, converted);
+        if (options.skipImageDecode)
+        {
+            // Metadata only; the pixel buffer stays empty.
+            converted.width = static_cast<std::uint32_t>(std::max(image.width, 0));
+            converted.height = static_cast<std::uint32_t>(std::max(image.height, 0));
+        }
+        else
+        {
+            ConvertImageToRgba(image, converted);
+        }
         model.images.push_back(std::move(converted));
     }
 
@@ -1001,19 +1010,21 @@ bool LoadGltfModel(const std::filesystem::path& path, GltfModel& model)
 
     BuildNodes(gltf, model);
 
-    for (const GltfNode& node : model.nodes)
+    for (GltfNode& node : model.nodes)
     {
         if (node.meshIndex < 0 || node.meshIndex >= static_cast<int>(meshPrimitives.size()))
         {
             continue;
         }
+        glm::vec3 nodeMin{std::numeric_limits<float>::max()};
+        glm::vec3 nodeMax{std::numeric_limits<float>::lowest()};
         for (const std::uint32_t primitiveIndex : meshPrimitives[static_cast<std::size_t>(node.meshIndex)])
         {
             ExpandBounds(
                 model.primitives[primitiveIndex],
                 node.worldTransform,
-                model.minBounds,
-                model.maxBounds);
+                nodeMin,
+                nodeMax);
             // Skins attach to nodes while primitives are shared across nodes; mark the mesh's
             // primitives skinned when any node using the mesh has a skin.
             if (node.skinIndex >= 0 && model.primitives[primitiveIndex].skinIndex < 0)
@@ -1021,6 +1032,10 @@ bool LoadGltfModel(const std::filesystem::path& path, GltfModel& model)
                 model.primitives[primitiveIndex].skinIndex = node.skinIndex;
             }
         }
+        node.boundsMin = nodeMin;
+        node.boundsMax = nodeMax;
+        model.minBounds = glm::min(model.minBounds, nodeMin);
+        model.maxBounds = glm::max(model.maxBounds, nodeMax);
     }
 
     for (const tinygltf::Skin& skin : gltf.skins)

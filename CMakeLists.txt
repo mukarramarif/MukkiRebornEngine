@@ -112,6 +112,12 @@ add_library(mukki_engine STATIC
     Core/Engine.cpp
     Core/JobSystem.cpp
     Core/Time.cpp
+    PCG/PcgCatalog.cpp
+    PCG/PcgLexer.cpp
+    PCG/PcgParser.cpp
+    PCG/PcgRewriter.cpp
+    PCG/PcgTerrainGraph.cpp
+    PCG/PcgValidator.cpp
     Physics/PhysicsWorld.cpp
     Renderer/BufferManager.cpp
     Renderer/Clouds/CloudNoise.cpp
@@ -246,6 +252,11 @@ add_executable(mukki_scene_compiler
     Tools/SceneCompiler/main.cpp
 )
 target_link_libraries(mukki_scene_compiler PRIVATE mukki::engine)
+
+add_executable(mukki_pcg_catalog
+    Tools/PcgCatalog/main.cpp
+)
+target_link_libraries(mukki_pcg_catalog PRIVATE mukki::engine)
 
 if(MRE_BUILD_TESTS)
     enable_testing()

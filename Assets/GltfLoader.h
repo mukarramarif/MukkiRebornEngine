@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <vector>
 
 #include <glm/gtc/quaternion.hpp>
@@ -44,6 +45,10 @@ struct GltfPrimitive
     std::vector<GltfMorphTarget> morphTargets{};
     // Mesh-level default weights (mesh.weights); empty when the mesh does not author them.
     std::vector<float> defaultWeights{};
+    // Rendering paths this primitive feeds. Terrain LOD chunks are raster-only (the ray tracing
+    // proxy covers GI/reflections with a stable, cheaper mesh), while the proxy is tracing-only.
+    bool rasterize = true;
+    bool rayTracing = true;
 };
 
 enum class GltfWrapMode : std::uint8_t
@@ -123,6 +128,10 @@ struct GltfNode
     glm::mat4 worldTransform{1.0f}; // rest pose, computed at load (parent first)
     int meshIndex = -1;
     int skinIndex = -1;
+    // World-space (Y-up, metres) bounds of the node's mesh after its world transform. Invalid
+    // (min > max) for nodes without geometry.
+    glm::vec3 boundsMin{std::numeric_limits<float>::max()};
+    glm::vec3 boundsMax{std::numeric_limits<float>::lowest()};
 };
 
 enum class GltfAnimationPath : std::uint8_t
@@ -194,7 +203,19 @@ struct GltfModel
     std::uint64_t triangleCount = 0;
 };
 
-[[nodiscard]] bool LoadGltfModel(const std::filesystem::path& path, GltfModel& model);
+// Loader options used by offline tools and the runtime.
+struct GltfLoadOptions
+{
+    // Keeps texture metadata (dimensions, indices) but skips decoding the pixel data. Offline
+    // tools that only need geometry bounds and material properties use this to avoid PNG decode
+    // cost. The resulting images have empty pixel buffers and cannot be uploaded.
+    bool skipImageDecode = false;
+};
+
+[[nodiscard]] bool LoadGltfModel(
+    const std::filesystem::path& path,
+    GltfModel& model,
+    const GltfLoadOptions& options = {});
 
 // Composes a node local transform from TRS (translation * rotation * scale).
 [[nodiscard]] glm::mat4 ComposeNodeTransform(
