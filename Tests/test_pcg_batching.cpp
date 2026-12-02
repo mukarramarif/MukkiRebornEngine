@@ -104,7 +104,8 @@ std::filesystem::path WriteTestGltf(const std::filesystem::path& directory)
     const std::string json =
         std::string{"{\"asset\":{\"version\":\"2.0\"},\"scene\":0,"} +
         "\"scenes\":[{\"nodes\":[0,1]}]," +
-        "\"nodes\":[{\"name\":\"Full\",\"mesh\":0},{\"name\":\"Billboard_LOD2\",\"mesh\":1}]," +
+        "\"nodes\":[{\"name\":\"Full\",\"mesh\":0},{\"name\":\"Billboard_LOD2\",\"mesh\":1,"
+        "\"rotation\":[0.7071068,0,0,0.7071068],\"scale\":[0.5,0.5,0.5]}]," +
         "\"meshes\":[" +
         "{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2},"
         "\"indices\":3,\"material\":0}]}," +
@@ -229,10 +230,14 @@ TEST(PcgBatching, BuildsPropsAndMergedGroundcoverBatches)
         EXPECT_FLOAT_EQ(material.alphaCutoff, 0.5f);
     }
 
-    // The single-instance cell keeps the authored scale (3x quad extents).
+    // The single-instance cell keeps the authored scale and the node transform (0.5 scale plus a
+    // 90 degree X rotation standing the flat quad upright).
     const GltfPrimitive& distant = model.primitives[1];
-    EXPECT_FLOAT_EQ(distant.vertices[0].position.x, 1000.0f - 0.5f * 3.0f);
-    EXPECT_FLOAT_EQ(distant.vertices[2].position.z, 1000.0f + 0.5f * 3.0f);
+    EXPECT_FLOAT_EQ(distant.vertices[0].position.x, 1000.0f - 0.25f * 3.0f);
+    EXPECT_FLOAT_EQ(distant.vertices[0].position.y, 5.0f + 0.25f * 3.0f);
+    EXPECT_FLOAT_EQ(distant.vertices[0].position.z, 1000.0f);
+    EXPECT_FLOAT_EQ(distant.vertices[2].position.x, 1000.0f + 0.25f * 3.0f);
+    EXPECT_FLOAT_EQ(distant.vertices[2].position.z, 1000.0f);
 
     std::error_code removeError{};
     std::filesystem::remove_all(directory, removeError);

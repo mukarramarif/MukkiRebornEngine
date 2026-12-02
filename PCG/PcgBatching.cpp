@@ -49,13 +49,16 @@ struct SourcePrimitive
     const GltfPrimitive* primitive = nullptr;
 };
 
-// Instances of one asset variant with the variant's lowest LOD node resolved.
+// Instances of one asset variant with the variant's lowest LOD node resolved. The node's world
+// transform is baked into the merged vertices (the grass billboard nodes carry a 90 degree X
+// rotation and a 0.01 scale that stand the authored flat splat upright at asset size).
 struct GroundcoverGroup
 {
     const PcgAsset* asset = nullptr;
     std::string variantId{};
     std::vector<SourcePrimitive> sources{};
     std::vector<const DecorationInstance*> instances{};
+    glm::mat4 nodeWorld{1.0f};
 };
 
 // One spatial batch of merged vertices. Triangles are appended per source primitive, so the index
@@ -227,6 +230,7 @@ bool BuildDecorationModels(
         {
             continue;
         }
+        group.nodeWorld = nodeIt->worldTransform;
         for (const std::uint32_t primitiveIndex :
              source.meshPrimitives[static_cast<std::size_t>(nodeIt->meshIndex)])
         {
@@ -285,7 +289,7 @@ bool BuildDecorationModels(
         std::map<CellKey, Batch> batches{};
         for (const DecorationInstance* instance : group.instances)
         {
-            const glm::mat4 transform = BuildDecorationInstanceTransform(*instance);
+            const glm::mat4 transform = BuildDecorationInstanceTransform(*instance) * group.nodeWorld;
             const glm::mat3 normalMatrix = glm::mat3(transform);
             for (const SourcePrimitive& source : group.sources)
             {
