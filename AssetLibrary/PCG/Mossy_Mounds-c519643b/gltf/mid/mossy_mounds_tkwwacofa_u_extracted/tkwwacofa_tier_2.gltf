@@ -1,0 +1,201 @@
+{
+    "asset": {
+        "generator": "Khronos glTF Blender I/O v3.6.27",
+        "version": "2.0"
+    },
+    "scene": 0,
+    "scenes": [
+        {
+            "name": "Scene",
+            "nodes": [
+                0
+            ]
+        }
+    ],
+    "nodes": [
+        {
+            "mesh": 0,
+            "name": "tkwwacofa_LOD0_TIER2_000",
+            "rotation": [
+                0.7071068286895752,
+                0,
+                0,
+                0.7071068286895752
+            ],
+            "scale": [
+                0.009999999776482582,
+                0.009999999776482582,
+                0.009999999776482582
+            ]
+        }
+    ],
+    "materials": [
+        {
+            "doubleSided": true,
+            "name": "MI_tkwwacofa",
+            "normalTexture": {
+                "index": 0
+            },
+            "occlusionTexture": {
+                "index": 1
+            },
+            "pbrMetallicRoughness": {
+                "baseColorTexture": {
+                    "index": 2
+                },
+                "metallicRoughnessTexture": {
+                    "index": 1
+                }
+            },
+            "extras": {
+                "type": "fuzz"
+            }
+        }
+    ],
+    "meshes": [
+        {
+            "name": "S_tkwwacofa_tier_2",
+            "primitives": [
+                {
+                    "attributes": {
+                        "POSITION": 0,
+                        "NORMAL": 1,
+                        "TEXCOORD_0": 2,
+                        "TANGENT": 3
+                    },
+                    "indices": 4,
+                    "material": 0
+                }
+            ]
+        }
+    ],
+    "textures": [
+        {
+            "sampler": 0,
+            "source": 0
+        },
+        {
+            "sampler": 0,
+            "source": 1
+        },
+        {
+            "sampler": 0,
+            "source": 2
+        },
+        {
+            "sampler": 0,
+            "source": 3
+        }
+    ],
+    "images": [
+        {
+            "mimeType": "image/png",
+            "name": "T_tkwwacofa_2K_N",
+            "uri": "Textures/T_tkwwacofa_2K_N.png"
+        },
+        {
+            "mimeType": "image/png",
+            "name": "T_tkwwacofa_2K_ORM",
+            "uri": "Textures/T_tkwwacofa_2K_ORM.png",
+            "extras": {
+                "compression": "mask"
+            }
+        },
+        {
+            "mimeType": "image/png",
+            "name": "T_tkwwacofa_2K_B",
+            "uri": "Textures/T_tkwwacofa_2K_B.png"
+        },
+        {
+            "mimeType": "image/png",
+            "name": "T_tkwwacofa_2K_F",
+            "uri": "Textures/T_tkwwacofa_2K_F.png"
+        }
+    ],
+    "accessors": [
+        {
+            "bufferView": 0,
+            "componentType": 5126,
+            "count": 4211,
+            "max": [
+                68.18730163574219,
+                61.05970001220703,
+                1.791567325592041
+            ],
+            "min": [
+                -68.16317749023438,
+                -61.05970001220703,
+                -31.75830078125
+            ],
+            "type": "VEC3"
+        },
+        {
+            "bufferView": 1,
+            "componentType": 5126,
+            "count": 4211,
+            "type": "VEC3"
+        },
+        {
+            "bufferView": 2,
+            "componentType": 5126,
+            "count": 4211,
+            "type": "VEC2"
+        },
+        {
+            "bufferView": 3,
+            "componentType": 5126,
+            "count": 4211,
+            "type": "VEC4"
+        },
+        {
+            "bufferView": 4,
+            "componentType": 5123,
+            "count": 22608,
+            "type": "SCALAR"
+        }
+    ],
+    "bufferViews": [
+        {
+            "buffer": 0,
+            "byteLength": 50532,
+            "byteOffset": 0,
+            "target": 34962
+        },
+        {
+            "buffer": 0,
+            "byteLength": 50532,
+            "byteOffset": 50532,
+            "target": 34962
+        },
+        {
+            "buffer": 0,
+            "byteLength": 33688,
+            "byteOffset": 101064,
+            "target": 34962
+        },
+        {
+            "buffer": 0,
+            "byteLength": 67376,
+            "byteOffset": 134752,
+            "target": 34962
+        },
+        {
+            "buffer": 0,
+            "byteLength": 45216,
+            "byteOffset": 202128,
+            "target": 34963
+        }
+    ],
+    "samplers": [
+        {
+            "magFilter": 9729,
+            "minFilter": 9987
+        }
+    ],
+    "buffers": [
+        {
+            "byteLength": 247344,
+            "uri": "tkwwacofa_tier_2.bin"
+        }
+    ]
+}

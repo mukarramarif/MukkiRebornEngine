@@ -847,7 +847,7 @@ std::optional<DeferredRenderer::SceneDecorationSet> DeferredRenderer::RunSceneDe
     return set;
 }
 
-void DeferredRenderer::ApplyDecorations(const PcgDecorationModels& models)
+void DeferredRenderer::ApplyDecorations(PcgDecorationModels& models)
 {
     if (!m_initialized)
     {
@@ -889,13 +889,14 @@ void DeferredRenderer::ApplyDecorations(const PcgDecorationModels& models)
         AddModelInstance(*modelIndex, prop.transform);
     }
 
-    // Groundcover: one static world-space model with one primitive per merged batch.
+    // Groundcover: one static world-space model with one primitive per merged batch. The model
+    // is passed by reference (UploadModel only reads it); copying the ~100 MB of merged vertices
+    // would double the transient memory footprint.
     if (models.groundcover.has_value())
     {
-        GltfModel model = *models.groundcover;
         const std::optional<std::size_t> modelIndex = UploadModel(
             std::filesystem::path{"pcg_groundcover"},
-            model,
+            *models.groundcover,
             false);
         if (modelIndex.has_value())
         {
@@ -1003,7 +1004,7 @@ bool DeferredRenderer::LoadScene(const SceneDescription& scene)
     // render-ready models. Failures only warn; decorations are garnish and the scene stays usable.
     if (scene.decorations.enabled && m_sceneTerrain.has_value())
     {
-        const std::optional<SceneDecorationSet> decorations = RunSceneDecorations(
+        std::optional<SceneDecorationSet> decorations = RunSceneDecorations(
             scene.decorations,
             scene.assetRoot,
             *m_sceneTerrain);

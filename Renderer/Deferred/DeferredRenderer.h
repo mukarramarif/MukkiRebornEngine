@@ -399,8 +399,10 @@ public:
 
     // Replaces the rendered decoration set: props become instances of their cached glTF models
     // and the merged groundcover batches upload as one static world-space model. The instances
-    // are appended after the scene objects so removing and reapplying them is safe.
-    void ApplyDecorations(const PcgDecorationModels& models);
+    // are appended after the scene objects so removing and reapplying them is safe. The models
+    // are taken by mutable reference so the groundcover geometry can be uploaded without a
+    // second ~100 MB copy.
+    void ApplyDecorations(PcgDecorationModels& models);
 
     [[nodiscard]] bool IsInitialized() const { return m_initialized; }
     [[nodiscard]] bool IsModelLoading() const { return m_asyncLoader.IsLoading(); }

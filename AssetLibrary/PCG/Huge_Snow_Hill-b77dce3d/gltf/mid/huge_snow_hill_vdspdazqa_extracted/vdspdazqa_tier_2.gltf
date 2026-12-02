@@ -1,0 +1,216 @@
+{
+    "asset": {
+        "generator": "Khronos glTF Blender I/O v3.6.27",
+        "version": "2.0"
+    },
+    "extensionsUsed": [
+        "KHR_materials_transmission",
+        "KHR_materials_ior"
+    ],
+    "scene": 0,
+    "scenes": [
+        {
+            "name": "Scene",
+            "nodes": [
+                0
+            ]
+        }
+    ],
+    "nodes": [
+        {
+            "mesh": 0,
+            "name": "vdspdazqa_LOD0_TIER2_000",
+            "rotation": [
+                0.7071068286895752,
+                0,
+                0,
+                0.7071068286895752
+            ],
+            "scale": [
+                0.009999999776482582,
+                0.009999999776482582,
+                0.009999999776482582
+            ]
+        }
+    ],
+    "materials": [
+        {
+            "doubleSided": true,
+            "extensions": {
+                "KHR_materials_transmission": {
+                    "transmissionFactor": 1,
+                    "transmissionTexture": {
+                        "index": 0
+                    }
+                },
+                "KHR_materials_ior": {
+                    "ior": 1.4500000476837158
+                }
+            },
+            "name": "MI_vdspdazqa",
+            "normalTexture": {
+                "index": 1
+            },
+            "occlusionTexture": {
+                "index": 2
+            },
+            "pbrMetallicRoughness": {
+                "baseColorTexture": {
+                    "index": 3
+                },
+                "metallicRoughnessTexture": {
+                    "index": 2
+                }
+            },
+            "extras": {
+                "type": "transmission"
+            }
+        }
+    ],
+    "meshes": [
+        {
+            "name": "S_vdspdazqa_tier_2",
+            "primitives": [
+                {
+                    "attributes": {
+                        "POSITION": 0,
+                        "NORMAL": 1,
+                        "TEXCOORD_0": 2,
+                        "TANGENT": 3
+                    },
+                    "indices": 4,
+                    "material": 0
+                }
+            ]
+        }
+    ],
+    "textures": [
+        {
+            "sampler": 0,
+            "source": 0
+        },
+        {
+            "sampler": 0,
+            "source": 1
+        },
+        {
+            "sampler": 0,
+            "source": 2
+        },
+        {
+            "sampler": 0,
+            "source": 3
+        }
+    ],
+    "images": [
+        {
+            "mimeType": "image/png",
+            "name": "T_vdspdazqa_2K_T",
+            "uri": "Textures/T_vdspdazqa_2K_T.png"
+        },
+        {
+            "mimeType": "image/png",
+            "name": "T_vdspdazqa_2K_N",
+            "uri": "Textures/T_vdspdazqa_2K_N.png"
+        },
+        {
+            "mimeType": "image/png",
+            "name": "T_vdspdazqa_2K_ORM",
+            "uri": "Textures/T_vdspdazqa_2K_ORM.png",
+            "extras": {
+                "compression": "mask"
+            }
+        },
+        {
+            "mimeType": "image/png",
+            "name": "T_vdspdazqa_2K_B",
+            "uri": "Textures/T_vdspdazqa_2K_B.png"
+        }
+    ],
+    "accessors": [
+        {
+            "bufferView": 0,
+            "componentType": 5126,
+            "count": 3861,
+            "max": [
+                760.578369140625,
+                360.5331726074219,
+                1.184790015220642
+            ],
+            "min": [
+                -760.5825805664062,
+                -361.0775451660156,
+                -171.7572479248047
+            ],
+            "type": "VEC3"
+        },
+        {
+            "bufferView": 1,
+            "componentType": 5126,
+            "count": 3861,
+            "type": "VEC3"
+        },
+        {
+            "bufferView": 2,
+            "componentType": 5126,
+            "count": 3861,
+            "type": "VEC2"
+        },
+        {
+            "bufferView": 3,
+            "componentType": 5126,
+            "count": 3861,
+            "type": "VEC4"
+        },
+        {
+            "bufferView": 4,
+            "componentType": 5123,
+            "count": 20235,
+            "type": "SCALAR"
+        }
+    ],
+    "bufferViews": [
+        {
+            "buffer": 0,
+            "byteLength": 46332,
+            "byteOffset": 0,
+            "target": 34962
+        },
+        {
+            "buffer": 0,
+            "byteLength": 46332,
+            "byteOffset": 46332,
+            "target": 34962
+        },
+        {
+            "buffer": 0,
+            "byteLength": 30888,
+            "byteOffset": 92664,
+            "target": 34962
+        },
+        {
+            "buffer": 0,
+            "byteLength": 61776,
+            "byteOffset": 123552,
+            "target": 34962
+        },
+        {
+            "buffer": 0,
+            "byteLength": 40470,
+            "byteOffset": 185328,
+            "target": 34963
+        }
+    ],
+    "samplers": [
+        {
+            "magFilter": 9729,
+            "minFilter": 9987
+        }
+    ],
+    "buffers": [
+        {
+            "byteLength": 225800,
+            "uri": "vdspdazqa_tier_2.bin"
+        }
+    ]
+}

@@ -1,0 +1,273 @@
+{
+  "assets": [
+    {
+      "alphaMode": "opaque",
+      "biomes": [
+        "grassland",
+        "forest",
+        "rock",
+        "snow"
+      ],
+      "bounds": {
+        "max": [
+          1.6244378089904785,
+          1.1539684534072876,
+          1.0406566858291626
+        ],
+        "min": [
+          -1.6555618047714233,
+          -0.2622629702091217,
+          -0.5888738036155701
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "plFhY",
+      "lodDistances": [],
+      "name": "Mossy Rock Formation",
+      "role": "prop",
+      "source": "Mossy_Rock_Formation-3acf7891/gltf/mid/mossy_rock_formation_plf_extracted/plFhY_tier_2.gltf",
+      "variants": [
+        {
+          "id": "default",
+          "lodNodes": [
+            "plFhY_LOD0_TIER2_000"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "blend",
+      "biomes": [
+        "grassland",
+        "forest"
+      ],
+      "bounds": {
+        "max": [
+          0.36322009563446045,
+          0.24579711258411407,
+          0.3721105456352234
+        ],
+        "min": [
+          -0.32761967182159424,
+          -0.02837165631353855,
+          -0.3794330060482025
+        ]
+      },
+      "castShadows": false,
+      "collision": false,
+      "gi": false,
+      "id": "rbdoo",
+      "lodDistances": [],
+      "name": "Grass Clumps",
+      "role": "groundcover",
+      "source": "Grass_Clumps-d22b2fc3/gltf/high/grass_clumps_rbdoo_ue_hi_extracted/rbdoo_tier_1.gltf",
+      "variants": [
+        {
+          "id": "VarA",
+          "lodNodes": [
+            "SM_rbdoo_VarA",
+            "SM_rbdoo_VarA_LOD1",
+            "SM_rbdoo_VarA_LOD2"
+          ]
+        },
+        {
+          "id": "VarB",
+          "lodNodes": [
+            "SM_rbdoo_VarB",
+            "SM_rbdoo_VarB_LOD1",
+            "SM_rbdoo_VarB_LOD2"
+          ]
+        },
+        {
+          "id": "VarC",
+          "lodNodes": [
+            "SM_rbdoo_VarC",
+            "SM_rbdoo_VarC_LOD1",
+            "SM_rbdoo_VarC_LOD2"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "opaque",
+      "biomes": [
+        "forest"
+      ],
+      "bounds": {
+        "max": [
+          0.6818730235099792,
+          0.31758302450180054,
+          0.6105970144271851
+        ],
+        "min": [
+          -0.6816317439079285,
+          -0.017915744334459305,
+          -0.6105970144271851
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "tkwwacofa",
+      "lodDistances": [],
+      "name": "Mossy Mounds",
+      "role": "prop",
+      "source": "Mossy_Mounds-c519643b/gltf/mid/mossy_mounds_tkwwacofa_u_extracted/tkwwacofa_tier_2.gltf",
+      "variants": [
+        {
+          "id": "default",
+          "lodNodes": [
+            "tkwwacofa_LOD0_TIER2_000"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "opaque",
+      "biomes": [
+        "rock",
+        "snow",
+        "forest"
+      ],
+      "bounds": {
+        "max": [
+          2.3228676319122314,
+          0.9655640125274658,
+          0.9217523336410522
+        ],
+        "min": [
+          -2.3329405784606934,
+          -0.009383208118379116,
+          -1.2013832330703735
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "uhqffeyfa",
+      "lodDistances": [],
+      "name": "Snow Embankment",
+      "role": "prop",
+      "source": "Snow_Embankment-3d107ff1/gltf/mid/snow_embankment_uhqffeyf_extracted/uhqffeyfa_tier_2.gltf",
+      "variants": [
+        {
+          "id": "default",
+          "lodNodes": [
+            "uhqffeyfa_LOD0_TIER2_000"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "opaque",
+      "biomes": [
+        "rock",
+        "snow",
+        "forest"
+      ],
+      "bounds": {
+        "max": [
+          1.8223992586135864,
+          5.017465114593506,
+          0.9934979677200317
+        ],
+        "min": [
+          -1.8036437034606934,
+          -0.01689048856496811,
+          -0.9653597474098206
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "vctkci0fa",
+      "lodDistances": [],
+      "name": "Ice Cliff",
+      "role": "prop",
+      "source": "Ice_Cliff-6f7741ec/gltf/mid/ice_cliff_vctkci0fa_ue_m_extracted/vctkci0fa_tier_2.gltf",
+      "variants": [
+        {
+          "id": "default",
+          "lodNodes": [
+            "vctkci0fa_LOD0_TIER2_000"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "opaque",
+      "biomes": [
+        "rock",
+        "snow",
+        "forest"
+      ],
+      "bounds": {
+        "max": [
+          7.605783462524414,
+          1.7175724506378174,
+          3.6053318977355957
+        ],
+        "min": [
+          -7.605825424194336,
+          -0.011848265305161476,
+          -3.6107757091522217
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "vdspdazqa",
+      "lodDistances": [],
+      "name": "Huge Snow Hill",
+      "role": "landmark",
+      "source": "Huge_Snow_Hill-b77dce3d/gltf/mid/huge_snow_hill_vdspdazqa_extracted/vdspdazqa_tier_2.gltf",
+      "variants": [
+        {
+          "id": "default",
+          "lodNodes": [
+            "vdspdazqa_LOD0_TIER2_000"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "opaque",
+      "biomes": [
+        "rock",
+        "snow",
+        "forest"
+      ],
+      "bounds": {
+        "max": [
+          3.5507545471191406,
+          1.9006531238555908,
+          3.2199037075042725
+        ],
+        "min": [
+          -3.598381519317627,
+          -0.1826324313879013,
+          -3.2430920600891113
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "xgxhcjxqx",
+      "lodDistances": [],
+      "name": "Snow Pile",
+      "role": "prop",
+      "source": "Snow_Pile-8e55612b/gltf/mid/snow_pile_xgxhcjxqx_ue_m_extracted/xgxhcjxqx_tier_2.gltf",
+      "variants": [
+        {
+          "id": "default",
+          "lodNodes": [
+            "xgxhcjxqx_LOD0_TIER2_000"
+          ]
+        }
+      ]
+    }
+  ],
+  "version": 1
+}

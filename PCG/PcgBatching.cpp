@@ -334,7 +334,9 @@ bool BuildDecorationModels(
         }
 
         // Append every batch as one primitive of the merged model, spilling oversized batches.
-        for (const auto& [cell, batch] : batches)
+        // The batch vectors are released right after the copy so the transient merge memory
+        // stays at roughly one group's worth instead of doubling with the merged model.
+        for (auto& [cell, batch] : batches)
         {
             if (batch.vertices.empty() || batch.indices.empty())
             {
@@ -360,6 +362,7 @@ bool BuildDecorationModels(
                 }
                 vertexBegin = vertexEnd;
             }
+            batch = Batch{}; // release the vertex copies now that the primitive owns them
         }
         out.groundcoverStats.instances += group.instances.size();
     }
