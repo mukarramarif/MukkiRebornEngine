@@ -81,6 +81,14 @@ mukki::SceneDescription MakeScene()
     scene.terrain.settings.lod.skirtDepthMeters = 14.0f;
     scene.terrain.settings.lod.rayTracingLod = 2u;
 
+    scene.decorations.enabled = true;
+    scene.decorations.catalogPath = std::filesystem::path{"catalog/pcg.json"};
+    scene.decorations.programPath = std::filesystem::path{"pcg/terrain.pcgg"};
+    scene.decorations.programSource = "rule Grass : patch { match { host: patch } replace { x: skip() } }";
+    scene.decorations.seed = 424242ull;
+    scene.decorations.budgets.maxInstances = 12345u;
+    scene.decorations.budgets.maxAnchorsPerNode = 4096u;
+
     mukki::SceneProbe probe{};
     probe.name = "Probe";
     probe.position = glm::vec3{-1.0f, 2.5f, 3.5f};
@@ -195,6 +203,17 @@ TEST(SceneBinary, RoundTrips)
     EXPECT_EQ(
         decoded.terrain.settings.lod.rayTracingLod,
         scene.terrain.settings.lod.rayTracingLod);
+
+    EXPECT_TRUE(decoded.decorations.enabled);
+    EXPECT_EQ(decoded.decorations.catalogPath, scene.decorations.catalogPath);
+    EXPECT_EQ(decoded.decorations.programSource, scene.decorations.programSource);
+    EXPECT_EQ(decoded.decorations.seed, scene.decorations.seed);
+    EXPECT_EQ(
+        decoded.decorations.budgets.maxInstances,
+        scene.decorations.budgets.maxInstances);
+    EXPECT_EQ(
+        decoded.decorations.budgets.maxAnchorsPerNode,
+        scene.decorations.budgets.maxAnchorsPerNode);
 
     ASSERT_EQ(decoded.probes.size(), scene.probes.size());
     EXPECT_EQ(decoded.probes[0].name, scene.probes[0].name);
@@ -314,6 +333,7 @@ TEST(SceneBinary, DecodesLegacyVersionFourWithoutPhysics)
     EXPECT_TRUE(decoded.terrain.settings.lod.enabled);
     EXPECT_EQ(decoded.terrain.settings.lod.lodCount, mukki::TerrainLodSettings{}.lodCount);
     EXPECT_TRUE(decoded.playerPlane.empty());
+    EXPECT_FALSE(decoded.decorations.enabled);
 }
 
 TEST(SceneBinary, DecodesLegacyVersionFiveWithoutSceneSettings)

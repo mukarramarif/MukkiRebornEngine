@@ -41,6 +41,12 @@
       "rayTracingLod": 0
     }
   },
+  "decorations": {
+    "enabled": true,
+    "catalog": "../../../AssetLibrary/PCG/catalog.json",
+    "program": "../../../Sandbox/PCG/terrain.pcgg",
+    "seed": 2026
+  },
   "playerPlane": "Player Plane",
   "objects": [
     {

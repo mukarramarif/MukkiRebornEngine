@@ -2,8 +2,10 @@
 
 #include "Assets/GltfLoader.h"
 #include "Assets/HdrLoader.h"
-#include "Renderer/Clouds/CloudNoise.h"
 #include "Core/JobSystem.h"
+#include "PCG/PcgParser.h"
+#include "PCG/PcgValidator.h"
+#include "Renderer/Clouds/CloudNoise.h"
 #include "Renderer/GlobalIllumination/GiAtrousSchedule.h"
 #include "Renderer/Lighting/Subsurface.h"
 #include "Renderer/Meshlets/MeshletBuilder.h"
@@ -788,6 +790,45 @@ bool DeferredRenderer::LoadGeneratedTerrain(std::string name, TerrainLodModel te
     return true;
 }
 
+std::optional<PcgDecorationResult> DeferredRenderer::RunSceneDecorations(
+    const SceneDecorations& decorations,
+    const std::filesystem::path& assetRoot,
+    const TerrainHeightfield& heightfield)
+{
+    const auto resolve = [&assetRoot](const std::filesystem::path& path) {
+        return path.is_absolute() || assetRoot.empty() ? path : assetRoot / path;
+    };
+
+    PcgCatalog catalog{};
+    std::string error{};
+    if (!LoadPcgCatalog(resolve(decorations.catalogPath), catalog, error))
+    {
+        MRE_WARN("Scene decorations disabled: {}", error);
+        return std::nullopt;
+    }
+
+    PcgAst ast{};
+    if (!ParsePcgProgram(decorations.programSource, ast, error) ||
+        !ValidatePcgProgram(ast, catalog, error))
+    {
+        MRE_WARN("Scene decorations disabled: {}", error);
+        return std::nullopt;
+    }
+
+    const PcgTerrainGraph graph = BuildTerrainGraph(heightfield, PcgQuadtreeSettings{});
+    PcgDecorationSettings settings{};
+    settings.seed = decorations.seed;
+    settings.budgets = decorations.budgets;
+
+    PcgDecorationResult result{};
+    if (!RunPcgDecorations(ast, catalog, graph, heightfield, settings, result, error))
+    {
+        MRE_WARN("Scene decorations failed: {}", error);
+        return std::nullopt;
+    }
+    return result;
+}
+
 bool DeferredRenderer::LoadScene(const SceneDescription& scene)
 {
     MRE_ASSERT(m_initialized, "DeferredRenderer::LoadScene called before DeferredRenderer::Init");
@@ -865,6 +906,25 @@ bool DeferredRenderer::LoadScene(const SceneDescription& scene)
             terrain.ChunkCount(),
             terrain.lodCount,
             m_sceneTerrain->stats.generationSeconds);
+    }
+
+    // PCG decorations: run the embedded grammar over the terrain patch graph. Failures only warn;
+    // decorations are garnish and the scene stays usable.
+    if (scene.decorations.enabled && m_sceneTerrain.has_value())
+    {
+        const std::optional<PcgDecorationResult> decorations = RunSceneDecorations(
+            scene.decorations,
+            scene.assetRoot,
+            *m_sceneTerrain);
+        if (decorations.has_value())
+        {
+            MRE_INFO(
+                "Scene decorations: {} instances in {:.2f} s ({} rewrites)",
+                decorations->stats.totalInstances,
+                decorations->stats.seconds,
+                decorations->stats.rewrites);
+        }
+        m_sceneDecorations = decorations;
     }
 
     m_modelName = scene.name;
@@ -2276,6 +2336,7 @@ void DeferredRenderer::ClearModels()
     m_modelCache.clear();
     m_models.clear();
     m_sceneTerrain.reset();
+    m_sceneDecorations.reset();
     m_terrainChunks.clear();
     m_terrainLodSettings = TerrainLodSettings{};
     m_terrainLodActive = false;
@@ -4392,7 +4453,7 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
 void DeferredRenderer::RecordDebugLines(rhi::CommandList& commandList, const FrameView& view)
 {
     if (m_debugLinePipeline == nullptr ||
-        (!m_showLightGizmos && !m_showProbeGizmos && !m_showPhysicsGizmos))
+        (!m_showLightGizmos && !m_showProbeGizmos && !m_showPhysicsGizmos && !m_showPcgGizmos))
     {
         return;
     }
@@ -4480,6 +4541,11 @@ void DeferredRenderer::RecordDebugLines(rhi::CommandList& commandList, const Fra
     if (m_showPhysicsGizmos)
     {
         lines.Append(m_physicsDebugLines);
+    }
+
+    if (m_showPcgGizmos)
+    {
+        lines.Append(m_pcgDebugLines);
     }
 
     if (lines.Empty())

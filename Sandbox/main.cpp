@@ -5,6 +5,8 @@
 #include "Application/PlaneController.h"
 #include "Application/Window.h"
 #include "Core/JobSystem.h"
+#include "PCG/PcgParser.h"
+#include "PCG/PcgValidator.h"
 #include "Physics/PhysicsWorld.h"
 #include "Renderer/Debug/DebugLines.h"
 #include "Renderer/Deferred/DeferredRenderer.h"
@@ -187,7 +189,8 @@ protected:
         }
         m_hasSavedLayout = iniContents.find("[Window][GI & Lights]") != std::string::npos &&
                            iniContents.find("[Window][Flight]") != std::string::npos &&
-                           iniContents.find("[Window][Terrain]") != std::string::npos;
+                           iniContents.find("[Window][Terrain]") != std::string::npos &&
+                           iniContents.find("[Window][PCG]") != std::string::npos;
         m_iniPath = mukki::PathToUtf8(iniPath);
         ImGui::GetIO().IniFilename = m_iniPath.c_str();
 
@@ -294,6 +297,7 @@ protected:
         SyncDynamicBodies();
         m_renderer->UpdateAnimations(deltaTime);
         PollTerrainGeneration();
+        PollPcgDecorations();
         if (m_terrainPreviewDirty)
         {
             m_terrainPreviewDirty = false;
@@ -391,6 +395,10 @@ protected:
             if (m_showTerrainWindow)
             {
                 DrawTerrainWindow();
+            }
+            if (m_showPcgWindow)
+            {
+                DrawPcgWindow();
             }
             if (m_showFlightWindow)
             {
@@ -598,6 +606,7 @@ private:
                 ImGui::MenuItem("Objects & Physics", nullptr, &m_showObjectsPhysicsWindow);
                 ImGui::MenuItem("Volumetrics", nullptr, &m_showVolumetricsWindow);
                 ImGui::MenuItem("Terrain", nullptr, &m_showTerrainWindow);
+                ImGui::MenuItem("PCG", nullptr, &m_showPcgWindow);
                 ImGui::MenuItem("Flight", nullptr, &m_showFlightWindow);
                 ImGui::MenuItem("G-buffer", nullptr, &m_showGBuffer);
                 ImGui::MenuItem("ImGui demo", nullptr, &m_showDemoWindow);
@@ -791,7 +800,15 @@ private:
         if (!mukki::SceneJson::Load(jsonPath, authored, error))
         {
             m_sceneStatus = "JSON: " + error;
-            MRE_ERROR("{}", m_sceneStatus);
+            MRE_ERROR("{} (scene: {})", m_sceneStatus, mukki::PathToUtf8(jsonPath));
+            return false;
+        }
+
+        // Validate the decorations block against its catalog and embed the program source.
+        if (!mukki::PrepareSceneDecorations(authored, error))
+        {
+            m_sceneStatus = "decorations: " + error;
+            MRE_ERROR("{} (scene: {})", m_sceneStatus, mukki::PathToUtf8(jsonPath));
             return false;
         }
 
@@ -888,6 +905,12 @@ private:
                         std::to_string(m_physics.GetBodyCount()) + " bodies" +
                         (m_scene.terrain.enabled ? ", terrain" : "") + ")";
         MRE_INFO("{}", m_sceneStatus);
+
+        // The scene's embedded decoration grammar seeds the PCG editor and runs the pipeline.
+        if (m_scene.decorations.enabled)
+        {
+            PrimePcgFromScene();
+        }
         return true;
     }
 
@@ -1562,6 +1585,7 @@ private:
         ImGui::DockBuilderDockWindow("Objects & Physics", mainNode);
         ImGui::DockBuilderDockWindow("Volumetrics", mainNode);
         ImGui::DockBuilderDockWindow("Terrain", mainNode);
+        ImGui::DockBuilderDockWindow("PCG", mainNode);
         ImGui::DockBuilderDockWindow("Flight", mainNode);
         ImGui::DockBuilderFinish(dockspaceId);
     }
@@ -1851,6 +1875,13 @@ private:
         }
         m_terrainStatus = status;
         MRE_INFO("{}", m_terrainStatus);
+
+        // The standalone terrain replaces the scene geometry; keep the scene's decoration block
+        // running so the landscape stays dressed.
+        if (m_scene.decorations.enabled && !m_pcgProgramText.empty())
+        {
+            RunPcgDecorations();
+        }
     }
 
     void RemoveTerrain()
@@ -1969,6 +2000,295 @@ private:
         const glm::vec3 target{0.0f, peak * 0.3f, 0.0f};
         m_camera.SetView(position, glm::normalize(target - position), glm::vec3{0.0f, 1.0f, 0.0f});
         m_controller.SyncFromCamera(m_camera);
+    }
+
+    // ---------------------------------------------------------------- PCG decorations
+
+    // Outcome of one decoration run: the patch graph plus the instances (or the error).
+    struct PcgRunOutcome
+    {
+        mukki::PcgTerrainGraph graph{};
+        mukki::PcgDecorationResult result{};
+        std::string error{};
+    };
+
+    // Seeds the PCG editor from the loaded scene's embedded decoration grammar and runs it.
+    void PrimePcgFromScene()
+    {
+        m_pcgProgramText = m_scene.decorations.programSource;
+        m_pcgCatalogPath = mukki::PathToUtf8(m_scene.decorations.catalogPath);
+        m_pcgSeed = m_scene.decorations.seed;
+        m_pcgBudgets = m_scene.decorations.budgets;
+        RunPcgDecorations();
+    }
+
+    // Parses and validates the editor state on the main thread (fast); the graph build and the
+    // rewrite run happen on the JobSystem.
+    void RunPcgDecorations()
+    {
+        if (m_pcgFuture.valid())
+        {
+            m_pcgStatus = "decorations are already running";
+            return;
+        }
+        if (m_terrain.Empty())
+        {
+            m_pcgStatus = "no terrain to decorate; load a terrain scene or generate one first";
+            return;
+        }
+
+        mukki::PcgCatalog catalog{};
+        mukki::PcgAst ast{};
+        std::string error{};
+        if (!mukki::LoadPcgCatalog(mukki::PathFromUtf8(m_pcgCatalogPath), catalog, error) ||
+            !mukki::ParsePcgProgram(m_pcgProgramText, ast, error) ||
+            !mukki::ValidatePcgProgram(ast, catalog, error))
+        {
+            m_pcgStatus = error;
+            return;
+        }
+
+        m_pcgRuleEnabled.resize(ast.rules.size(), true);
+        const mukki::TerrainHeightfield heightfield = m_terrain;
+        const std::uint64_t seed = m_pcgSeed;
+        const mukki::PcgDecorationBudgets budgets = m_pcgBudgets;
+        const std::vector<bool> enabledRules = m_pcgRuleEnabled;
+        m_pcgStatus = "running decorations...";
+        m_pcgFuture = m_jobSystem.Submit(
+            [ast = std::move(ast),
+             catalog = std::move(catalog),
+             heightfield = std::move(heightfield),
+             seed,
+             budgets,
+             enabledRules = std::move(enabledRules)]() mutable {
+                // The per-rule toggles filter the program (already validated above).
+                ast.rules.erase(
+                    std::remove_if(
+                        ast.rules.begin(),
+                        ast.rules.end(),
+                        [&enabledRules, &ast](const mukki::PcgRule& rule) {
+                            const std::size_t index = static_cast<std::size_t>(&rule - ast.rules.data());
+                            return !enabledRules[index];
+                        }),
+                    ast.rules.end());
+
+                const mukki::PcgTerrainGraph graph =
+                    mukki::BuildTerrainGraph(heightfield, mukki::PcgQuadtreeSettings{});
+                mukki::PcgDecorationSettings settings{};
+                settings.seed = seed;
+                settings.budgets = budgets;
+
+                PcgRunOutcome outcome{};
+                outcome.graph = graph;
+                if (!mukki::RunPcgDecorations(
+                        ast,
+                        catalog,
+                        graph,
+                        heightfield,
+                        settings,
+                        outcome.result,
+                        outcome.error))
+                {
+                    outcome.result = mukki::PcgDecorationResult{};
+                }
+                return outcome;
+            });
+    }
+
+    void PollPcgDecorations()
+    {
+        if (!m_pcgFuture.valid())
+        {
+            return;
+        }
+        if (m_pcgFuture.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+        {
+            return;
+        }
+
+        PcgRunOutcome outcome = m_pcgFuture.get();
+        if (!outcome.error.empty())
+        {
+            m_pcgStatus = outcome.error;
+            m_pcgOutcome = std::move(outcome);
+            return;
+        }
+
+        char status[256];
+        std::snprintf(
+            status,
+            sizeof(status),
+            "%llu instances in %.2f s (%llu rewrites, %llu hosts without a rule%s)",
+            static_cast<unsigned long long>(outcome.result.stats.totalInstances),
+            outcome.result.stats.seconds,
+            static_cast<unsigned long long>(outcome.result.stats.rewrites),
+            static_cast<unsigned long long>(outcome.result.stats.hostsWithoutRule),
+            outcome.result.stats.budgetExhausted ? ", budgets exhausted" : "");
+        m_pcgStatus = status;
+        m_pcgOutcome = std::move(outcome);
+        UpdatePcgDebugLines();
+    }
+
+    // Rebuilds the PCG gizmos (instance markers and patch borders) from the last run.
+    void UpdatePcgDebugLines()
+    {
+        mukki::DebugLines lines{};
+        if (m_renderer == nullptr || !m_pcgOutcome.has_value())
+        {
+            m_renderer->SetPcgDebugLines(std::move(lines));
+            return;
+        }
+
+        const PcgRunOutcome& outcome = *m_pcgOutcome;
+        if (m_showPcgBorders)
+        {
+            constexpr std::uint32_t kMaxBorderLines = 8192u;
+            const std::size_t stride = std::max<std::size_t>(
+                1u,
+                (outcome.graph.boundaries.size() + kMaxBorderLines - 1u) / kMaxBorderLines);
+            for (std::size_t index = 0; index < outcome.graph.boundaries.size(); index += stride)
+            {
+                const mukki::PcgBoundary& boundary = outcome.graph.boundaries[index];
+                float heightA = 0.0f;
+                float heightB = 0.0f;
+                mukki::SampleTerrainHeight(m_terrain, boundary.from, heightA);
+                mukki::SampleTerrainHeight(m_terrain, boundary.to, heightB);
+                lines.AddLine(
+                    glm::vec3{boundary.from.x, heightA + 2.0f, boundary.from.y},
+                    glm::vec3{boundary.to.x, heightB + 2.0f, boundary.to.y},
+                    glm::vec4{0.35f, 0.65f, 1.0f, 1.0f});
+            }
+        }
+
+        if (m_showPcgMarkers)
+        {
+            constexpr std::uint32_t kMaxInstanceMarkers = 8192u;
+            const std::vector<mukki::DecorationInstance>& instances =
+                outcome.result.instances;
+            const std::size_t stride = std::max<std::size_t>(
+                1u,
+                (instances.size() + kMaxInstanceMarkers - 1u) / kMaxInstanceMarkers);
+            const glm::vec4 palette[4]{
+                {0.3f, 0.9f, 0.4f, 1.0f},
+                {0.9f, 0.75f, 0.3f, 1.0f},
+                {0.9f, 0.9f, 0.9f, 1.0f},
+                {0.4f, 0.6f, 0.9f, 1.0f}};
+            for (std::size_t index = 0; index < instances.size(); index += stride)
+            {
+                const mukki::DecorationInstance& instance = instances[index];
+                const glm::vec4 color = palette[instance.ruleIndex % 4u];
+                lines.AddCross(instance.position, 0.75f, color);
+            }
+        }
+        m_renderer->SetPcgDebugLines(std::move(lines));
+    }
+
+    void DrawPcgWindow()
+    {
+        ImGui::Begin("PCG", &m_showPcgWindow);
+
+        ImGui::TextWrapped(
+            "Host-centric graph grammar over the adaptive quadtree: rules match patch or "
+            "boundary hosts, scatter/cluster/asset nodes emit decorations. The scene's "
+            "embedded program seeds this editor.");
+
+        if (m_renderer != nullptr && m_renderer->GetSceneDecorations().has_value())
+        {
+            ImGui::Text(
+                "scene decorations: %llu instances",
+                static_cast<unsigned long long>(
+                    m_renderer->GetSceneDecorations()->stats.totalInstances));
+        }
+
+        ImGui::InputText(
+            "Catalog",
+            m_pcgCatalogPath.data(),
+            m_pcgCatalogPath.size() + 1u,
+            ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::InputScalar("Seed", ImGuiDataType_U64, &m_pcgSeed);
+        ImGui::DragScalar(
+            "Max instances",
+            ImGuiDataType_U32,
+            &m_pcgBudgets.maxInstances,
+            1.0f,
+            nullptr,
+            nullptr,
+            "%u");
+        ImGui::DragScalar(
+            "Max anchors per node",
+            ImGuiDataType_U32,
+            &m_pcgBudgets.maxAnchorsPerNode,
+            1.0f,
+            nullptr,
+            nullptr,
+            "%u");
+
+        ImGui::InputTextMultiline(
+            "Program (.pcgg)",
+            m_pcgProgramText.data(),
+            m_pcgProgramText.size() + 1u,
+            ImVec2{-1.0f, 220.0f});
+
+        const bool running = m_pcgFuture.valid();
+        if (running)
+        {
+            ImGui::BeginDisabled();
+        }
+        if (ImGui::Button("Run decorations"))
+        {
+            RunPcgDecorations();
+        }
+        if (running)
+        {
+            ImGui::EndDisabled();
+        }
+        if (!m_pcgStatus.empty())
+        {
+            ImGui::TextWrapped("%s", m_pcgStatus.c_str());
+        }
+
+        // Per-rule toggles apply to the next run.
+        if (m_pcgOutcome.has_value() && !m_pcgRuleEnabled.empty())
+        {
+            const mukki::PcgDecorationStats& stats = m_pcgOutcome->result.stats;
+            for (std::size_t index = 0; index < stats.rules.size() && index < m_pcgRuleEnabled.size();
+                 ++index)
+            {
+                const mukki::PcgRuleStats& rule = stats.rules[index];
+                bool enabled = m_pcgRuleEnabled[index];
+                if (ImGui::Checkbox(rule.ruleName.c_str(), &enabled))
+                {
+                    m_pcgRuleEnabled[index] = enabled;
+                }
+                ImGui::SameLine();
+                ImGui::Text(
+                    "applied %llu  emitted %llu",
+                    static_cast<unsigned long long>(rule.applications),
+                    static_cast<unsigned long long>(rule.instancesEmitted));
+            }
+        }
+
+        bool markers = m_showPcgMarkers;
+        bool borders = m_showPcgBorders;
+        if (ImGui::Checkbox("Show instance markers", &markers))
+        {
+            m_showPcgMarkers = markers;
+            UpdatePcgDebugLines();
+        }
+        if (ImGui::Checkbox("Show patch borders", &borders))
+        {
+            m_showPcgBorders = borders;
+            UpdatePcgDebugLines();
+        }
+        if (ImGui::Checkbox("Gizmos visible", &m_showPcgGizmosView))
+        {
+            if (m_renderer != nullptr)
+            {
+                m_renderer->SetPcgGizmoView(m_showPcgGizmosView);
+            }
+        }
+
+        ImGui::End();
     }
 
     void DrawTerrainWindow()
@@ -3840,7 +4160,21 @@ private:
     bool m_showObjectsPhysicsWindow = true;
     bool m_showVolumetricsWindow = true;
     bool m_showTerrainWindow = true;
+    bool m_showPcgWindow = true;
     bool m_showFlightWindow = true;
+
+    // PCG decoration pipeline state (the PCG window).
+    std::string m_pcgProgramText{};
+    std::string m_pcgCatalogPath = "AssetLibrary/PCG/catalog.json";
+    std::uint64_t m_pcgSeed = 1337ull;
+    mukki::PcgDecorationBudgets m_pcgBudgets{};
+    std::string m_pcgStatus{};
+    std::vector<bool> m_pcgRuleEnabled{};
+    std::future<PcgRunOutcome> m_pcgFuture{};
+    std::optional<PcgRunOutcome> m_pcgOutcome{};
+    bool m_showPcgMarkers = false;
+    bool m_showPcgBorders = false;
+    bool m_showPcgGizmosView = false;
     bool m_showGBuffer = true;
     bool m_showDemoWindow = false;
     bool m_layoutInitialized = false;

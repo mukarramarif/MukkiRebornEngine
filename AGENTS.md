@@ -56,7 +56,7 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   creates one from `DeferredRenderer::GetSceneTerrain()` (scaled by `GetModelScale`) when a scene
   terrain has `collision` enabled, and disables the default floor body. Debug gizmos draw a coarse
   heightfield wireframe.
-- Scene settings (binary v6, terrain v8): optional root `environment` (`map` path resolved against
+- Scene settings (binary v6, terrain v8, decorations v12): optional root `environment` (`map` path resolved against
   `assetRoot` plus `intensity`) and `clouds` (all `CloudSettings` fields) override the renderer on
   scene load; absent blocks leave the current environment/clouds untouched so `--env` and UI edits
   survive older scenes. Root `playerPlane` names the scene object that enters flight mode. Scene
@@ -367,8 +367,19 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   emitted instances and rejections by reason. `mukki_pcg_catalog --check <program.pcgg>` validates
   a program, `--graph <scene.json>` previews the quadtree, and `--decorate <scene.json> --program
   <program.pcgg>` runs the full pipeline and can dump the instances as JSON;
-  `Sandbox/PCG/terrain.pcgg` is the demo grammar. Scene integration (binary v12, renderer-side
-  node filtering, groundcover batching with MASK materials) is the next phase.
+  `Sandbox/PCG/terrain.pcgg` is the demo grammar.
+  Scene integration (binary v12): an optional root `decorations` block (`SceneDecorations`:
+  enabled/catalog/program or inline source/seed/budgets, paths resolved against `assetRoot`)
+  authorizes a scene's decoration grammar. `PrepareSceneDecorations` (used by `mukki_scene_compiler`
+  and the sandbox's JSON compile path) validates the program against the catalog and embeds the
+  source into the binary, so the engine never reads a .pcgg at runtime. `DeferredRenderer::LoadScene`
+  runs the pipeline over the scene heightfield (warnings, not failures, when the catalog is missing)
+  and exposes the result through `GetSceneDecorations()`; the sandbox `PCG` window edits the
+  program/catalog/seed/budgets, toggles rules, re-runs the pipeline on the JobSystem and shows
+  per-rule stats plus debug gizmos (instance markers, patch borders) through the new
+  `SetPcgDebugLines`/`SetPcgGizmoView` renderer API. Rendering the instances (renderer-side variant
+  node filtering, groundcover batching with MASK materials, prop instances with shared BLASes) is
+  the next phase.
 - Image based lighting: `Renderer/Lighting/Environment.h/.cpp` defines a parametric gradient sky
   (`EnvironmentSettings`); `ComputeEnvironmentSh` numerically projects it onto SH L2 with the
   Lambert band factors folded in (diffuse = `albedo * EvaluateSkySh`), and `BuildEnvironmentBrdfLut`

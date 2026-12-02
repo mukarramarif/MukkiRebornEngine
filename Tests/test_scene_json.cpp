@@ -46,6 +46,16 @@ constexpr const char* kSceneText = R"({
     "collision": true,
     "friction": 0.65
   },
+  "decorations": {
+    "enabled": true,
+    "catalog": "pcg/catalog.json",
+    "program": "pcg/terrain.pcgg",
+    "seed": 777,
+    "budgets": {
+      "maxInstances": 12345,
+      "maxAnchorsPerNode": 4096
+    }
+  },
   "objects": [
     {
       "name": "Box",
@@ -197,6 +207,16 @@ TEST(SceneJson, ParsesObjectsAndLights)
     EXPECT_TRUE(scene.terrain.collision);
     EXPECT_FLOAT_EQ(scene.terrain.friction, 0.65f);
 
+    EXPECT_TRUE(scene.decorations.enabled);
+    EXPECT_EQ(scene.decorations.catalogPath, std::filesystem::path{"pcg/catalog.json"});
+    EXPECT_EQ(scene.decorations.programPath, std::filesystem::path{"pcg/terrain.pcgg"});
+    EXPECT_TRUE(scene.decorations.programSource.empty());
+    EXPECT_EQ(scene.decorations.seed, 777ull);
+    EXPECT_EQ(scene.decorations.budgets.maxInstances, 12345u);
+    EXPECT_EQ(scene.decorations.budgets.maxAnchorsPerNode, 4096u);
+    EXPECT_EQ(scene.decorations.budgets.maxRewrites, 200000u);
+    EXPECT_EQ(scene.decorations.budgets.maxNodes, 1000000u);
+
     ASSERT_EQ(scene.probes.size(), 2u);
     EXPECT_EQ(scene.probes[0].name, "Center");
     EXPECT_FLOAT_EQ(scene.probes[0].position.y, 2.5f);
@@ -317,6 +337,17 @@ TEST(SceneJson, RoundTripsThroughSerialization)
     EXPECT_EQ(reloaded.terrain.collision, scene.terrain.collision);
     EXPECT_FLOAT_EQ(reloaded.terrain.friction, scene.terrain.friction);
 
+    EXPECT_EQ(reloaded.decorations.enabled, scene.decorations.enabled);
+    EXPECT_EQ(reloaded.decorations.catalogPath, scene.decorations.catalogPath);
+    EXPECT_EQ(reloaded.decorations.programPath, scene.decorations.programPath);
+    EXPECT_EQ(reloaded.decorations.seed, scene.decorations.seed);
+    EXPECT_EQ(
+        reloaded.decorations.budgets.maxInstances,
+        scene.decorations.budgets.maxInstances);
+    EXPECT_EQ(
+        reloaded.decorations.budgets.maxAnchorsPerNode,
+        scene.decorations.budgets.maxAnchorsPerNode);
+
     for (std::size_t index = 0; index < scene.probes.size(); ++index)
     {
         EXPECT_EQ(reloaded.probes[index].name, scene.probes[index].name);
@@ -416,6 +447,19 @@ TEST(SceneJson, RejectsInvalidInput)
     EXPECT_FALSE(mukki::SceneJson::Parse(R"({"playerPlane": 5})", base, scene, error));
 
     EXPECT_FALSE(mukki::SceneJson::Parse(R"({"terrain": []})", base, scene, error));
+
+    EXPECT_FALSE(mukki::SceneJson::Parse(
+        R"({"decorations": {"catalog": "c.json", "seed": 1, "budgets": {"maxInstances": 0}}})",
+        base,
+        scene,
+        error));
+
+    EXPECT_FALSE(mukki::SceneJson::Parse(
+        R"({"decorations": {"seed": 1}})",
+        base,
+        scene,
+        error));
+    EXPECT_NE(error.find("catalog"), std::string::npos);
 
     EXPECT_FALSE(mukki::SceneJson::Parse(
         R"({"terrain": {"resolution": 4}})",

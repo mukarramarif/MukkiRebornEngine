@@ -522,6 +522,80 @@ bool ReadTerrain(const Json& node, SceneTerrain& terrain, std::string& error)
     return true;
 }
 
+bool ReadU64(const Json& node, const char* key, std::uint64_t& out, std::string& error)
+{
+    const auto it = node.find(key);
+    if (it == node.end())
+    {
+        return true;
+    }
+    if (!it->is_number_unsigned())
+    {
+        error = std::string{"'"} + key + "' must be an unsigned integer";
+        return false;
+    }
+    out = it->get<std::uint64_t>();
+    return true;
+}
+
+// Parses the optional scene root "decorations" block into the PCG decoration settings.
+bool ReadDecorations(const Json& node, SceneDecorations& decorations, std::string& error)
+{
+    const auto it = node.find("decorations");
+    if (it == node.end())
+    {
+        return true;
+    }
+    if (!it->is_object())
+    {
+        error = "'decorations' must be an object";
+        return false;
+    }
+
+    decorations.enabled = true;
+    std::string catalogText{};
+    std::string programText{};
+    if (!ReadBool(*it, "enabled", decorations.enabled, error) ||
+        !ReadString(*it, "catalog", catalogText, false, error) ||
+        !ReadString(*it, "program", programText, false, error) ||
+        !ReadString(*it, "source", decorations.programSource, false, error) ||
+        !ReadU64(*it, "seed", decorations.seed, error))
+    {
+        return false;
+    }
+    decorations.catalogPath = PathFromUtf8(catalogText);
+    decorations.programPath = PathFromUtf8(programText);
+
+    if (const auto budgetsIt = it->find("budgets"); budgetsIt != it->end())
+    {
+        if (!budgetsIt->is_object())
+        {
+            error = "decorations 'budgets' must be an object";
+            return false;
+        }
+        PcgDecorationBudgets& budgets = decorations.budgets;
+        if (!ReadU32(*budgetsIt, "maxRewrites", budgets.maxRewrites, error) ||
+            !ReadU32(*budgetsIt, "maxNodes", budgets.maxNodes, error) ||
+            !ReadU32(*budgetsIt, "maxInstances", budgets.maxInstances, error) ||
+            !ReadU32(*budgetsIt, "maxAnchorsPerNode", budgets.maxAnchorsPerNode, error))
+        {
+            return false;
+        }
+        if (budgets.maxInstances == 0u)
+        {
+            error = "decorations 'budgets.maxInstances' must be positive";
+            return false;
+        }
+    }
+
+    if (decorations.enabled && decorations.catalogPath.empty())
+    {
+        error = "decorations require a 'catalog' path";
+        return false;
+    }
+    return true;
+}
+
 Json Vec3ToJson(const glm::vec3& value)
 {
     return Json::array({value.x, value.y, value.z});
@@ -630,6 +704,7 @@ bool SceneJson::Parse(
     scene.hasClouds = root.contains("clouds");
     if (!ReadClouds(root, scene.clouds, error) ||
         !ReadTerrain(root, scene.terrain, error) ||
+        !ReadDecorations(root, scene.decorations, error) ||
         !ReadString(root, "playerPlane", scene.playerPlane, false, error))
     {
         return false;
@@ -883,6 +958,36 @@ std::string SceneJson::Serialize(const SceneDescription& scene)
         lodNode["rayTracingLod"] = lod.rayTracingLod;
         terrain["lod"] = std::move(lodNode);
         root["terrain"] = std::move(terrain);
+    }
+
+    if (scene.decorations.enabled)
+    {
+        const SceneDecorations& decorations = scene.decorations;
+        Json decorationsNode;
+        decorationsNode["enabled"] = true;
+        decorationsNode["catalog"] = PathToUtf8(decorations.catalogPath);
+        if (decorations.programPath.empty())
+        {
+            decorationsNode["source"] = decorations.programSource;
+        }
+        else
+        {
+            decorationsNode["program"] = PathToUtf8(decorations.programPath);
+            if (!decorations.programSource.empty())
+            {
+                decorationsNode["source"] = decorations.programSource;
+            }
+        }
+        decorationsNode["seed"] = decorations.seed;
+
+        const PcgDecorationBudgets& budgets = decorations.budgets;
+        Json budgetsNode;
+        budgetsNode["maxRewrites"] = budgets.maxRewrites;
+        budgetsNode["maxNodes"] = budgets.maxNodes;
+        budgetsNode["maxInstances"] = budgets.maxInstances;
+        budgetsNode["maxAnchorsPerNode"] = budgets.maxAnchorsPerNode;
+        decorationsNode["budgets"] = std::move(budgetsNode);
+        root["decorations"] = std::move(decorationsNode);
     }
 
     Json objects = Json::array();

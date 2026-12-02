@@ -9,6 +9,7 @@
 #include <glm/mat4x4.hpp>
 #include <glm/vec3.hpp>
 
+#include "PCG/PcgRewriter.h"
 #include "Renderer/Clouds/CloudSettings.h"
 #include "Renderer/Lighting/Light.h"
 #include "Terrain/TerrainTypes.h"
@@ -113,6 +114,20 @@ struct SceneTerrain
     float friction = 0.8f;
 };
 
+// Optional PCG decoration block. When enabled the scene runs the authored grammar over the
+// generated terrain patch graph; the scene compiler validates the program against the catalog
+// and embeds the grammar source into the binary so the engine never reads the .pcgg file.
+// `catalogPath` and `programPath` resolve against SceneDescription::assetRoot when relative.
+struct SceneDecorations
+{
+    bool enabled = false;
+    std::filesystem::path catalogPath{};
+    std::filesystem::path programPath{}; // empty = use programSource
+    std::string programSource{};         // embedded grammar source
+    std::uint64_t seed = 1337ull;
+    PcgDecorationBudgets budgets{};
+};
+
 // Authoring format shared by the JSON loader and the compiled scene binary. The assets referenced
 // by SceneObject::modelPath live under assetRoot.
 struct SceneDescription
@@ -124,6 +139,7 @@ struct SceneDescription
     std::vector<SceneProbe> probes{};
     ScenePhysicsSettings physics{};
     SceneTerrain terrain{};
+    SceneDecorations decorations{};
     bool hasEnvironment = false;
     SceneEnvironment environment{};
     bool hasClouds = false;
@@ -146,5 +162,11 @@ struct SceneDescription
 [[nodiscard]] std::filesystem::path ResolveModelPath(
     const SceneDescription& scene,
     const SceneObject& object);
+
+// Resolves the decorations catalog and program against assetRoot, loads the catalog, parses and
+// validates the grammar, and embeds the program source into
+// SceneDescription::decorations.programSource so scene binaries are self contained. Returns false
+// with `error` set on any failure. A no-op when decorations are disabled.
+[[nodiscard]] bool PrepareSceneDecorations(SceneDescription& scene, std::string& error);
 
 } // namespace mukki

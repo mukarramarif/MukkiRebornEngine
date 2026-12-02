@@ -27,6 +27,14 @@ public:
         }
     }
 
+    void U64(std::uint64_t value)
+    {
+        for (std::uint32_t byte = 0; byte < 8; ++byte)
+        {
+            m_data.push_back(static_cast<std::byte>((value >> (byte * 8)) & 0xFFu));
+        }
+    }
+
     void F32(float value)
     {
         std::uint32_t bits = 0;
@@ -76,6 +84,24 @@ public:
             out |= static_cast<std::uint32_t>(value) << (byte * 8);
         }
         m_offset += 4;
+        return true;
+    }
+
+    bool U64(std::uint64_t& out)
+    {
+        if (!m_ok || m_offset + 8 > m_data.size())
+        {
+            m_ok = false;
+            return false;
+        }
+
+        out = 0;
+        for (std::uint32_t byte = 0; byte < 8; ++byte)
+        {
+            const std::uint64_t value = std::to_integer<std::uint8_t>(m_data[m_offset + byte]);
+            out |= value << (byte * 8);
+        }
+        m_offset += 8;
         return true;
     }
 
@@ -303,6 +329,19 @@ std::vector<std::byte> SceneBinary::Encode(const SceneDescription& scene)
         writer.U32(lod.rayTracingLod);
     }
 
+    writer.U32(scene.decorations.enabled ? 1u : 0u);
+    if (scene.decorations.enabled)
+    {
+        const SceneDecorations& decorations = scene.decorations;
+        writer.String(PathToUtf8(decorations.catalogPath));
+        writer.String(decorations.programSource);
+        writer.U64(decorations.seed);
+        writer.U32(decorations.budgets.maxRewrites);
+        writer.U32(decorations.budgets.maxNodes);
+        writer.U32(decorations.budgets.maxInstances);
+        writer.U32(decorations.budgets.maxAnchorsPerNode);
+    }
+
     return writer.Take();
 }
 
@@ -324,7 +363,7 @@ bool SceneBinary::Decode(std::span<const std::byte> data, SceneDescription& scen
         return false;
     }
     if (version != kVersion && version != kLegacyVersion && version != 5u && version != 6u &&
-        version != 7u && version != 8u && version != 9u)
+        version != 7u && version != 8u && version != 9u && version != 10u)
     {
         error = "unsupported scene binary version " + std::to_string(version);
         return false;
@@ -336,6 +375,7 @@ bool SceneBinary::Decode(std::span<const std::byte> data, SceneDescription& scen
     const bool hasModelRotation = version >= 9;
     const bool hasCloudShadows = version >= 10;
     const bool hasTerrainLod = version >= 11;
+    const bool hasDecorations = version >= 12;
 
     SceneDescription result{};
 
@@ -587,6 +627,43 @@ bool SceneBinary::Decode(std::span<const std::byte> data, SceneDescription& scen
                     error = "scene binary contains invalid terrain LOD settings";
                     return false;
                 }
+            }
+        }
+    }
+
+    if (hasDecorations)
+    {
+        std::uint32_t enabled = 0;
+        if (!reader.U32(enabled))
+        {
+            error = "scene binary is truncated while reading the decorations block";
+            return false;
+        }
+        result.decorations.enabled = enabled != 0;
+        if (result.decorations.enabled)
+        {
+            SceneDecorations& decorations = result.decorations;
+            std::string catalogPath{};
+            if (!reader.String(catalogPath) || !reader.String(decorations.programSource) ||
+                !reader.U64(decorations.seed) ||
+                !reader.U32(decorations.budgets.maxRewrites) ||
+                !reader.U32(decorations.budgets.maxNodes) ||
+                !reader.U32(decorations.budgets.maxInstances) ||
+                !reader.U32(decorations.budgets.maxAnchorsPerNode))
+            {
+                error = "scene binary is truncated while reading the decorations settings";
+                return false;
+            }
+            decorations.catalogPath = PathFromUtf8(catalogPath);
+            if (decorations.programSource.empty())
+            {
+                error = "scene binary decorations block has no embedded program source";
+                return false;
+            }
+            if (decorations.budgets.maxInstances == 0u)
+            {
+                error = "scene binary decorations block has an invalid instance budget";
+                return false;
             }
         }
     }
