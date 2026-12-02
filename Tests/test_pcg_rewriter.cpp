@@ -12,6 +12,8 @@
 
 #include <gtest/gtest.h>
 
+#include <glm/geometric.hpp>
+
 namespace mukki
 {
 namespace
@@ -411,6 +413,88 @@ rule Grass : patch {
     EXPECT_EQ(secondLeaf, 4u);
     // The per-application quota rejects the excess anchors.
     EXPECT_GE(result.stats.rules[0].rejectedBudget, 1u);
+}
+
+TEST(PcgRewriter, ClusterMembersFormClumps)
+{
+    const TerrainHeightfield heightfield = MakeFlatTerrain();
+    const PcgTerrainGraph graph = BuildTerrainGraph(heightfield, PcgQuadtreeSettings{});
+    const PcgCatalog catalog = MakeCatalog();
+
+    constexpr std::string_view kClumps = R"(
+catalog "c"
+rule Grass : patch {
+  match { host: patch }
+  replace {
+    c: cluster(host, radius = 2 m, count = 2, members = 3)
+    a: asset(grass_clumps, source = c)
+  }
+}
+)";
+
+    PcgAst ast{};
+    ASSERT_TRUE(ParseAndValidate(kClumps, catalog, ast));
+
+    PcgDecorationResult result{};
+    std::string error{};
+    ASSERT_TRUE(RunPcgDecorations(ast, catalog, graph, heightfield, {}, result, error)) << error;
+
+    // Two clumps of three tufts: 6 instances that group into exactly two connected components
+    // (tufts within a clump are inside the 2 m radius, so 4 m links them; the two random clump
+    // centres on a 512 m patch are far apart).
+    ASSERT_EQ(result.instances.size(), 6u);
+    std::vector<int> component(result.instances.size(), -1);
+    int componentCount = 0;
+    for (std::size_t index = 0; index < result.instances.size(); ++index)
+    {
+        if (component[index] >= 0)
+        {
+            continue;
+        }
+        component[index] = componentCount++;
+        for (bool changed = true; changed;)
+        {
+            changed = false;
+            for (std::size_t a = 0; a < result.instances.size(); ++a)
+            {
+                if (component[a] != component[index])
+                {
+                    continue;
+                }
+                for (std::size_t b = 0; b < result.instances.size(); ++b)
+                {
+                    if (component[b] >= 0)
+                    {
+                        continue;
+                    }
+                    const glm::vec2 delta =
+                        glm::vec2{result.instances[a].position.x, result.instances[a].position.z} -
+                        glm::vec2{result.instances[b].position.x, result.instances[b].position.z};
+                    if (glm::dot(delta, delta) < 4.0f * 4.0f)
+                    {
+                        component[b] = component[index];
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    EXPECT_EQ(componentCount, 2);
+    std::size_t firstClump = 0;
+    std::size_t secondClump = 0;
+    for (const int label : component)
+    {
+        if (label == component[0])
+        {
+            ++firstClump;
+        }
+        else
+        {
+            ++secondClump;
+        }
+    }
+    EXPECT_EQ(firstClump, 3u);
+    EXPECT_EQ(secondClump, 3u);
 }
 
 TEST(PcgRewriter, IsDeterministic)

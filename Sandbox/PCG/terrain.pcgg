@@ -14,13 +14,12 @@ rule MeadowCover : patch {
     guard host.area >= 40 m2
   }
   replace {
-    g: scatter(host, density = 0.10 / m2, spacing = 0.4 m)
+    g: cluster(host, radius = 1.5 m .. 3.5 m, count = 4 .. 8, members = 8 .. 14)
     a: asset(rbdoo, source = g, variant = { VarA: 1, VarB: 1, VarC: 1 },
              scale = 0.6 .. 1.4, yaw = random, align = 0.25, sink = 0.05 m,
-             limit = 90000, gi = false, castShadows = false)
+             limit = 200000, gi = false, castShadows = false)
     edge g -spawns-> a
   }
-  embed { host.adjacent -> g }
 }
 
 # Mossy rocks where greenery meets rocky slopes.

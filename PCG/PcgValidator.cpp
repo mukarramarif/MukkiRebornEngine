@@ -219,7 +219,8 @@ bool ValidateNode(const PcgRule& rule, const PcgNodeSpec& node, const PcgCatalog
             const bool isHostArg = argument.name == "host" || argument.name == "along";
             const bool known = isHostArg || argument.name == "density" ||
                                argument.name == "spacing" || argument.name == "jitter" ||
-                               argument.name == "radius" || argument.name == "count";
+                               argument.name == "radius" || argument.name == "count" ||
+                               argument.name == "members";
             if (!known)
             {
                 error = nodeError("unknown argument '" + argument.name + "'");
@@ -228,6 +229,11 @@ bool ValidateNode(const PcgRule& rule, const PcgNodeSpec& node, const PcgCatalog
             if (argument.name == "density" && node.type == "cluster")
             {
                 error = nodeError("cluster nodes do not take a density");
+                return false;
+            }
+            if (argument.name == "members" && node.type != "cluster")
+            {
+                error = nodeError("only cluster nodes take members");
                 return false;
             }
             if (isHostArg && argument.value.kind != PcgValue::Kind::Ident)

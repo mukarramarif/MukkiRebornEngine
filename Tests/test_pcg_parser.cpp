@@ -232,6 +232,27 @@ TEST(PcgValidator, AcceptsTheExampleProgram)
     EXPECT_TRUE(ValidatePcgProgram(ast, catalog, error)) << error;
 }
 
+TEST(PcgValidator, AcceptsClusterMembers)
+{
+    const PcgCatalog catalog = MakeCatalog();
+    constexpr std::string_view kProgram = R"(
+catalog "c"
+rule Clumps : patch {
+  match { host: patch }
+  replace {
+    c: cluster(host, radius = 1.5 m .. 3.5 m, count = 4 .. 8, members = 8 .. 14)
+    a: asset(grass_clumps, source = c)
+    edge c -spawns-> a
+  }
+}
+)";
+
+    PcgAst ast{};
+    std::string error{};
+    ASSERT_TRUE(ParsePcgProgram(kProgram, ast, error)) << error;
+    EXPECT_TRUE(ValidatePcgProgram(ast, catalog, error)) << error;
+}
+
 TEST(PcgValidator, RejectsSemanticErrors)
 {
     const PcgCatalog catalog = MakeCatalog();
@@ -309,6 +330,10 @@ rule A : patch { match { host: patch } replace { x: skip() } }
     ASSERT_TRUE(ParsePcgProgram(duplicateRules, duplicateAst, duplicateError));
     EXPECT_FALSE(ValidatePcgProgram(duplicateAst, catalog, duplicateError));
     EXPECT_NE(duplicateError.find("duplicate rule name"), std::string::npos);
+
+    expectFailure(
+        "rule A : patch { match { host: patch } replace { g: scatter(host, members = 3) a: asset(grass_clumps, source = g) } }",
+        "only cluster");
 
     expectFailure(
         "rule A : patch { match { host: patch } replace { g: scatter(host, bogus = 1) a: asset(grass_clumps, source = g) } }",

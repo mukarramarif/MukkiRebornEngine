@@ -833,8 +833,23 @@ bool RunPcgDecorations(
                         1u,
                         nodeBudget);
                 }
-                const float radius =
-                    radiusArg != nullptr ? std::max(radiusArg->value.number, 0.0f) : 1.0f;
+
+                // Tufts per clump; ranges draw once per application.
+                const PcgArgument* membersArg = FindArgument(spec, "members");
+                std::uint32_t members = 1u;
+                if (membersArg != nullptr && membersArg->value.kind == PcgValue::Kind::Range)
+                {
+                    const float low = membersArg->value.number;
+                    const float high = membersArg->value.number2;
+                    members = static_cast<std::uint32_t>(std::floor(
+                        low + RandomFloat01(state) * (high - low + 1.0f)));
+                }
+                else if (membersArg != nullptr)
+                {
+                    members = static_cast<std::uint32_t>(std::max(membersArg->value.number, 1.0f));
+                }
+                members = std::max(1u, std::min(members, nodeBudget / std::max(count, 1u)));
+                count = std::min(count, nodeBudget);
 
                 for (std::uint32_t index = 0; index < count; ++index)
                 {
@@ -851,11 +866,22 @@ bool RunPcgDecorations(
                             (2.0f * RandomFloat01(state) - 1.0f) * region.halfSizeMeters,
                             (2.0f * RandomFloat01(state) - 1.0f) * region.halfSizeMeters};
                     }
-                    const float angle = kTwoPi * RandomFloat01(state);
-                    const float offset = radius * std::sqrt(RandomFloat01(state));
-                    node.anchors.push_back(Anchor{center + glm::vec2{
-                        std::cos(angle) * offset,
-                        std::sin(angle) * offset}});
+                    const float radius =
+                        radiusArg != nullptr
+                            ? std::max(
+                                  radiusArg->value.kind == PcgValue::Kind::Range
+                                      ? RandomInRange(state, radiusArg->value)
+                                      : radiusArg->value.number,
+                                  0.0f)
+                            : 1.0f;
+                    for (std::uint32_t member = 0; member < members; ++member)
+                    {
+                        const float angle = kTwoPi * RandomFloat01(state);
+                        const float offset = radius * std::sqrt(RandomFloat01(state));
+                        node.anchors.push_back(Anchor{center + glm::vec2{
+                            std::cos(angle) * offset,
+                            std::sin(angle) * offset}});
+                    }
                 }
             }
             nodes.push_back(std::move(node));

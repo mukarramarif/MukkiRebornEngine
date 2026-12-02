@@ -121,9 +121,10 @@ struct PcgDecorationResult
 // - Boundary guard fields: length (segment length, metres), slope/height/water (the average of the
 //   two leaves), plus patchA.*/patchB.* resolved against the canonical sides.
 // - scatter(host) covers the patch area on a jitter-free grid at max(sqrt(1/density), spacing);
-//   on a boundary host it scatters along the curve (equivalent to scatter(along host), which
-//   spaces anchors along the segment with an optional perpendicular jitter toward the drier
-//   leaf). cluster(host, radius, count) drops `count` cluster centres and one anchor per centre.
+//   spacing; on a boundary host it scatters along the curve (equivalent to scatter(along host),
+//   which spaces anchors along the segment with an optional perpendicular jitter toward the drier
+//   leaf). cluster(host, radius, count, members) drops `count` clump centres and places `members`
+//   anchors per clump inside the (optionally ranged) radius.
 // - embed { host.adjacent -> node } adds curve anchors along the host's adjacent boundaries
 //   (for a patch: its emitted North/East borders; for a boundary: the segments sharing an
 //   endpoint) at the node's spacing; embed { host.contains -> node } on a boundary host scatters
