@@ -19,6 +19,7 @@ add_executable(mukki_tests
     test_meshlet_builder.cpp
     test_path_utils.cpp
     test_pcg_catalog.cpp
+    test_pcg_batching.cpp
     test_pcg_parser.cpp
     test_pcg_rewriter.cpp
     test_pcg_terrain_graph.cpp

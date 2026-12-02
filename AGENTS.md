@@ -377,9 +377,19 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   and exposes the result through `GetSceneDecorations()`; the sandbox `PCG` window edits the
   program/catalog/seed/budgets, toggles rules, re-runs the pipeline on the JobSystem and shows
   per-rule stats plus debug gizmos (instance markers, patch borders) through the new
-  `SetPcgDebugLines`/`SetPcgGizmoView` renderer API. Rendering the instances (renderer-side variant
-  node filtering, groundcover batching with MASK materials, prop instances with shared BLASes) is
-  the next phase.
+  `SetPcgDebugLines`/`SetPcgGizmoView` renderer API.
+  Rendering (phase 5): `PCG/PcgBatching::BuildDecorationModels` turns the instances into
+  render-ready models - props stay CPU instances (`PcgPropInstance`, absolute glTF path +
+  bottom-pivot transform with yaw/scale/align tilt; models and BLASes are shared through the
+  model cache) and groundcover merges into world-space batches per (asset, variant, 128 m cell)
+  from the variant's lowest LOD node (the grass cross-quad billboards) with the material forced
+  to alpha MASK (the catalog grass is authored BLEND). `DeferredRenderer::ApplyDecorations`
+  appends them after the scene objects (tracked by `m_firstDecorationInstance` so re-applying
+  truncates the previous set) within the kMaxObjectData draw budget
+  (`kMaxDecorationProps`/`kMaxDecorationBatches`/`kDecorationCellMeters`); `LoadScene` applies
+  the scene's embedded grammar and the PCG window applies its re-runs. Follow-ups: per-cell
+  distance LOD selection (`TerrainLodForDistance`), per-instance castShadows/gi flags, static
+  prop colliders.
 - Image based lighting: `Renderer/Lighting/Environment.h/.cpp` defines a parametric gradient sky
   (`EnvironmentSettings`); `ComputeEnvironmentSh` numerically projects it onto SH L2 with the
   Lambert band factors folded in (diffuse = `albedo * EvaluateSkySh`), and `BuildEnvironmentBrdfLut`

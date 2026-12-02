@@ -2004,22 +2004,25 @@ private:
 
     // ---------------------------------------------------------------- PCG decorations
 
-    // Outcome of one decoration run: the patch graph plus the instances (or the error).
+    // Outcome of one decoration run: the patch graph, the instances (or the error) and the
+    // render-ready models.
     struct PcgRunOutcome
     {
         mukki::PcgTerrainGraph graph{};
         mukki::PcgDecorationResult result{};
+        mukki::PcgDecorationModels models{};
         std::string error{};
     };
 
-    // Seeds the PCG editor from the loaded scene's embedded decoration grammar and runs it.
+    // Seeds the PCG editor from the loaded scene's embedded decoration grammar. The renderer has
+    // already applied the scene's own decorations; the window re-runs replace them.
     void PrimePcgFromScene()
     {
         m_pcgProgramText = m_scene.decorations.programSource;
         m_pcgCatalogPath = mukki::PathToUtf8(m_scene.decorations.catalogPath);
         m_pcgSeed = m_scene.decorations.seed;
         m_pcgBudgets = m_scene.decorations.budgets;
-        RunPcgDecorations();
+        m_pcgStatus.clear();
     }
 
     // Parses and validates the editor state on the main thread (fast); the graph build and the
@@ -2090,6 +2093,22 @@ private:
                         outcome.error))
                 {
                     outcome.result = mukki::PcgDecorationResult{};
+                    return outcome;
+                }
+
+                // Build the render-ready models (props + merged groundcover batches) so the
+                // renderer can apply them when the run completes.
+                if (!mukki::BuildDecorationModels(
+                        outcome.result.instances,
+                        catalog,
+                        mukki::DeferredRenderer::kMaxDecorationProps,
+                        mukki::DeferredRenderer::kMaxDecorationBatches,
+                        mukki::DeferredRenderer::kDecorationCellMeters,
+                        outcome.models,
+                        outcome.error))
+                {
+                    outcome.result = mukki::PcgDecorationResult{};
+                    return outcome;
                 }
                 return outcome;
             });
@@ -2127,6 +2146,16 @@ private:
         m_pcgStatus = status;
         m_pcgOutcome = std::move(outcome);
         UpdatePcgDebugLines();
+
+        // Replace the rendered decoration set with the run's models.
+        if (m_renderer != nullptr)
+        {
+            m_renderer->ApplyDecorations(m_pcgOutcome->models);
+        }
+        if (m_renderer != nullptr && !m_pcgOutcome->models.warning.empty())
+        {
+            MRE_WARN("PCG: {}", m_pcgOutcome->models.warning);
+        }
     }
 
     // Rebuilds the PCG gizmos (instance markers and patch borders) from the last run.

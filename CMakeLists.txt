@@ -112,6 +112,7 @@ add_library(mukki_engine STATIC
     Core/Engine.cpp
     Core/JobSystem.cpp
     Core/Time.cpp
+    PCG/PcgBatching.cpp
     PCG/PcgCatalog.cpp
     PCG/PcgLexer.cpp
     PCG/PcgParser.cpp

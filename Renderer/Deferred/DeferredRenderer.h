@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -18,6 +19,7 @@
 #include "Animation/AnimationData.h"
 #include "Animation/PoseEvaluator.h"
 #include "Assets/AsyncGltfLoader.h"
+#include "PCG/PcgBatching.h"
 #include "PCG/PcgRewriter.h"
 #include "Renderer/BufferManager.h"
 #include "Renderer/Debug/DebugLines.h"
@@ -368,6 +370,12 @@ public:
     // reflections and ray traced shadows. Primitive flags decide which path each mesh feeds.
     bool LoadGeneratedTerrain(std::string name, TerrainLodModel terrain);
 
+    // Decoration batching budgets shared with the sandbox PCG window (draw items must stay
+    // below the kMaxObjectData budget).
+    inline static constexpr std::uint32_t kMaxDecorationProps = 6000;
+    inline static constexpr std::uint32_t kMaxDecorationBatches = 1500;
+    inline static constexpr float kDecorationCellMeters = 128.0f;
+
     // Loads every glTF object and light from a scene description. Models referenced more than once
     // are loaded and uploaded only once. Replaces the current models and lights; the ground plane
     // is kept.
@@ -388,6 +396,11 @@ public:
     {
         return m_sceneDecorations;
     }
+
+    // Replaces the rendered decoration set: props become instances of their cached glTF models
+    // and the merged groundcover batches upload as one static world-space model. The instances
+    // are appended after the scene objects so removing and reapplying them is safe.
+    void ApplyDecorations(const PcgDecorationModels& models);
 
     [[nodiscard]] bool IsInitialized() const { return m_initialized; }
     [[nodiscard]] bool IsModelLoading() const { return m_asyncLoader.IsLoading(); }
@@ -496,6 +509,7 @@ private:
     // Morph weights per draw item; primitives with more targets warn and render un-morphed.
     inline static constexpr std::uint32_t kMaxMorphTargets = 16;
 
+    // Decoration batching budgets (draw items must stay below kMaxObjectData).
     struct Material
     {
         std::unique_ptr<rhi::Texture> baseColorTexture{};
@@ -807,8 +821,14 @@ private:
     void ClearModelInstances();
     void ClearModels();
     // Runs the scene's embedded decoration grammar over the generated heightfield and returns the
-    // result; a nullopt (with a warning logged) when the catalog/program cannot be loaded.
-    [[nodiscard]] static std::optional<PcgDecorationResult> RunSceneDecorations(
+    // result plus the render-ready models; a nullopt (with a warning logged) when the catalog or
+    // program cannot be loaded.
+    struct SceneDecorationSet
+    {
+        PcgDecorationResult result{};
+        PcgDecorationModels models{};
+    };
+    [[nodiscard]] static std::optional<SceneDecorationSet> RunSceneDecorations(
         const SceneDecorations& decorations,
         const std::filesystem::path& assetRoot,
         const TerrainHeightfield& heightfield);
@@ -1087,6 +1107,9 @@ private:
     DebugLines m_physicsDebugLines{};
     bool m_showPcgGizmos = false;
     DebugLines m_pcgDebugLines{};
+    // First object instance added by ApplyDecorations (decorations always trail the scene
+    // objects); sentinel means no decorations are applied.
+    std::size_t m_firstDecorationInstance = std::numeric_limits<std::size_t>::max();
     glm::mat4 m_inverseViewProjection{1.0f};
     std::vector<std::unique_ptr<rhi::AccelerationStructure>> m_tlas{};
     std::vector<std::unique_ptr<rhi::Buffer>> m_geometryDataBuffers{};

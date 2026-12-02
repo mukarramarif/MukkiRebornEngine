@@ -790,7 +790,7 @@ bool DeferredRenderer::LoadGeneratedTerrain(std::string name, TerrainLodModel te
     return true;
 }
 
-std::optional<PcgDecorationResult> DeferredRenderer::RunSceneDecorations(
+std::optional<DeferredRenderer::SceneDecorationSet> DeferredRenderer::RunSceneDecorations(
     const SceneDecorations& decorations,
     const std::filesystem::path& assetRoot,
     const TerrainHeightfield& heightfield)
@@ -820,13 +820,104 @@ std::optional<PcgDecorationResult> DeferredRenderer::RunSceneDecorations(
     settings.seed = decorations.seed;
     settings.budgets = decorations.budgets;
 
-    PcgDecorationResult result{};
-    if (!RunPcgDecorations(ast, catalog, graph, heightfield, settings, result, error))
+    SceneDecorationSet set{};
+    if (!RunPcgDecorations(ast, catalog, graph, heightfield, settings, set.result, error))
     {
         MRE_WARN("Scene decorations failed: {}", error);
         return std::nullopt;
     }
-    return result;
+
+    // Build the render-ready models (props + merged groundcover batches).
+    if (!BuildDecorationModels(
+            set.result.instances,
+            catalog,
+            kMaxDecorationProps,
+            kMaxDecorationBatches,
+            kDecorationCellMeters,
+            set.models,
+            error))
+    {
+        MRE_WARN("Scene decoration batching failed: {}", error);
+        return std::nullopt;
+    }
+    if (!set.models.warning.empty())
+    {
+        MRE_WARN("Scene decorations: {}", set.models.warning);
+    }
+    return set;
+}
+
+void DeferredRenderer::ApplyDecorations(const PcgDecorationModels& models)
+{
+    if (!m_initialized)
+    {
+        return;
+    }
+    m_device->WaitIdle();
+
+    // Remove the previous decoration instances (they always trail the scene objects).
+    if (m_firstDecorationInstance != std::numeric_limits<std::size_t>::max() &&
+        m_firstDecorationInstance < m_objectInstances.size())
+    {
+        const std::size_t drawItemCount =
+            m_objectInstances[m_firstDecorationInstance].firstDrawItem;
+        m_objectInstances.resize(m_firstDecorationInstance);
+        m_modelDrawItems.resize(drawItemCount);
+        m_modelBaseTransforms.resize(drawItemCount);
+        RebuildJointPaletteLayout();
+        ++m_geometryRevision;
+    }
+    const std::size_t firstDecoration = m_objectInstances.size();
+
+    // Props: one instance per prop; the model cache shares geometry and BLASes per asset.
+    for (const PcgPropInstance& prop : models.props)
+    {
+        const std::optional<std::size_t> modelIndex = LoadModelResources(prop.modelPath);
+        if (!modelIndex.has_value())
+        {
+            MRE_WARN("Decoration prop model '{}' failed to load", PathToUtf8(prop.modelPath));
+            continue;
+        }
+        const std::size_t drawItems = m_models[*modelIndex]->drawItems.size();
+        if (m_sceneDrawItems.size() + m_modelDrawItems.size() + drawItems >= kMaxObjectData)
+        {
+            MRE_WARN(
+                "Decoration prop budget exhausted after {} instances",
+                m_objectInstances.size() - firstDecoration);
+            break;
+        }
+        AddModelInstance(*modelIndex, prop.transform);
+    }
+
+    // Groundcover: one static world-space model with one primitive per merged batch.
+    if (models.groundcover.has_value())
+    {
+        GltfModel model = *models.groundcover;
+        const std::optional<std::size_t> modelIndex = UploadModel(
+            std::filesystem::path{"pcg_groundcover"},
+            model,
+            false);
+        if (modelIndex.has_value())
+        {
+            const std::size_t drawItems = m_models[*modelIndex]->drawItems.size();
+            if (m_sceneDrawItems.size() + m_modelDrawItems.size() + drawItems < kMaxObjectData)
+            {
+                AddModelInstance(*modelIndex, glm::mat4{1.0f});
+            }
+            else
+            {
+                MRE_WARN("Groundcover batches do not fit the draw item budget");
+            }
+        }
+    }
+
+    m_firstDecorationInstance = firstDecoration;
+    MRE_INFO(
+        "Applied decorations: {} props, {} groundcover batches ({} instances, {} triangles)",
+        models.props.size(),
+        models.groundcoverStats.batches,
+        models.groundcoverStats.instances,
+        models.groundcoverStats.triangles);
 }
 
 bool DeferredRenderer::LoadScene(const SceneDescription& scene)
@@ -908,11 +999,11 @@ bool DeferredRenderer::LoadScene(const SceneDescription& scene)
             m_sceneTerrain->stats.generationSeconds);
     }
 
-    // PCG decorations: run the embedded grammar over the terrain patch graph. Failures only warn;
-    // decorations are garnish and the scene stays usable.
+    // PCG decorations: run the embedded grammar over the terrain patch graph and upload the
+    // render-ready models. Failures only warn; decorations are garnish and the scene stays usable.
     if (scene.decorations.enabled && m_sceneTerrain.has_value())
     {
-        const std::optional<PcgDecorationResult> decorations = RunSceneDecorations(
+        const std::optional<SceneDecorationSet> decorations = RunSceneDecorations(
             scene.decorations,
             scene.assetRoot,
             *m_sceneTerrain);
@@ -920,11 +1011,14 @@ bool DeferredRenderer::LoadScene(const SceneDescription& scene)
         {
             MRE_INFO(
                 "Scene decorations: {} instances in {:.2f} s ({} rewrites)",
-                decorations->stats.totalInstances,
-                decorations->stats.seconds,
-                decorations->stats.rewrites);
+                decorations->result.stats.totalInstances,
+                decorations->result.stats.seconds,
+                decorations->result.stats.rewrites);
+            ApplyDecorations(decorations->models);
         }
-        m_sceneDecorations = decorations;
+        m_sceneDecorations = decorations.has_value()
+                                 ? std::optional<PcgDecorationResult>{decorations->result}
+                                 : std::nullopt;
     }
 
     m_modelName = scene.name;
@@ -2325,6 +2419,7 @@ void DeferredRenderer::ClearModelInstances()
     m_modelDrawItems.clear();
     m_modelBaseTransforms.clear();
     m_objectInstances.clear();
+    m_firstDecorationInstance = std::numeric_limits<std::size_t>::max();
     // The chunk state stores draw item indices, so it is only valid while the items exist.
     m_terrainChunks.clear();
     m_terrainLodActive = false;
