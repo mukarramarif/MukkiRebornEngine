@@ -31,7 +31,15 @@
     "rockSlope": 0.42,
     "forestMoisture": 0.56,
     "collision": true,
-    "friction": 0.8
+    "friction": 0.8,
+    "lod": {
+      "enabled": true,
+      "chunkCells": 48,
+      "levels": 4,
+      "distanceMeters": 900.0,
+      "distanceScale": 2.2,
+      "rayTracingLod": 0
+    }
   },
   "playerPlane": "Player Plane",
   "objects": [

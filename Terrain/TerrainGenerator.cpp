@@ -78,6 +78,13 @@ TerrainSettings SanitizeSettings(const TerrainSettings& source)
     settings.treeLine = std::clamp(settings.treeLine, 0.0f, settings.snowLine);
     settings.rockSlope = std::clamp(settings.rockSlope, 0.02f, 0.99f);
     settings.forestMoisture = std::clamp(settings.forestMoisture, 0.0f, 1.0f);
+
+    settings.lod.chunkCells = std::clamp(settings.lod.chunkCells, 8u, 1024u);
+    settings.lod.lodCount = std::clamp(settings.lod.lodCount, 1u, kMaxTerrainLods);
+    settings.lod.distanceMeters = std::clamp(settings.lod.distanceMeters, 1.0f, 1000000.0f);
+    settings.lod.distanceScale = std::clamp(settings.lod.distanceScale, 1.01f, 8.0f);
+    settings.lod.skirtDepthMeters = std::clamp(settings.lod.skirtDepthMeters, 0.0f, 100000.0f);
+    settings.lod.rayTracingLod = std::min(settings.lod.rayTracingLod, settings.lod.lodCount - 1u);
     return settings;
 }
 

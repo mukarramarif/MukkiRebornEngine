@@ -116,7 +116,9 @@ enum class DescriptorType : std::uint8_t
 
 inline constexpr std::uint32_t kMaxBindlessTextures = 4096;
 inline constexpr std::uint32_t kMaxBindlessSamplers = 16;
-inline constexpr std::uint32_t kMaxBindlessBuffers = 1024;
+// Chunked terrain LOD registers one vertex buffer and one meshlet buffer per chunk; the array is
+// sized for a few thousand terrain draw items plus the regular glTF geometry.
+inline constexpr std::uint32_t kMaxBindlessBuffers = 8192;
 
 struct Extent2D
 {

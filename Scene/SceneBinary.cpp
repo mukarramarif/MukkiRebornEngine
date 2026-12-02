@@ -292,6 +292,15 @@ std::vector<std::byte> SceneBinary::Encode(const SceneDescription& scene)
         writer.F32(settings.forestMoisture);
         writer.U32(scene.terrain.collision ? 1u : 0u);
         writer.F32(scene.terrain.friction);
+
+        const TerrainLodSettings& lod = settings.lod;
+        writer.U32(lod.enabled ? 1u : 0u);
+        writer.U32(lod.chunkCells);
+        writer.U32(lod.lodCount);
+        writer.F32(lod.distanceMeters);
+        writer.F32(lod.distanceScale);
+        writer.F32(lod.skirtDepthMeters);
+        writer.U32(lod.rayTracingLod);
     }
 
     return writer.Take();
@@ -326,6 +335,7 @@ bool SceneBinary::Decode(std::span<const std::byte> data, SceneDescription& scen
     const bool hasTerrain = version >= 8;
     const bool hasModelRotation = version >= 9;
     const bool hasCloudShadows = version >= 10;
+    const bool hasTerrainLod = version >= 11;
 
     SceneDescription result{};
 
@@ -555,6 +565,28 @@ bool SceneBinary::Decode(std::span<const std::byte> data, SceneDescription& scen
             {
                 error = "scene binary contains an invalid terrain friction";
                 return false;
+            }
+            if (hasTerrainLod)
+            {
+                std::uint32_t lodEnabled = 1;
+                TerrainLodSettings& lod = result.terrain.settings.lod;
+                if (!reader.U32(lodEnabled) || !reader.U32(lod.chunkCells) ||
+                    !reader.U32(lod.lodCount) || !reader.F32(lod.distanceMeters) ||
+                    !reader.F32(lod.distanceScale) || !reader.F32(lod.skirtDepthMeters) ||
+                    !reader.U32(lod.rayTracingLod))
+                {
+                    error = "scene binary is truncated while reading the terrain LOD settings";
+                    return false;
+                }
+                lod.enabled = lodEnabled != 0;
+                if (lod.chunkCells < 8u || lod.chunkCells > kMaxTerrainResolution ||
+                    lod.lodCount < 1u || lod.lodCount > kMaxTerrainLods ||
+                    lod.distanceMeters <= 0.0f || lod.distanceScale < 1.01f ||
+                    lod.skirtDepthMeters < 0.0f || lod.rayTracingLod >= lod.lodCount)
+                {
+                    error = "scene binary contains invalid terrain LOD settings";
+                    return false;
+                }
             }
         }
     }

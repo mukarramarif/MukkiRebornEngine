@@ -66,8 +66,11 @@ const char* LightTypeLabel(mukki::LightType type)
     return "point";
 }
 
-// Chase camera offset in airplane local space (behind = +Z, above = +Y, in metres).
-constexpr glm::vec3 kChaseLocalOffset{0.0f, 1.4f, 2.0f};
+// Chase camera offset in airplane local space (behind = +Z, above = +Y, in metres). The POV
+// distance slider scales this offset so the camera can sit close behind the plane or far away.
+constexpr float kChaseHeightRatio = 0.7f;
+constexpr float kMinFlightCameraDistance = 1.0f;
+constexpr float kMaxFlightCameraDistance = 30.0f;
 
 
 void DrawTexturePreview(const char* label, ImTextureID textureId, float width, float aspect)
@@ -844,6 +847,11 @@ private:
             m_terrainStatus.clear();
         }
 
+        if (m_scene.terrain.enabled)
+        {
+            ApplyTerrainGiDefaults();
+        }
+
         // Apply the authored animation settings (clip, autoplay, loop, speed, start time).
         for (std::size_t index = 0; index < m_scene.objects.size(); ++index)
         {
@@ -1254,8 +1262,16 @@ private:
         m_flightStatus = "flying";
 
         const glm::quat orientation = m_plane.GetOrientation();
-        m_chaseCameraPosition = m_plane.GetPosition() + orientation * kChaseLocalOffset;
+        m_chaseCameraPosition = m_plane.GetPosition() + orientation * ChaseCameraOffset();
         SyncPlaneObject();
+    }
+
+    // Local-space chase camera offset for the current POV distance.
+    glm::vec3 ChaseCameraOffset() const
+    {
+        const float distance =
+            std::clamp(m_flightCameraDistance, kMinFlightCameraDistance, kMaxFlightCameraDistance);
+        return glm::vec3{0.0f, distance * kChaseHeightRatio, distance};
     }
 
     void SetFlightEnabled(bool enabled)
@@ -1445,7 +1461,7 @@ private:
     void UpdateChaseCamera(float deltaTime)
     {
         const glm::quat orientation = m_plane.GetOrientation();
-        const glm::vec3 desired = m_plane.GetPosition() + orientation * kChaseLocalOffset;
+        const glm::vec3 desired = m_plane.GetPosition() + orientation * ChaseCameraOffset();
         const float blend = 1.0f - std::exp(-6.0f * deltaTime);
         m_chaseCameraPosition = glm::mix(m_chaseCameraPosition, desired, blend);
 
@@ -1714,6 +1730,25 @@ private:
         ImGui::End();
     }
 
+    // Ray traced GI and reflections use a camera-relative ray budget. The default (40 m) is tuned
+    // for object-scale scenes; landscapes need a larger radius so terrain bounce and contact
+    // occlusion reach the hills around the camera. The UI slider still owns the final value.
+    void ApplyTerrainGiDefaults()
+    {
+        if (m_renderer == nullptr || m_terrain.Empty())
+        {
+            return;
+        }
+
+        mukki::GiSettings gi = m_renderer->GetGiSettings();
+        gi.maxDistance = std::clamp(m_terrain.settings.sizeMeters * 0.02f, 40.0f, 200.0f);
+        m_renderer->SetGiSettings(gi);
+
+        mukki::ReflectionSettings reflections = m_renderer->GetReflectionSettings();
+        reflections.maxDistance = std::max(reflections.maxDistance, gi.maxDistance);
+        m_renderer->SetReflectionSettings(reflections);
+    }
+
     void BeginTerrainGeneration()
     {
         if (m_terrainFuture.valid())
@@ -1755,8 +1790,8 @@ private:
             return;
         }
 
-        mukki::GltfModel model = mukki::BuildTerrainModel(m_terrain);
-        if (!m_renderer->LoadGeneratedModel("terrain", std::move(model)))
+        mukki::TerrainLodModel terrain = mukki::BuildTerrainLodModel(m_terrain);
+        if (!m_renderer->LoadGeneratedTerrain("terrain", std::move(terrain)))
         {
             m_terrainStatus = "failed to upload the generated terrain";
             MRE_ERROR("{}", m_terrainStatus);
@@ -1783,16 +1818,37 @@ private:
         UpdateTerrainPreviewTexture();
         m_terrainPreviewDirty = false;
         FrameTerrain();
+        ApplyTerrainGiDefaults();
 
         char status[256];
-        std::snprintf(
-            status,
-            sizeof(status),
-            "generated %ux%u grid (%u vertices) in %.2f s",
-            m_terrain.resolution,
-            m_terrain.resolution,
-            m_terrain.VertexCount(),
-            m_terrain.stats.generationSeconds);
+        if (m_terrain.settings.lod.enabled)
+        {
+            const std::uint32_t chunkCells =
+                std::max(m_terrain.settings.lod.chunkCells, 8u);
+            const std::uint32_t chunkSide =
+                (m_terrain.resolution + chunkCells - 1u) / chunkCells;
+            std::snprintf(
+                status,
+                sizeof(status),
+                "generated %ux%u grid (%u vertices), %u chunks x %u LODs in %.2f s",
+                m_terrain.resolution,
+                m_terrain.resolution,
+                m_terrain.VertexCount(),
+                chunkSide * chunkSide,
+                m_terrain.settings.lod.lodCount,
+                m_terrain.stats.generationSeconds);
+        }
+        else
+        {
+            std::snprintf(
+                status,
+                sizeof(status),
+                "generated %ux%u grid (%u vertices) in %.2f s",
+                m_terrain.resolution,
+                m_terrain.resolution,
+                m_terrain.VertexCount(),
+                m_terrain.stats.generationSeconds);
+        }
         m_terrainStatus = status;
         MRE_INFO("{}", m_terrainStatus);
     }
@@ -1954,6 +2010,49 @@ private:
             50.0f,
             2000.0f,
             "%.0f");
+
+        if (ImGui::CollapsingHeader("Level of detail", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            mukki::TerrainLodSettings& lod = m_terrainSettings.lod;
+            ImGui::Checkbox("Chunked LOD", &lod.enabled);
+            ImGui::BeginDisabled(!lod.enabled);
+            int chunkCells = static_cast<int>(lod.chunkCells);
+            if (ImGui::SliderInt("Chunk cells", &chunkCells, 8, 256))
+            {
+                lod.chunkCells = static_cast<std::uint32_t>(chunkCells);
+            }
+            int lodCount = static_cast<int>(lod.lodCount);
+            if (ImGui::SliderInt("LOD levels", &lodCount, 1, static_cast<int>(mukki::kMaxTerrainLods)))
+            {
+                lod.lodCount = static_cast<std::uint32_t>(lodCount);
+                lod.rayTracingLod = std::min(lod.rayTracingLod, lod.lodCount - 1u);
+            }
+            ImGui::SliderFloat("LOD 1 distance (m)", &lod.distanceMeters, 50.0f, 8000.0f, "%.0f");
+            ImGui::SliderFloat("LOD distance scale", &lod.distanceScale, 1.25f, 4.0f, "%.2f");
+            ImGui::SliderFloat("Skirt depth (m)", &lod.skirtDepthMeters, 0.0f, 200.0f, "%.0f");
+            ImGui::SameLine();
+            ImGui::TextDisabled("0 = auto");
+            int rayTracingLod = static_cast<int>(lod.rayTracingLod);
+            if (lod.lodCount > 1u)
+            {
+                if (ImGui::SliderInt(
+                        "GI proxy LOD",
+                        &rayTracingLod,
+                        0,
+                        static_cast<int>(lod.lodCount) - 1))
+                {
+                    lod.rayTracingLod = static_cast<std::uint32_t>(rayTracingLod);
+                }
+            }
+            else
+            {
+                lod.rayTracingLod = 0u;
+                ImGui::TextDisabled("GI proxy LOD: 0 (single level)");
+            }
+            ImGui::TextDisabled(
+                "Chunks use mesh shader culling; the GI/RT proxy stays at a fixed LOD.");
+            ImGui::EndDisabled();
+        }
 
         if (ImGui::CollapsingHeader("Mountains & greenland", ImGuiTreeNodeFlags_DefaultOpen))
         {
@@ -2154,6 +2253,15 @@ private:
         {
             m_plane.GetSettings() = settings;
         }
+
+        ImGui::SeparatorText("Camera");
+        ImGui::SliderFloat(
+            "POV distance (m)",
+            &m_flightCameraDistance,
+            kMinFlightCameraDistance,
+            kMaxFlightCameraDistance,
+            "%.1f");
+        ImGui::SetItemTooltip("Moves the chase camera closer to or farther behind the plane.");
 
         ImGui::SeparatorText("Controls");
         ImGui::TextUnformatted("Mouse: pitch / roll (captured cursor)");
@@ -3668,6 +3776,7 @@ private:
     float m_flightStickY = 0.0f;
     float m_flightMouseGain = 0.006f;
     float m_flightStickReturn = 2.5f;
+    float m_flightCameraDistance = 2.0f;
     float m_crashTimer = 0.0f;
     int m_planeObjectIndex = -1;
     int m_crashCount = 0;

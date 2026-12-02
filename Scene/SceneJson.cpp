@@ -426,6 +426,52 @@ bool ReadTerrain(const Json& node, SceneTerrain& terrain, std::string& error)
         return false;
     }
 
+    // Optional render LOD block. Absent fields keep the defaults, which enable chunked LOD.
+    if (const auto lodIt = it->find("lod"); lodIt != it->end())
+    {
+        if (!lodIt->is_object())
+        {
+            error = "terrain 'lod' must be an object";
+            return false;
+        }
+
+        TerrainLodSettings& lod = settings.lod;
+        if (!ReadBool(*lodIt, "enabled", lod.enabled, error) ||
+            !ReadU32(*lodIt, "chunkCells", lod.chunkCells, error) ||
+            !ReadU32(*lodIt, "levels", lod.lodCount, error) ||
+            !ReadFloat(*lodIt, "distanceMeters", lod.distanceMeters, error) ||
+            !ReadFloat(*lodIt, "distanceScale", lod.distanceScale, error) ||
+            !ReadFloat(*lodIt, "skirtDepthMeters", lod.skirtDepthMeters, error) ||
+            !ReadU32(*lodIt, "rayTracingLod", lod.rayTracingLod, error))
+        {
+            return false;
+        }
+
+        if (lod.chunkCells < 8u || lod.chunkCells > kMaxTerrainResolution)
+        {
+            error = "terrain 'lod.chunkCells' must be between 8 and " +
+                    std::to_string(kMaxTerrainResolution);
+            return false;
+        }
+        if (lod.lodCount < 1u || lod.lodCount > kMaxTerrainLods)
+        {
+            error = "terrain 'lod.levels' must be between 1 and " +
+                    std::to_string(kMaxTerrainLods);
+            return false;
+        }
+        if (lod.distanceMeters <= 0.0f || lod.distanceScale < 1.01f ||
+            lod.skirtDepthMeters < 0.0f)
+        {
+            error = "terrain lod distance must be positive and its scale >= 1";
+            return false;
+        }
+        if (lod.rayTracingLod >= lod.lodCount)
+        {
+            error = "terrain 'lod.rayTracingLod' must be below the LOD level count";
+            return false;
+        }
+    }
+
     if (settings.resolution < kMinTerrainResolution ||
         settings.resolution > kMaxTerrainResolution)
     {
@@ -825,6 +871,17 @@ std::string SceneJson::Serialize(const SceneDescription& scene)
         terrain["forestMoisture"] = settings.forestMoisture;
         terrain["collision"] = scene.terrain.collision;
         terrain["friction"] = scene.terrain.friction;
+
+        const TerrainLodSettings& lod = settings.lod;
+        Json lodNode;
+        lodNode["enabled"] = lod.enabled;
+        lodNode["chunkCells"] = lod.chunkCells;
+        lodNode["levels"] = lod.lodCount;
+        lodNode["distanceMeters"] = lod.distanceMeters;
+        lodNode["distanceScale"] = lod.distanceScale;
+        lodNode["skirtDepthMeters"] = lod.skirtDepthMeters;
+        lodNode["rayTracingLod"] = lod.rayTracingLod;
+        terrain["lod"] = std::move(lodNode);
         root["terrain"] = std::move(terrain);
     }
 

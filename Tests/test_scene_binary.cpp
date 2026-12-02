@@ -73,6 +73,13 @@ mukki::SceneDescription MakeScene()
     scene.terrain.settings.thermalIterations = 5u;
     scene.terrain.collision = true;
     scene.terrain.friction = 0.65f;
+    scene.terrain.settings.lod.enabled = true;
+    scene.terrain.settings.lod.chunkCells = 32u;
+    scene.terrain.settings.lod.lodCount = 3u;
+    scene.terrain.settings.lod.distanceMeters = 450.0f;
+    scene.terrain.settings.lod.distanceScale = 2.5f;
+    scene.terrain.settings.lod.skirtDepthMeters = 14.0f;
+    scene.terrain.settings.lod.rayTracingLod = 2u;
 
     mukki::SceneProbe probe{};
     probe.name = "Probe";
@@ -173,6 +180,21 @@ TEST(SceneBinary, RoundTrips)
     EXPECT_EQ(decoded.terrain.settings.thermalIterations, scene.terrain.settings.thermalIterations);
     EXPECT_EQ(decoded.terrain.collision, scene.terrain.collision);
     EXPECT_FLOAT_EQ(decoded.terrain.friction, scene.terrain.friction);
+    EXPECT_TRUE(decoded.terrain.settings.lod.enabled);
+    EXPECT_EQ(decoded.terrain.settings.lod.chunkCells, scene.terrain.settings.lod.chunkCells);
+    EXPECT_EQ(decoded.terrain.settings.lod.lodCount, scene.terrain.settings.lod.lodCount);
+    EXPECT_FLOAT_EQ(
+        decoded.terrain.settings.lod.distanceMeters,
+        scene.terrain.settings.lod.distanceMeters);
+    EXPECT_FLOAT_EQ(
+        decoded.terrain.settings.lod.distanceScale,
+        scene.terrain.settings.lod.distanceScale);
+    EXPECT_FLOAT_EQ(
+        decoded.terrain.settings.lod.skirtDepthMeters,
+        scene.terrain.settings.lod.skirtDepthMeters);
+    EXPECT_EQ(
+        decoded.terrain.settings.lod.rayTracingLod,
+        scene.terrain.settings.lod.rayTracingLod);
 
     ASSERT_EQ(decoded.probes.size(), scene.probes.size());
     EXPECT_EQ(decoded.probes[0].name, scene.probes[0].name);
@@ -289,6 +311,8 @@ TEST(SceneBinary, DecodesLegacyVersionFourWithoutPhysics)
     EXPECT_TRUE(decoded.clouds.shadowEnabled);
     EXPECT_FLOAT_EQ(decoded.clouds.shadowStrength, 0.9f);
     EXPECT_FALSE(decoded.terrain.enabled);
+    EXPECT_TRUE(decoded.terrain.settings.lod.enabled);
+    EXPECT_EQ(decoded.terrain.settings.lod.lodCount, mukki::TerrainLodSettings{}.lodCount);
     EXPECT_TRUE(decoded.playerPlane.empty());
 }
 

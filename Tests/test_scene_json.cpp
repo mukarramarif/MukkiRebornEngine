@@ -462,4 +462,67 @@ TEST(SceneJson, SceneSettingsAreOptional)
     EXPECT_TRUE(enabled.terrain.collision);
 }
 
+TEST(SceneJson, ParsesAndRoundTripsTerrainLodSettings)
+{
+    mukki::SceneDescription scene{};
+    std::string error{};
+    ASSERT_TRUE(mukki::SceneJson::Parse(
+        R"({
+          "terrain": {
+            "lod": {
+              "enabled": true,
+              "chunkCells": 32,
+              "levels": 3,
+              "distanceMeters": 700.0,
+              "distanceScale": 2.5,
+              "skirtDepthMeters": 12.0,
+              "rayTracingLod": 2
+            }
+          }
+        })",
+        TestBaseDirectory(),
+        scene,
+        error))
+        << error;
+
+    EXPECT_TRUE(scene.terrain.settings.lod.enabled);
+    EXPECT_EQ(scene.terrain.settings.lod.chunkCells, 32u);
+    EXPECT_EQ(scene.terrain.settings.lod.lodCount, 3u);
+    EXPECT_FLOAT_EQ(scene.terrain.settings.lod.distanceMeters, 700.0f);
+    EXPECT_FLOAT_EQ(scene.terrain.settings.lod.distanceScale, 2.5f);
+    EXPECT_FLOAT_EQ(scene.terrain.settings.lod.skirtDepthMeters, 12.0f);
+    EXPECT_EQ(scene.terrain.settings.lod.rayTracingLod, 2u);
+
+    const std::string serialized = mukki::SceneJson::Serialize(scene);
+    EXPECT_NE(serialized.find("\"lod\""), std::string::npos);
+
+    mukki::SceneDescription reloaded{};
+    ASSERT_TRUE(mukki::SceneJson::Parse(serialized, TestBaseDirectory(), reloaded, error))
+        << error;
+    EXPECT_EQ(reloaded.terrain.settings.lod.chunkCells, scene.terrain.settings.lod.chunkCells);
+    EXPECT_EQ(reloaded.terrain.settings.lod.lodCount, scene.terrain.settings.lod.lodCount);
+    EXPECT_FLOAT_EQ(
+        reloaded.terrain.settings.lod.distanceMeters,
+        scene.terrain.settings.lod.distanceMeters);
+    EXPECT_EQ(
+        reloaded.terrain.settings.lod.rayTracingLod,
+        scene.terrain.settings.lod.rayTracingLod);
+
+    EXPECT_FALSE(mukki::SceneJson::Parse(
+        R"({"terrain": {"lod": []}})",
+        TestBaseDirectory(),
+        scene,
+        error));
+    EXPECT_FALSE(mukki::SceneJson::Parse(
+        R"({"terrain": {"lod": {"levels": 0}}})",
+        TestBaseDirectory(),
+        scene,
+        error));
+    EXPECT_FALSE(mukki::SceneJson::Parse(
+        R"({"terrain": {"lod": {"levels": 4, "rayTracingLod": 4}}})",
+        TestBaseDirectory(),
+        scene,
+        error));
+}
+
 } // namespace

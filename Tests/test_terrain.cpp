@@ -362,6 +362,132 @@ TEST(TerrainMesh, BuildsWorldSpaceGeometryAndMaterial)
     EXPECT_GT(glm::cross(second - first, third - first).y, 0.0f);
 }
 
+TEST(TerrainLod, DistanceBandsAndHysteresis)
+{
+    TerrainLodSettings settings{};
+    settings.lodCount = 3u;
+    settings.distanceMeters = 100.0f;
+    settings.distanceScale = 2.0f;
+
+    EXPECT_EQ(TerrainLodForDistance(0.0f, settings, 0u, 0.0f), 0u);
+    EXPECT_EQ(TerrainLodForDistance(99.0f, settings, 0u, 0.0f), 0u);
+    EXPECT_EQ(TerrainLodForDistance(100.0f, settings, 0u, 0.0f), 1u);
+    EXPECT_EQ(TerrainLodForDistance(199.0f, settings, 0u, 0.0f), 1u);
+    EXPECT_EQ(TerrainLodForDistance(200.0f, settings, 0u, 0.0f), 2u);
+    EXPECT_EQ(TerrainLodForDistance(10000.0f, settings, 0u, 0.0f), 2u);
+
+    // Coarsening waits until the camera is clearly outside the current band (110 m), refining
+    // until it is clearly inside the finer band (90 m).
+    EXPECT_EQ(TerrainLodForDistance(105.0f, settings, 0u, 0.1f), 0u);
+    EXPECT_EQ(TerrainLodForDistance(115.0f, settings, 0u, 0.1f), 1u);
+    EXPECT_EQ(TerrainLodForDistance(95.0f, settings, 1u, 0.1f), 1u);
+    EXPECT_EQ(TerrainLodForDistance(85.0f, settings, 1u, 0.1f), 0u);
+
+    // A single-level configuration never selects or dereferences a missing LOD.
+    settings.lodCount = 1u;
+    EXPECT_EQ(TerrainLodForDistance(10000.0f, settings, 5u, 0.1f), 0u);
+}
+
+TEST(TerrainMesh, BuildsChunkedLodModelWithProxyAndSkirts)
+{
+    constexpr std::uint32_t kResolution = 16u;
+    TerrainHeightfield heightfield{};
+    heightfield.settings.sizeMeters = 400.0f;
+    heightfield.settings.maxHeightMeters = 100.0f;
+    heightfield.settings.lod.enabled = true;
+    heightfield.settings.lod.chunkCells = 8u;
+    heightfield.settings.lod.lodCount = 2u;
+    heightfield.settings.lod.rayTracingLod = 1u;
+    heightfield.settings.lod.distanceMeters = 100.0f;
+    heightfield.settings.lod.distanceScale = 2.0f;
+    heightfield.settings.lod.skirtDepthMeters = 8.0f;
+    heightfield.resolution = kResolution;
+    heightfield.cellSizeMeters = 25.0f;
+    const std::size_t vertexCount =
+        static_cast<std::size_t>(kResolution + 1u) * (kResolution + 1u);
+    heightfield.heights.assign(vertexCount, 12.0f);
+    heightfield.normals.assign(vertexCount, glm::vec3{0.0f, 1.0f, 0.0f});
+    heightfield.moisture.assign(vertexCount, 0.5f);
+    heightfield.biomes.assign(vertexCount, TerrainBiome::Grassland);
+    heightfield.albedoResolution = 16u;
+    heightfield.albedo.assign(
+        static_cast<std::size_t>(heightfield.albedoResolution) * heightfield.albedoResolution * 4u,
+        128u);
+
+    const TerrainLodModel terrain = BuildTerrainLodModel(heightfield);
+
+    EXPECT_EQ(terrain.chunkCountX, 2u);
+    EXPECT_EQ(terrain.chunkCountZ, 2u);
+    EXPECT_EQ(terrain.lodCount, 2u);
+    EXPECT_EQ(terrain.ChunkCount(), 4u);
+    ASSERT_EQ(terrain.model.primitives.size(), 1u + 4u * 2u);
+    ASSERT_EQ(terrain.model.meshPrimitives.size(), 1u);
+    EXPECT_EQ(terrain.model.meshPrimitives[0].size(), terrain.model.primitives.size());
+    ASSERT_EQ(terrain.chunks.size(), 8u);
+    ASSERT_EQ(terrain.model.materials.size(), 1u);
+
+    // Primitive 0 is the fixed ray tracing proxy (LOD 1 -> stride 2: 9x9 vertices, 8x8 cells).
+    const GltfPrimitive& proxy = terrain.model.primitives[0];
+    EXPECT_FALSE(proxy.rasterize);
+    EXPECT_TRUE(proxy.rayTracing);
+    EXPECT_EQ(proxy.vertices.size(), 81u);
+    EXPECT_EQ(proxy.indices.size(), 8u * 8u * 6u);
+
+    std::uint64_t vertexSum = proxy.vertices.size();
+    std::uint64_t triangleSum = proxy.indices.size() / 3u;
+    for (std::uint32_t lod = 0; lod < 2u; ++lod)
+    {
+        for (std::uint32_t chunk = 0; chunk < 4u; ++chunk)
+        {
+            const std::size_t chunkSlot = static_cast<std::size_t>(lod) * 4u + chunk;
+            const TerrainChunk& metadata = terrain.chunks[chunkSlot];
+            EXPECT_EQ(metadata.lod, lod);
+            EXPECT_EQ(metadata.chunkIndex, chunk);
+            EXPECT_EQ(metadata.primitiveIndex, 1u + chunkSlot);
+
+            const GltfPrimitive& primitive = terrain.model.primitives[metadata.primitiveIndex];
+            EXPECT_TRUE(primitive.rasterize);
+            EXPECT_FALSE(primitive.rayTracing);
+            EXPECT_FALSE(primitive.indices.empty());
+
+            // LOD 0 chunks have a 9x9 top grid plus 32 skirt vertices; LOD 1 chunks a 5x5 grid
+            // plus 16 skirt vertices.
+            const std::size_t expectedTop = lod == 0u ? 81u : 25u;
+            const std::size_t expectedSkirt = lod == 0u ? 32u : 16u;
+            EXPECT_EQ(primitive.vertices.size(), expectedTop + expectedSkirt);
+            EXPECT_GT(metadata.boundsRadius, 0.0f);
+
+            for (const std::uint32_t index : primitive.indices)
+            {
+                EXPECT_LT(index, primitive.vertices.size());
+            }
+
+            vertexSum += primitive.vertices.size();
+            triangleSum += primitive.indices.size() / 3u;
+        }
+    }
+
+    EXPECT_EQ(terrain.model.vertexCount, vertexSum);
+    EXPECT_EQ(terrain.model.triangleCount, triangleSum);
+
+    // The LOD 0 (0, 0) chunk starts at the terrain corner and keeps world-space units.
+    const GltfPrimitive& firstChunk = terrain.model.primitives[terrain.chunks[0].primitiveIndex];
+    EXPECT_NEAR(firstChunk.vertices[0].position.x, -200.0f, 1e-3f);
+    EXPECT_NEAR(firstChunk.vertices[0].position.y, 12.0f, 1e-3f);
+    EXPECT_NEAR(firstChunk.vertices[0].position.z, -200.0f, 1e-3f);
+    EXPECT_NEAR(terrain.model.minBounds.x, -200.0f, 1e-3f);
+    EXPECT_NEAR(terrain.model.maxBounds.x, 200.0f, 1e-3f);
+
+    // Disabling chunking falls back to the monolithic primitive.
+    heightfield.settings.lod.enabled = false;
+    const TerrainLodModel monolithic = BuildTerrainLodModel(heightfield);
+    EXPECT_TRUE(monolithic.chunks.empty());
+    EXPECT_EQ(monolithic.lodCount, 0u);
+    ASSERT_EQ(monolithic.model.primitives.size(), 1u);
+    EXPECT_TRUE(monolithic.model.primitives[0].rasterize);
+    EXPECT_TRUE(monolithic.model.primitives[0].rayTracing);
+}
+
 TEST(TerrainPreview, MatchesTheHeightfieldResolution)
 {
     const TerrainHeightfield heightfield = GenerateTerrain(MakeTestSettings(16u));

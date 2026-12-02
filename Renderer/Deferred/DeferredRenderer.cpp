@@ -756,6 +756,38 @@ bool DeferredRenderer::LoadGeneratedModel(std::string name, GltfModel model)
     return true;
 }
 
+bool DeferredRenderer::LoadGeneratedTerrain(std::string name, TerrainLodModel terrain)
+{
+    MRE_ASSERT(
+        m_initialized,
+        "DeferredRenderer::LoadGeneratedTerrain called before DeferredRenderer::Init");
+    MRE_ASSERT(m_device != nullptr, "DeferredRenderer requires a device");
+
+    if (terrain.model.primitives.empty())
+    {
+        MRE_WARN("Generated terrain '{}' has no primitives", name);
+        return false;
+    }
+
+    UnloadModel();
+
+    const std::optional<std::size_t> modelIndex = UploadModel(
+        std::filesystem::path{std::move(name)},
+        terrain.model,
+        false);
+    if (!modelIndex.has_value())
+    {
+        return false;
+    }
+
+    // Attach the chunk metadata before instantiating so AddModelInstance can register the LOD
+    // draw slots.
+    m_models[*modelIndex]->terrainChunks = std::move(terrain.chunks);
+    m_models[*modelIndex]->terrainLod = terrain.lodSettings;
+    AddModelInstance(*modelIndex, glm::mat4{1.0f});
+    return true;
+}
+
 bool DeferredRenderer::LoadScene(const SceneDescription& scene)
 {
     MRE_ASSERT(m_initialized, "DeferredRenderer::LoadScene called before DeferredRenderer::Init");
@@ -804,10 +836,10 @@ bool DeferredRenderer::LoadScene(const SceneDescription& scene)
             return false;
         }
 
-        GltfModel terrainModel = BuildTerrainModel(heightfield);
+        TerrainLodModel terrain = BuildTerrainLodModel(heightfield);
         const std::optional<std::size_t> terrainModelIndex = UploadModel(
             std::filesystem::path{"terrain"},
-            terrainModel,
+            terrain.model,
             false);
 
         if (!terrainModelIndex.has_value())
@@ -817,14 +849,21 @@ bool DeferredRenderer::LoadScene(const SceneDescription& scene)
             return false;
         }
 
+        // Attach the chunk/LOD metadata before instantiating so the renderer can select a render
+        // LOD per chunk and keeps the ray tracing proxy for GI.
+        m_models[*terrainModelIndex]->terrainChunks = std::move(terrain.chunks);
+        m_models[*terrainModelIndex]->terrainLod = terrain.lodSettings;
+
         // Appended after the scene objects so object indices keep matching SceneDescription::objects.
         AddModelInstance(*terrainModelIndex, glm::mat4{1.0f});
         modelIndices.push_back(*terrainModelIndex);
         m_sceneTerrain = std::move(heightfield);
         MRE_INFO(
-            "Generated scene terrain '{}' ({} vertices, {:.2f} s)",
+            "Generated scene terrain '{}' ({} vertices, {} chunks x {} LODs, {:.2f} s)",
             scene.name,
             m_sceneTerrain->VertexCount(),
+            terrain.ChunkCount(),
+            terrain.lodCount,
             m_sceneTerrain->stats.generationSeconds);
     }
 
@@ -1094,13 +1133,25 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
             primitive.indices.data(),
             indexBytes));
 
-        // Register the buffers in the bindless storage buffer array used by ray traced hit shading.
-        resources->vertexBufferIndices.push_back(m_nextBindlessBuffer++);
-        resources->indexBufferIndices.push_back(m_nextBindlessBuffer++);
+        // Register the buffers in the bindless storage buffer array. Ray traced hit shading reads
+        // both; raster-only terrain chunks only need their vertex buffer for the mesh/vertex
+        // shaders (the index buffer is bound directly by the vertex pipeline).
+        resources->vertexBufferIndices.push_back(AllocateBindlessBuffer());
         m_bindlessSet->BindStorageBuffer(2, *resources->vertexBuffers.back(), resources->vertexBufferIndices.back());
-        m_bindlessSet->BindStorageBuffer(2, *resources->indexBuffers.back(), resources->indexBufferIndices.back());
+        resources->indexBufferIndices.push_back(0u);
+        if (primitive.rayTracing)
+        {
+            resources->indexBufferIndices.back() = AllocateBindlessBuffer();
+            m_bindlessSet->BindStorageBuffer(
+                2,
+                *resources->indexBuffers.back(),
+                resources->indexBufferIndices.back());
+        }
 
-        if (rayTracingSupported)
+        // The BLAS array stays aligned with the primitive array (null for raster-only terrain
+        // chunks), so draw items can index it directly.
+        resources->accelerationStructures.push_back(nullptr);
+        if (rayTracingSupported && primitive.rayTracing)
         {
             const rhi::BottomLevelAccelerationStructureDesc blasDesc{
                 resources->vertexBuffers.back().get(),
@@ -1109,8 +1160,8 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
                 resources->indexBuffers.back().get(),
                 static_cast<std::uint32_t>(primitive.indices.size()),
                 true};
-            resources->accelerationStructures.push_back(
-                m_device->CreateBottomLevelAccelerationStructure(blasDesc));
+            resources->accelerationStructures.back() =
+                m_device->CreateBottomLevelAccelerationStructure(blasDesc);
         }
 
         // Pack the meshlets, the vertex index list and the packed micro triangles into one
@@ -1119,7 +1170,8 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
         // pipeline with GPU skinning. Morphed primitives do the same (deltas are applied in the
         // vertex shader before skinning).
         resources->meshletPrimitives.push_back(ModelResources::MeshletPrimitive{});
-        if (meshShaderSupported && primitive.skinIndex < 0 && primitive.morphTargets.empty())
+        if (meshShaderSupported && primitive.rasterize && primitive.skinIndex < 0 &&
+            primitive.morphTargets.empty())
         {
             const MeshletMesh meshlets = BuildMeshlets(primitive.vertices, primitive.indices);
             if (!meshlets.Empty())
@@ -1171,7 +1223,7 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
                     static_cast<std::uint32_t>(meshlets.meshlets.size());
                 meshletPrimitive.vertexIndexBase = vertexIndexBase;
                 meshletPrimitive.triangleBase = triangleBase;
-                meshletPrimitive.bufferIndex = m_nextBindlessBuffer++;
+                meshletPrimitive.bufferIndex = AllocateBindlessBuffer();
                 m_bindlessSet->BindStorageBuffer(
                     2,
                     *resources->meshletBuffers.back(),
@@ -1231,7 +1283,7 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
                         false},
                     deltas.data(),
                     deltas.size() * sizeof(glm::vec4));
-                resources->morphBufferIndices.back() = m_nextBindlessBuffer++;
+                resources->morphBufferIndices.back() = AllocateBindlessBuffer();
                 m_bindlessSet->BindStorageBuffer(
                     2,
                     *resources->morphBuffers.back(),
@@ -1258,6 +1310,8 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
             item.indexBuffer = resources->indexBuffers[primitiveIndex].get();
             item.indexCount = static_cast<std::uint32_t>(primitive.indices.size());
             item.firstIndex = 0;
+            item.raster = primitive.rasterize;
+            item.rayTracing = primitive.rayTracing;
             item.nodeIndex = static_cast<int>(nodeIndex);
             item.skinIndex = primitive.skinIndex;
             item.baseNodeWorld = fit * node.worldTransform;
@@ -1611,6 +1665,10 @@ void DeferredRenderer::AddModelInstance(std::size_t modelIndex, const glm::mat4&
     }
 
     sceneObject.drawItemCount = m_modelDrawItems.size() - sceneObject.firstDrawItem;
+    if (!model.terrainChunks.empty())
+    {
+        ConfigureTerrainLod(model, sceneObject.firstDrawItem);
+    }
     m_objectInstances.push_back(std::move(sceneObject));
     RebuildJointPaletteLayout();
     ++m_geometryRevision;
@@ -2207,6 +2265,9 @@ void DeferredRenderer::ClearModelInstances()
     m_modelDrawItems.clear();
     m_modelBaseTransforms.clear();
     m_objectInstances.clear();
+    // The chunk state stores draw item indices, so it is only valid while the items exist.
+    m_terrainChunks.clear();
+    m_terrainLodActive = false;
     ++m_geometryRevision;
 }
 
@@ -2215,6 +2276,9 @@ void DeferredRenderer::ClearModels()
     m_modelCache.clear();
     m_models.clear();
     m_sceneTerrain.reset();
+    m_terrainChunks.clear();
+    m_terrainLodSettings = TerrainLodSettings{};
+    m_terrainLodActive = false;
     m_blasDirty = true;
     m_hasSssMaterials = false;
     m_meshletCount = 0;
@@ -2336,9 +2400,11 @@ void DeferredRenderer::UpdateObjectData(std::uint32_t frameIndex)
     objectData.resize(itemCount);
     std::vector<GpuMeshDraw> meshDraws{};
     meshDraws.resize(itemCount);
+    // Hidden LOD copies and ray tracing proxies must not reserve meshlet compaction capacity.
+    std::vector<bool> meshIncluded(itemCount, false);
 
     std::size_t index = 0;
-    const auto updateItem = [&objectData, &meshDraws, &historyModels, &index](DrawItem& item) {
+    const auto updateItem = [&objectData, &meshDraws, &meshIncluded, &historyModels, &index](DrawItem& item) {
         objectData[index].previousModel = historyModels[index];
         objectData[index].specular = item.specular;
         objectData[index].specularTextureIndices = item.specularTextureIndices;
@@ -2370,6 +2436,7 @@ void DeferredRenderer::UpdateObjectData(std::uint32_t frameIndex)
         meshDraws[index].vertexBufferIndex = item.vertexBufferIndex;
         meshDraws[index].meshletBufferIndex = item.meshletBufferIndex;
         meshDraws[index].compactedOffset = item.compactedOffset;
+        meshIncluded[index] = item.visible && item.raster;
         historyModels[index] = item.pushConstants.model;
         ++index;
     };
@@ -2395,9 +2462,10 @@ void DeferredRenderer::UpdateObjectData(std::uint32_t frameIndex)
     std::uint32_t compactedOffset = 0;
     if (m_meshletCompactionActive)
     {
-        for (GpuMeshDraw& draw : meshDraws)
+        for (std::size_t drawIndex = 0; drawIndex < meshDraws.size(); ++drawIndex)
         {
-            if (draw.meshletCount == 0)
+            GpuMeshDraw& draw = meshDraws[drawIndex];
+            if (draw.meshletCount == 0 || !meshIncluded[drawIndex])
             {
                 draw.compactedOffset = kMeshletCullDisabled;
                 continue;
@@ -2497,7 +2565,9 @@ void DeferredRenderer::BuildAccelerationStructures(rhi::CommandList& commandList
     instances.reserve(m_sceneDrawItems.size() + m_modelDrawItems.size());
 
     const auto appendItem = [this, &instances](const DrawItem& item) {
-        if (item.blas == nullptr)
+        // Hidden terrain LOD copies do not belong in the TLAS, and raster-only chunks never build a
+        // BLAS (the proxy primitive covers GI/reflections).
+        if (!item.visible || !item.rayTracing || item.blas == nullptr)
         {
             return;
         }
@@ -3775,6 +3845,106 @@ void DeferredRenderer::ApplyModelScale()
     }
 }
 
+void DeferredRenderer::ConfigureTerrainLod(const ModelResources& model, std::size_t firstDrawItem)
+{
+    m_terrainChunks.clear();
+    m_terrainLodSettings = model.terrainLod;
+    m_terrainLodActive = false;
+    if (model.terrainChunks.empty())
+    {
+        return;
+    }
+
+    std::uint32_t chunkCount = 0;
+    for (const TerrainChunk& chunk : model.terrainChunks)
+    {
+        chunkCount = std::max(chunkCount, chunk.chunkIndex + 1u);
+    }
+    MRE_ASSERT(chunkCount > 0u, "Terrain chunks must carry a chunk index");
+
+    m_terrainChunks.resize(chunkCount);
+    for (const TerrainChunk& chunk : model.terrainChunks)
+    {
+        MRE_ASSERT(chunk.lod < kMaxTerrainLods, "Terrain chunk LOD is out of range");
+        MRE_ASSERT(
+            firstDrawItem + chunk.primitiveIndex < m_modelDrawItems.size(),
+            "Terrain chunk primitive is out of range");
+        if (chunk.lod >= kMaxTerrainLods ||
+            firstDrawItem + chunk.primitiveIndex >= m_modelDrawItems.size())
+        {
+            continue;
+        }
+
+        TerrainChunkState& state = m_terrainChunks[chunk.chunkIndex];
+        state.drawItems[chunk.lod] = firstDrawItem + chunk.primitiveIndex;
+        state.center = chunk.boundsCenter;
+        state.radius = chunk.boundsRadius;
+        state.lodCount = std::max(state.lodCount, chunk.lod + 1u);
+    }
+
+    // LOD 0 is the safe initial selection; the first Render call refines it for the camera.
+    for (TerrainChunkState& state : m_terrainChunks)
+    {
+        if (state.lodCount == 0)
+        {
+            continue;
+        }
+        state.selectedLod = 0;
+        for (std::uint32_t lod = 0; lod < state.lodCount; ++lod)
+        {
+            m_modelDrawItems[state.drawItems[lod]].visible = lod == 0u;
+        }
+    }
+
+    m_terrainLodActive = true;
+    MRE_INFO(
+        "Terrain LOD active: {} chunks, {} levels, LOD 0 at {:.0f} m",
+        chunkCount,
+        m_terrainLodSettings.lodCount,
+        m_terrainLodSettings.distanceMeters);
+}
+
+void DeferredRenderer::UpdateTerrainLod(const glm::vec3& cameraPosition)
+{
+    if (!m_terrainLodActive)
+    {
+        return;
+    }
+
+    bool changed = false;
+    for (TerrainChunkState& chunk : m_terrainChunks)
+    {
+        if (chunk.lodCount == 0)
+        {
+            continue;
+        }
+
+        // The terrain node transform is the identity (plus the global model scale); reading it from
+        // the active draw item keeps the bounds correct after SetModelScale.
+        const glm::mat4& transform = m_modelDrawItems[chunk.drawItems[0]].pushConstants.model;
+        const glm::vec3 center = glm::vec3{transform * glm::vec4{chunk.center, 1.0f}};
+        const float radius = chunk.radius * MaximumScale(transform);
+        const float distance = std::max(glm::length(cameraPosition - center) - radius, 0.0f);
+        const std::uint32_t target =
+            TerrainLodForDistance(distance, m_terrainLodSettings, chunk.selectedLod);
+        if (target == chunk.selectedLod)
+        {
+            continue;
+        }
+
+        m_modelDrawItems[chunk.drawItems[chunk.selectedLod]].visible = false;
+        m_modelDrawItems[chunk.drawItems[target]].visible = true;
+        chunk.selectedLod = target;
+        changed = true;
+    }
+
+    if (changed)
+    {
+        // Point shadow maps cache geometry by revision; a LOD switch changes the visible mesh.
+        ++m_geometryRevision;
+    }
+}
+
 void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& view)
 {
     MRE_PROFILE_ZONE_N("DeferredRenderer::Render");
@@ -3785,6 +3955,7 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
     MRE_ASSERT(frameIndex < m_sceneSets.size(), "Frame index out of range");
 
     UpdateUniforms(frameIndex, view);
+    UpdateTerrainLod(view.position);
     UpdateObjectData(frameIndex);
     BuildAccelerationStructures(commandList, frameIndex);
 
@@ -3831,6 +4002,11 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
         return meshRenderingActive && item.meshletCount > 0;
     };
     const auto classifyItem = [&opaqueItems, &transparentItems](const DrawItem& item) {
+        // Hidden LOD copies and the ray tracing terrain proxy never enter the raster passes.
+        if (!item.visible || !item.raster)
+        {
+            return;
+        }
         if (item.alphaBlend)
         {
             transparentItems.push_back(&item);
@@ -4541,6 +4717,10 @@ void DeferredRenderer::BuildShadowCullItems()
     const float groundRadius = 14.15f * (m_groundPlaneExtent / 10.0f);
     for (const DrawItem& item : m_sceneDrawItems)
     {
+        if (!item.visible || !item.raster)
+        {
+            continue;
+        }
         m_shadowCullItems.push_back(ShadowCullItem{&item, glm::vec3{0.0f}, groundRadius});
     }
 
@@ -4548,8 +4728,13 @@ void DeferredRenderer::BuildShadowCullItems()
     {
         for (std::size_t index = 0; index < instance.drawItemCount; ++index)
         {
+            const DrawItem& item = m_modelDrawItems[instance.firstDrawItem + index];
+            if (!item.visible || !item.raster)
+            {
+                continue;
+            }
             m_shadowCullItems.push_back(ShadowCullItem{
-                &m_modelDrawItems[instance.firstDrawItem + index],
+                &item,
                 instance.bounds.center,
                 instance.bounds.radius});
         }
@@ -5401,8 +5586,8 @@ bool DeferredRenderer::CreateScene()
     ground.emissive = glm::vec4{0.0f};
     ground.emissiveTextureIndices = glm::uvec4{whiteIndex, 0u, 0u, 0u};
     ground.emissiveSamplerIndices = glm::uvec4{defaultSamplerIndex, 0u, 0u, 0u};
-    ground.vertexBufferIndex = m_nextBindlessBuffer++;
-    ground.indexBufferIndex = m_nextBindlessBuffer++;
+    ground.vertexBufferIndex = AllocateBindlessBuffer();
+    ground.indexBufferIndex = AllocateBindlessBuffer();
     m_bindlessSet->BindStorageBuffer(2, *m_planeVertexBuffer, ground.vertexBufferIndex);
     m_bindlessSet->BindStorageBuffer(2, *m_planeIndexBuffer, ground.indexBufferIndex);
 
@@ -6811,6 +6996,15 @@ void DeferredRenderer::RecordReflectionPasses(rhi::CommandList& commandList, std
     gi.reflectionValid = true;
 
     commandList.EndGpuZone();
+}
+
+std::uint32_t DeferredRenderer::AllocateBindlessBuffer()
+{
+    MRE_ASSERT(
+        m_nextBindlessBuffer < rhi::kMaxBindlessBuffers,
+        "Bindless storage buffer limit of {} reached",
+        rhi::kMaxBindlessBuffers);
+    return m_nextBindlessBuffer++;
 }
 
 std::uint32_t DeferredRenderer::GetSamplerIndex(rhi::AddressMode addressModeU, rhi::AddressMode addressModeV)
