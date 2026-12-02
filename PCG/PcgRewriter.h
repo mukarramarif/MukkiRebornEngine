@@ -129,9 +129,11 @@ struct PcgDecorationResult
 //   endpoint) at the node's spacing; embed { host.contains -> node } on a boundary host scatters
 //   over the drier leaf's area.
 // - Asset nodes attach to their `source` argument (default: the `-spawns->` edge source, or the
-//   host itself) and emit one instance per anchor. Anchors are rejected when they leave the
-//   terrain, sit at or below the water level, are steeper than kMaxAnchorSlopeDegrees, or violate
-//   the source node's minimum spacing.
+//   host itself) and emit one instance per anchor. An asset `limit` is distributed evenly across
+//   the hosts that apply the rule (each host gets its share of the remaining limit), so limiting
+//   an asset thins the placement instead of truncating it to the first-processed hosts. Anchors
+//   are rejected when they leave the terrain, sit at or below the water level, are steeper than
+//   kMaxAnchorSlopeDegrees, or violate the source node's minimum spacing.
 //
 // Programs with rules on `region` hosts are rejected: the quadtree subdivision stage is built in
 // and region rewriting is not supported yet.

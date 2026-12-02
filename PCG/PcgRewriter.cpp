@@ -655,8 +655,12 @@ bool RunPcgDecorations(
 
     // Applies one rule to one host: anchors the RHS nodes, redistributes the embeds and emits
     // the asset instances. Exactly one of patchId / boundaryIndex is valid.
+    // `remainingApplications` is the number of hosts this rule still has to rewrite (including
+    // this one); asset limits are distributed over the remaining applications so the decorations
+    // spread across the whole terrain instead of piling into the first-processed hosts.
     const auto applyRule = [&](const PcgRule& rule, std::size_t ruleIndex,
-                               std::uint32_t patchId, std::uint32_t boundaryIndex) {
+                               std::uint32_t patchId, std::uint32_t boundaryIndex,
+                               std::uint64_t remainingApplications) {
         PcgRuleStats& stats = ruleStats[ruleIndex];
 
         if (rewrites >= settings.budgets.maxRewrites || budgetExhausted)
@@ -1006,7 +1010,9 @@ bool RunPcgDecorations(
             }
             const std::vector<Anchor>& anchors = source != nullptr ? source->anchors : hostAnchors;
 
-            // Per-asset-node limit, applied across the whole run.
+            // Per-asset-node limit, distributed evenly across the run's applications. The quota
+            // is the share of the remaining limit for the remaining hosts, so every host that
+            // matches the rule contributes roughly the same number of instances.
             const std::uint64_t key =
                 (static_cast<std::uint64_t>(ruleIndex) << 32u) | static_cast<std::uint64_t>(nodeIndex);
             std::uint64_t& emitted = assetNodeEmitted[key];
@@ -1015,6 +1021,15 @@ bool RunPcgDecorations(
                 limitArg != nullptr
                     ? static_cast<std::uint64_t>(std::max(limitArg->value.number, 0.0f))
                     : std::numeric_limits<std::uint64_t>::max();
+            std::uint64_t quota = std::numeric_limits<std::uint64_t>::max();
+            if (limitArg != nullptr)
+            {
+                const std::uint64_t remainingLimit = emitted >= limit ? 0u : limit - emitted;
+                quota = remainingApplications > 0u
+                            ? (remainingLimit + remainingApplications - 1u) / remainingApplications
+                            : 0u;
+            }
+            std::uint64_t emittedThisApplication = 0;
 
             const PcgArgument* variantArg = FindArgument(spec, "variant");
             const PcgArgument* scaleArg = FindArgument(spec, "scale");
@@ -1030,7 +1045,7 @@ bool RunPcgDecorations(
 
             for (const Anchor& anchor : anchors)
             {
-                if (emitted >= limit)
+                if (emittedThisApplication >= quota)
                 {
                     ++stats.rejectedBudget;
                     continue;
@@ -1144,28 +1159,28 @@ bool RunPcgDecorations(
                 instances.push_back(std::move(instance));
 
                 ++emitted;
+                ++emittedThisApplication;
                 ++stats.instancesEmitted;
             }
         }
     };
 
-    // ------------------------------------------------------------------ host loop
+    // ------------------------------------------------------------------ host matching
 
-    // Patch hosts first (in the deterministic leaves order), then boundary hosts.
-    for (const std::uint32_t patchId : graph.leaves)
-    {
-        if (budgetExhausted)
-        {
-            break;
-        }
-        const PcgRegion& region = graph.regions[patchId];
-        const HostFieldValues fields = PatchFields(region.stats, region);
+    // Phase A: match every host against the rules (first match wins) and count the applications
+    // per rule so the asset limits can be distributed evenly across the run.
+    std::vector<std::optional<std::size_t>> patchMatches(graph.leaves.size());
+    std::vector<std::optional<std::size_t>> boundaryMatches(graph.boundaries.size());
+    std::vector<std::uint64_t> ruleApplications(program.rules.size(), 0u);
 
-        bool matched = false;
+    const auto matchHost = [&](bool boundaryHost, const HostFieldValues& fields,
+                               std::optional<std::size_t>& outMatch) {
         for (std::size_t index = 0; index < program.rules.size(); ++index)
         {
             const PcgRule& rule = program.rules[index];
-            if (rule.match.hostType != "patch")
+            const bool kindMatches = boundaryHost ? rule.match.hostType == "boundary"
+                                                  : rule.match.hostType == "patch";
+            if (!kindMatches)
             {
                 continue;
             }
@@ -1174,46 +1189,64 @@ bool RunPcgDecorations(
             {
                 continue;
             }
-            applyRule(rule, index, patchId, kInvalidPcgRegion);
-            matched = true;
-            break;
+            outMatch = index;
+            ++ruleApplications[index];
+            return;
         }
-        if (!matched)
-        {
-            ++result.stats.hostsWithoutRule;
-        }
+        ++result.stats.hostsWithoutRule;
+    };
+
+    for (std::size_t index = 0; index < graph.leaves.size(); ++index)
+    {
+        const PcgRegion& region = graph.regions[graph.leaves[index]];
+        matchHost(false, PatchFields(region.stats, region), patchMatches[index]);
+    }
+    for (std::size_t index = 0; index < graph.boundaries.size(); ++index)
+    {
+        const CanonicalBoundary canonical = Canonicalise(graph, index);
+        matchHost(true, BoundaryFields(graph, canonical), boundaryMatches[index]);
     }
 
-    for (std::uint32_t boundaryIndex = 0; boundaryIndex < graph.boundaries.size(); ++boundaryIndex)
+    // ------------------------------------------------------------------ host application
+
+    // Phase B: apply the matches in deterministic host order, handing each application its share
+    // of the remaining asset limits.
+    for (std::size_t index = 0; index < graph.leaves.size(); ++index)
     {
         if (budgetExhausted)
         {
             break;
         }
-        const CanonicalBoundary canonical = Canonicalise(graph, boundaryIndex);
-        const HostFieldValues fields = BoundaryFields(graph, canonical);
-
-        bool matched = false;
-        for (std::size_t index = 0; index < program.rules.size(); ++index)
+        if (!patchMatches[index].has_value())
         {
-            const PcgRule& rule = program.rules[index];
-            if (rule.match.hostType != "boundary")
-            {
-                continue;
-            }
-            ++ruleStats[index].hostsEvaluated;
-            if (!GuardsMatch(rule, fields))
-            {
-                continue;
-            }
-            applyRule(rule, index, kInvalidPcgRegion, canonical.boundaryIndex);
-            matched = true;
+            continue;
+        }
+        const std::size_t ruleIndex = *patchMatches[index];
+        applyRule(
+            program.rules[ruleIndex],
+            ruleIndex,
+            graph.leaves[index],
+            kInvalidPcgRegion,
+            ruleApplications[ruleIndex]--);
+    }
+
+    for (std::size_t index = 0; index < graph.boundaries.size(); ++index)
+    {
+        if (budgetExhausted)
+        {
             break;
         }
-        if (!matched)
+        if (!boundaryMatches[index].has_value())
         {
-            ++result.stats.hostsWithoutRule;
+            continue;
         }
+        const std::size_t ruleIndex = *boundaryMatches[index];
+        applyRule(
+            program.rules[ruleIndex],
+            ruleIndex,
+            kInvalidPcgRegion,
+            index,
+            ruleApplications[ruleIndex]--);
     }
 
     // ------------------------------------------------------------------ result

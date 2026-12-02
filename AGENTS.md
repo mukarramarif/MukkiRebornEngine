@@ -361,8 +361,11 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   between embedded segments dedup). Emission samples the bilinear surface height (exact) and the
   nearest-vertex normal, applies the bottom-pivot transform (sink/scale/yaw/align) and the
   per-instance flags; deterministic SplitMix streams are keyed (seed, host, rule) so placement is
-  reproducible. Budgets (`PcgDecorationBudgets`: rewrites/nodes/instances/anchors-per-node) and
-  per-asset `limit` (counted across the run) guarantee termination; region-host rules are rejected
+  reproducible. The match phase runs first (first rule wins per host), then the application phase
+  hands each host its share of the remaining asset limits (`quota = ceil(remaining / remaining
+  applications)`), so `limit` thins the placement evenly across the terrain instead of truncating
+  it to the first-processed hosts. Budgets (`PcgDecorationBudgets`: rewrites/nodes/instances/anchors-per-node)
+  guarantee termination; region-host rules are rejected
   (the quadtree stage is built in). Stats per rule cover hosts evaluated/applied, anchors,
   emitted instances and rejections by reason. `mukki_pcg_catalog --check <program.pcgg>` validates
   a program, `--graph <scene.json>` previews the quadtree, and `--decorate <scene.json> --program
@@ -385,8 +388,8 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   from the variant's lowest LOD node (the grass cross-quad billboards) with the material forced
   to alpha MASK (the catalog grass is authored BLEND). `DeferredRenderer::ApplyDecorations`
   appends them after the scene objects (tracked by `m_firstDecorationInstance` so re-applying
-  truncates the previous set) within the kMaxObjectData draw budget
-  (`kMaxDecorationProps`/`kMaxDecorationBatches`/`kDecorationCellMeters`); `LoadScene` applies
+  truncates the previous set) within the kMaxObjectData draw budget (16384;
+  `kMaxDecorationProps`/`kMaxDecorationBatches`/`kDecorationCellMeters`); `LoadScene` applies
   the scene's embedded grammar and the PCG window applies its re-runs. Follow-ups: per-cell
   distance LOD selection (`TerrainLodForDistance`), per-instance castShadows/gi flags, static
   prop colliders.

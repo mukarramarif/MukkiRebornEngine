@@ -9,15 +9,15 @@ rule MeadowCover : patch {
   match {
     host: patch
     guard host.biome in { grassland, forest }
-    guard host.slope <= 20 deg
+    guard host.slope <= 25 deg
     guard host.water == false
     guard host.area >= 40 m2
   }
   replace {
-    g: scatter(host, density = 0.06 / m2, spacing = 0.5 m)
+    g: scatter(host, density = 0.10 / m2, spacing = 0.4 m)
     a: asset(rbdoo, source = g, variant = { VarA: 1, VarB: 1, VarC: 1 },
              scale = 0.6 .. 1.4, yaw = random, align = 0.25, sink = 0.05 m,
-             limit = 20000, gi = false, castShadows = false)
+             limit = 90000, gi = false, castShadows = false)
     edge g -spawns-> a
   }
   embed { host.adjacent -> g }
@@ -32,9 +32,9 @@ rule ForestEdgeRocks : boundary {
     guard host.slope <= 45 deg
   }
   replace {
-    s: scatter(along host, spacing = 4 m .. 9 m, jitter = 0.35)
+    s: scatter(along host, spacing = 3 m .. 7 m, jitter = 0.35)
     a: asset(plFhY, source = s, scale = 0.7 .. 1.5, yaw = random, align = 0.6,
-             sink = 0.20 m, collision = true, limit = 2800)
+             sink = 0.20 m, collision = true, limit = 5000)
     edge s -spawns-> a
   }
   embed { host.adjacent -> s }
@@ -48,9 +48,9 @@ rule SnowDrift : patch {
     guard host.slope <= 30 deg
   }
   replace {
-    c: cluster(host, radius = 3 m .. 8 m, count = 3 .. 7)
+    c: cluster(host, radius = 2 m .. 7 m, count = 5 .. 10)
     a: asset(xgxhcjxqx, source = c, scale = 0.8 .. 1.6, yaw = random, align = 0.8,
-             sink = 0.10 m, limit = 2000)
+             sink = 0.10 m, limit = 3000)
     edge c -spawns-> a
   }
   embed { host.adjacent -> c }
@@ -65,9 +65,9 @@ rule WaterMargin : boundary {
     guard host.slope <= 25 deg
   }
   replace {
-    s: scatter(along host, spacing = 6 m .. 12 m, jitter = 0.4)
+    s: scatter(along host, spacing = 4 m .. 8 m, jitter = 0.4)
     a: asset(tkwwacofa, source = s, scale = 0.8 .. 1.4, yaw = random, align = 0.5,
-             sink = 0.10 m, limit = 900)
+             sink = 0.10 m, limit = 2000)
     edge s -spawns-> a
   }
   embed { host.adjacent -> s }

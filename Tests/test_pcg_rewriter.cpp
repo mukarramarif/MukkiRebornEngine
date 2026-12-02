@@ -362,6 +362,57 @@ rule Split : region {
     EXPECT_TRUE(result.instances.empty());
 }
 
+TEST(PcgRewriter, AssetLimitsSpreadAcrossHosts)
+{
+    const TerrainHeightfield heightfield = MakeShoreTerrain();
+    PcgQuadtreeSettings settings{};
+    settings.slopeStdDevThresholdDegrees = 1000.0f;
+
+    const PcgTerrainGraph graph = BuildTerrainGraph(heightfield, settings);
+    const PcgCatalog catalog = MakeCatalog();
+
+    constexpr std::string_view kLimitedGrass = R"(
+catalog "c"
+rule Grass : patch {
+  match { host: patch guard host.biome == grassland }
+  replace {
+    g: scatter(host, density = 1.0 / m2)
+    a: asset(grass_clumps, source = g, limit = 8)
+  }
+}
+)";
+
+    PcgAst ast{};
+    ASSERT_TRUE(ParseAndValidate(kLimitedGrass, catalog, ast));
+
+    PcgDecorationResult result{};
+    std::string error{};
+    ASSERT_TRUE(RunPcgDecorations(ast, catalog, graph, heightfield, {}, result, error)) << error;
+
+    // Two dry grassland leaves match (SW and SE); the limit of 8 splits evenly between them
+    // instead of saturating the first leaf.
+    ASSERT_EQ(result.stats.rules.size(), 1u);
+    EXPECT_EQ(result.stats.rules[0].applications, 2u);
+    EXPECT_EQ(result.instances.size(), 8u);
+    std::size_t firstLeaf = 0;
+    std::size_t secondLeaf = 0;
+    for (const DecorationInstance& instance : result.instances)
+    {
+        if (instance.regionId == result.instances.front().regionId)
+        {
+            ++firstLeaf;
+        }
+        else
+        {
+            ++secondLeaf;
+        }
+    }
+    EXPECT_EQ(firstLeaf, 4u);
+    EXPECT_EQ(secondLeaf, 4u);
+    // The per-application quota rejects the excess anchors.
+    EXPECT_GE(result.stats.rules[0].rejectedBudget, 1u);
+}
+
 TEST(PcgRewriter, IsDeterministic)
 {
     const TerrainHeightfield heightfield = MakeShoreTerrain();

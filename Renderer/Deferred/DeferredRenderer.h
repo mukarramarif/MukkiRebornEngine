@@ -372,9 +372,9 @@ public:
 
     // Decoration batching budgets shared with the sandbox PCG window (draw items must stay
     // below the kMaxObjectData budget).
-    inline static constexpr std::uint32_t kMaxDecorationProps = 6000;
-    inline static constexpr std::uint32_t kMaxDecorationBatches = 1500;
-    inline static constexpr float kDecorationCellMeters = 128.0f;
+    inline static constexpr std::uint32_t kMaxDecorationProps = 12000;
+    inline static constexpr std::uint32_t kMaxDecorationBatches = 4000;
+    inline static constexpr float kDecorationCellMeters = 256.0f;
 
     // Loads every glTF object and light from a scene description. Models referenced more than once
     // are loaded and uploaded only once. Replaces the current models and lights; the ground plane
@@ -502,10 +502,10 @@ private:
     };
 
 
-    // Maximum draw items (scene + model instances) uploaded per frame. Chunked terrain can easily
-    // reach a few thousand items, so the buffer budget leaves room for LOD copies alongside glTF
-    // geometry.
-    inline static constexpr std::uint32_t kMaxObjectData = 8192;
+    // Maximum draw items (scene + model instances) uploaded per frame. Chunked terrain plus
+    // dense PCG decorations can reach over ten thousand items, so the buffer budget leaves room
+    // for LOD copies, decoration props and merged groundcover batches.
+    inline static constexpr std::uint32_t kMaxObjectData = 16384;
     // Morph weights per draw item; primitives with more targets warn and render un-morphed.
     inline static constexpr std::uint32_t kMaxMorphTargets = 16;
 
