@@ -45,7 +45,13 @@
     "enabled": true,
     "catalog": "../../../AssetLibrary/PCG/catalog.json",
     "program": "../../../Sandbox/PCG/terrain.pcgg",
-    "seed": 2026
+    "seed": 2026,
+    "budgets": {
+      "maxRewrites": 200000,
+      "maxNodes": 1000000,
+      "maxInstances": 200000,
+      "maxAnchorsPerNode": 16384
+    }
   },
   "playerPlane": "Player Plane",
   "objects": [
