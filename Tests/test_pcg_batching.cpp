@@ -231,12 +231,14 @@ TEST(PcgBatching, BuildsPropsAndMergedGroundcoverBatches)
     }
 
     // The single-instance cell keeps the authored scale and the node transform (0.5 scale plus a
-    // 90 degree X rotation standing the flat quad upright).
+    // 90 degree X rotation standing the flat quad upright), and the bottom-pivot lift raises the
+    // tuft so its lowest vertex touches the anchor height (5 m) instead of straddling it.
     const GltfPrimitive& distant = model.primitives[1];
     EXPECT_FLOAT_EQ(distant.vertices[0].position.x, 1000.0f - 0.25f * 3.0f);
-    EXPECT_FLOAT_EQ(distant.vertices[0].position.y, 5.0f + 0.25f * 3.0f);
+    EXPECT_FLOAT_EQ(distant.vertices[0].position.y, 5.0f + 0.5f * 3.0f);
     EXPECT_FLOAT_EQ(distant.vertices[0].position.z, 1000.0f);
     EXPECT_FLOAT_EQ(distant.vertices[2].position.x, 1000.0f + 0.25f * 3.0f);
+    EXPECT_FLOAT_EQ(distant.vertices[2].position.y, 5.0f);
     EXPECT_FLOAT_EQ(distant.vertices[2].position.z, 1000.0f);
 
     std::error_code removeError{};

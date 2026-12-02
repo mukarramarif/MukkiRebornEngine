@@ -51,7 +51,9 @@ struct SourcePrimitive
 
 // Instances of one asset variant with the variant's lowest LOD node resolved. The node's world
 // transform is baked into the merged vertices (the grass billboard nodes carry a 90 degree X
-// rotation and a 0.01 scale that stand the authored flat splat upright at asset size).
+// rotation and a 0.01 scale that stand the authored flat splat upright at asset size), and
+// `bottomLift` raises every instance so the node's bottom touches the anchor instead of its
+// origin (the billboard tufts would otherwise be half buried).
 struct GroundcoverGroup
 {
     const PcgAsset* asset = nullptr;
@@ -59,6 +61,7 @@ struct GroundcoverGroup
     std::vector<SourcePrimitive> sources{};
     std::vector<const DecorationInstance*> instances{};
     glm::mat4 nodeWorld{1.0f};
+    float bottomLift = 0.0f;
 };
 
 // One spatial batch of merged vertices. Triangles are appended per source primitive, so the index
@@ -231,6 +234,12 @@ bool BuildDecorationModels(
             continue;
         }
         group.nodeWorld = nodeIt->worldTransform;
+        // Bottom-pivot the tufts: lift by the node's world-space bottom so the geometry sits on
+        // the anchor (plus the authored sink) instead of straddling it.
+        if (nodeIt->boundsMin.y <= nodeIt->boundsMax.y)
+        {
+            group.bottomLift = std::max(0.0f, -nodeIt->boundsMin.y);
+        }
         for (const std::uint32_t primitiveIndex :
              source.meshPrimitives[static_cast<std::size_t>(nodeIt->meshIndex)])
         {
@@ -291,6 +300,7 @@ bool BuildDecorationModels(
         {
             const glm::mat4 transform = BuildDecorationInstanceTransform(*instance) * group.nodeWorld;
             const glm::mat3 normalMatrix = glm::mat3(transform);
+            const float lift = group.bottomLift * instance->scale;
             for (const SourcePrimitive& source : group.sources)
             {
                 const GltfPrimitive& primitive = *source.primitive;
@@ -310,7 +320,8 @@ bool BuildDecorationModels(
                 {
                     GltfVertex transformed = vertex;
                     transformed.position =
-                        glm::vec3{transform * glm::vec4{vertex.position, 1.0f}};
+                        glm::vec3{transform * glm::vec4{vertex.position, 1.0f}} +
+                        glm::vec3{0.0f, lift, 0.0f};
                     transformed.normal = normalMatrix * vertex.normal;
                     batch.vertices.push_back(transformed);
                 }
