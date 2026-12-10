@@ -43,6 +43,19 @@ class JobSystem;
 struct SceneDescription;
 struct SceneDecorations;
 
+// How UploadModel normalizes a model's origin before instancing.
+enum class ModelFitMode : std::uint8_t
+{
+    // Geometry stays in authored world space (merged groundcover batches).
+    None = 0,
+    // Centre XZ, bottom at y = 0 and scale to the 2.5-unit engine convention (scene objects
+    // and ordinary decoration props).
+    ScaleToFit,
+    // Centre XZ and bottom at y = 0 without scaling (world-scale landmarks like the forest
+    // ribbon keep their authored size).
+    OriginPivot,
+};
+
 struct SceneUniform
 {
     glm::mat4 viewProjection{1.0f};
@@ -226,6 +239,13 @@ public:
     [[nodiscard]] std::uint64_t GetMeshletCount() const { return m_meshletCount; }
     [[nodiscard]] std::uint64_t GetMeshletTriangleCount() const { return m_meshletTriangleCount; }
 
+    // View frustum culling of raster draw items. Enabled by default; the MRE_FRUSTUM_CULL_OFF
+    // environment variable disables it for comparisons. The counters report the last Render call.
+    void SetFrustumCullingEnabled(bool enabled) { m_frustumCullingEnabled = enabled; }
+    [[nodiscard]] bool IsFrustumCullingEnabled() const { return m_frustumCullingEnabled; }
+    [[nodiscard]] std::uint32_t GetVisibleDrawItemCount() const { return m_lastVisibleDrawItemCount; }
+    [[nodiscard]] std::uint32_t GetTotalDrawItemCount() const { return m_lastTotalDrawItemCount; }
+
     // Built-in ground plane (20x20 world units around the origin when the extent is 10) used as
     // the default floor. The extent scales it uniformly about the origin and follows into the
     // shadow culling radius and the ray traced instance transform.
@@ -372,7 +392,7 @@ public:
 
     // Decoration batching budgets shared with the sandbox PCG window (draw items must stay
     // below the kMaxObjectData budget).
-    inline static constexpr std::uint32_t kMaxDecorationProps = 12000;
+    inline static constexpr std::uint32_t kMaxDecorationProps = 13000;
     inline static constexpr std::uint32_t kMaxDecorationBatches = 4000;
     inline static constexpr float kDecorationCellMeters = 256.0f;
 
@@ -430,6 +450,18 @@ private:
         bool raster = true;
         bool rayTracing = true;
         bool visible = true;
+        // Per-draw visibility flags. `castShadows == false` skips the draw in every shadow view;
+        // `gi == false` keeps it out of the TLAS (no GI/reflection/RT-shadow contribution).
+        // Decorations author these per instance (grass disables both).
+        bool castShadows = true;
+        bool gi = true;
+        // Local-space bounding sphere for view frustum culling. The center is in mesh-local space;
+        // the world sphere is derived from pushConstants.model. Skinned and morphed draws leave
+        // `hasBounds` false because their posed bounds differ from the bind pose, and meshes
+        // without usable bounds stay unculled.
+        glm::vec3 boundsCenter{0.0f};
+        float boundsRadius = 0.0f;
+        bool hasBounds = false;
         std::uint32_t vertexBufferIndex = 0;
         std::uint32_t indexBufferIndex = 0;
         // Meshlet source. Items without meshlets (meshletCount == 0) use the vertex pipeline.
@@ -507,7 +539,7 @@ private:
     // Maximum draw items (scene + model instances) uploaded per frame. Chunked terrain plus
     // dense PCG decorations can reach over ten thousand items, so the buffer budget leaves room
     // for LOD copies, decoration props and merged groundcover batches.
-    inline static constexpr std::uint32_t kMaxObjectData = 16384;
+    inline static constexpr std::uint32_t kMaxObjectData = 32768;
     // Morph weights per draw item; primitives with more targets warn and render un-morphed.
     inline static constexpr std::uint32_t kMaxMorphTargets = 16;
 
@@ -712,6 +744,12 @@ private:
     [[nodiscard]] const Light* FindShadowLight() const;
     void BuildShadowCullItems();
     void BuildShadowViews();
+    // World-space culling sphere of a draw item. Returns false when it has no usable bounds (skinned
+    // or morphed draws), in which case callers must not cull it.
+    [[nodiscard]] bool GetDrawItemWorldBounds(
+        const DrawItem& item,
+        glm::vec3& outCenter,
+        float& outRadius) const;
     void BuildShadowMeshletCull(std::uint32_t frameIndex);
     [[nodiscard]] std::vector<const DrawItem*> CollectShadowItems(
         const glm::vec3& lightPosition,
@@ -817,9 +855,16 @@ private:
     [[nodiscard]] std::optional<std::size_t> UploadModel(
         const std::filesystem::path& path,
         GltfModel& model,
-        bool applyFit = true);
-    [[nodiscard]] std::optional<std::size_t> LoadModelResources(const std::filesystem::path& path);
-    void AddModelInstance(std::size_t modelIndex, const glm::mat4& transform);
+        ModelFitMode fitMode = ModelFitMode::ScaleToFit);
+    [[nodiscard]] std::optional<std::size_t> LoadModelResources(
+        const std::filesystem::path& path,
+        ModelFitMode fitMode = ModelFitMode::ScaleToFit,
+        std::vector<std::string> nodeFilter = {});
+    void AddModelInstance(
+        std::size_t modelIndex,
+        const glm::mat4& transform,
+        bool castShadows = true,
+        bool gi = true);
     void ClearModelInstances();
     void ClearModels();
     // Runs the scene's embedded decoration grammar over the generated heightfield and returns the
@@ -939,6 +984,10 @@ private:
     bool m_meshletRenderingEnabled = true;
     bool m_meshletCompactionActive = false;
     bool m_meshletDebugView = false;
+    // View frustum culling of raster draw items (main view and each shadow cascade).
+    bool m_frustumCullingEnabled = true;
+    std::uint32_t m_lastVisibleDrawItemCount = 0;
+    std::uint32_t m_lastTotalDrawItemCount = 0;
     std::vector<DrawItem> m_sceneDrawItems{};
     std::vector<DrawItem> m_modelDrawItems{};
     std::vector<glm::mat4> m_modelBaseTransforms{};

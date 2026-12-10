@@ -6,6 +6,7 @@
 #include "PCG/PcgParser.h"
 #include "PCG/PcgValidator.h"
 #include "Renderer/Clouds/CloudNoise.h"
+#include "Renderer/Deferred/Frustum.h"
 #include "Renderer/GlobalIllumination/GiAtrousSchedule.h"
 #include "Renderer/Lighting/Subsurface.h"
 #include "Renderer/Meshlets/MeshletBuilder.h"
@@ -27,6 +28,7 @@
 #include <cstring>
 #include <future>
 #include <iterator>
+#include <new>
 #include <string>
 #include <utility>
 
@@ -448,6 +450,10 @@ bool DeferredRenderer::Init(rhi::Device& device, const Desc& desc)
     {
         SetMeshletDebugView(true);
     }
+    if (std::getenv("MRE_FRUSTUM_CULL_OFF") != nullptr)
+    {
+        m_frustumCullingEnabled = false;
+    }
     if (m_meshletRenderingSupported)
     {
         MRE_INFO(
@@ -748,7 +754,7 @@ bool DeferredRenderer::LoadGeneratedModel(std::string name, GltfModel model)
     const std::optional<std::size_t> modelIndex = UploadModel(
         std::filesystem::path{std::move(name)},
         model,
-        false);
+        ModelFitMode::None);
     if (!modelIndex.has_value())
     {
         return false;
@@ -776,7 +782,7 @@ bool DeferredRenderer::LoadGeneratedTerrain(std::string name, TerrainLodModel te
     const std::optional<std::size_t> modelIndex = UploadModel(
         std::filesystem::path{std::move(name)},
         terrain.model,
-        false);
+        ModelFitMode::None);
     if (!modelIndex.has_value())
     {
         return false;
@@ -844,6 +850,11 @@ std::optional<DeferredRenderer::SceneDecorationSet> DeferredRenderer::RunSceneDe
     {
         MRE_WARN("Scene decorations: {}", set.models.warning);
     }
+
+    // The instance list is only consumed to build the models; release it so the dense scene's
+    // peak memory stays at the merged groundcover model (the scattered instances are ~25 MB at
+    // the current density). The sandbox's interactive PCG window keeps its own copy for gizmos.
+    std::vector<DecorationInstance>().swap(set.result.instances);
     return set;
 }
 
@@ -872,7 +883,10 @@ void DeferredRenderer::ApplyDecorations(PcgDecorationModels& models)
     // Props: one instance per prop; the model cache shares geometry and BLASes per asset.
     for (const PcgPropInstance& prop : models.props)
     {
-        const std::optional<std::size_t> modelIndex = LoadModelResources(prop.modelPath);
+        const std::optional<std::size_t> modelIndex = LoadModelResources(
+            prop.modelPath,
+            prop.keepWorldScale ? ModelFitMode::OriginPivot : ModelFitMode::ScaleToFit,
+            prop.nodeFilter);
         if (!modelIndex.has_value())
         {
             MRE_WARN("Decoration prop model '{}' failed to load", PathToUtf8(prop.modelPath));
@@ -886,7 +900,7 @@ void DeferredRenderer::ApplyDecorations(PcgDecorationModels& models)
                 m_objectInstances.size() - firstDecoration);
             break;
         }
-        AddModelInstance(*modelIndex, prop.transform);
+        AddModelInstance(*modelIndex, prop.transform, prop.castShadows, prop.gi);
     }
 
     // Groundcover: one static world-space model with one primitive per merged batch. The model
@@ -897,13 +911,17 @@ void DeferredRenderer::ApplyDecorations(PcgDecorationModels& models)
         const std::optional<std::size_t> modelIndex = UploadModel(
             std::filesystem::path{"pcg_groundcover"},
             *models.groundcover,
-            false);
+            ModelFitMode::None);
         if (modelIndex.has_value())
         {
             const std::size_t drawItems = m_models[*modelIndex]->drawItems.size();
             if (m_sceneDrawItems.size() + m_modelDrawItems.size() + drawItems < kMaxObjectData)
             {
-                AddModelInstance(*modelIndex, glm::mat4{1.0f});
+                AddModelInstance(
+                    *modelIndex,
+                    glm::mat4{1.0f},
+                    models.groundcoverCastShadows,
+                    models.groundcoverGi);
             }
             else
             {
@@ -973,7 +991,7 @@ bool DeferredRenderer::LoadScene(const SceneDescription& scene)
         const std::optional<std::size_t> terrainModelIndex = UploadModel(
             std::filesystem::path{"terrain"},
             terrain.model,
-            false);
+            ModelFitMode::None);
 
         if (!terrainModelIndex.has_value())
         {
@@ -1004,10 +1022,21 @@ bool DeferredRenderer::LoadScene(const SceneDescription& scene)
     // render-ready models. Failures only warn; decorations are garnish and the scene stays usable.
     if (scene.decorations.enabled && m_sceneTerrain.has_value())
     {
-        std::optional<SceneDecorationSet> decorations = RunSceneDecorations(
-            scene.decorations,
-            scene.assetRoot,
-            *m_sceneTerrain);
+        std::optional<SceneDecorationSet> decorations{};
+        try
+        {
+            decorations = RunSceneDecorations(
+                scene.decorations,
+                scene.assetRoot,
+                *m_sceneTerrain);
+        }
+        catch (const std::bad_alloc&)
+        {
+            // A dense grammar can exhaust the process commit on a loaded machine; keep the scene
+            // usable instead of taking the whole sandbox down.
+            MRE_WARN("Scene decorations skipped: out of memory while building the decoration models");
+            decorations = std::nullopt;
+        }
         if (decorations.has_value())
         {
             MRE_INFO(
@@ -1085,7 +1114,7 @@ bool DeferredRenderer::PollModelLoad()
 std::optional<std::size_t> DeferredRenderer::UploadModel(
     const std::filesystem::path& path,
     GltfModel& model,
-    bool applyFit)
+    ModelFitMode fitMode)
 {
     MRE_PROFILE_ZONE_N("UploadModel");
     MRE_ASSERT(m_device != nullptr, "DeferredRenderer requires a device");
@@ -1098,7 +1127,7 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
     glm::mat4 fit{1.0f};
     glm::vec3 fittedMin = model.minBounds;
     glm::vec3 fittedMax = model.maxBounds;
-    if (applyFit)
+    if (fitMode == ModelFitMode::ScaleToFit)
     {
         const glm::vec3 center = (model.minBounds + model.maxBounds) * 0.5f;
         const glm::vec3 extent = model.maxBounds - model.minBounds;
@@ -1108,6 +1137,19 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
 
         fit = glm::translate(glm::mat4{1.0f}, glm::vec3{0.0f, lift, 0.0f}) *
               glm::scale(glm::mat4{1.0f}, glm::vec3{scale}) *
+              glm::translate(glm::mat4{1.0f}, -center);
+
+        fittedMin = glm::vec3{fit * glm::vec4{model.minBounds, 1.0f}};
+        fittedMax = glm::vec3{fit * glm::vec4{model.maxBounds, 1.0f}};
+    }
+    else if (fitMode == ModelFitMode::OriginPivot)
+    {
+        // World-scale landmarks keep their authored size; only centre XZ and lift the bottom to
+        // y = 0 so the instance transform's scale/yaw act around the asset's own pivot.
+        const glm::vec3 center = (model.minBounds + model.maxBounds) * 0.5f;
+        const float lift = center.y - model.minBounds.y;
+
+        fit = glm::translate(glm::mat4{1.0f}, glm::vec3{0.0f, lift, 0.0f}) *
               glm::translate(glm::mat4{1.0f}, -center);
 
         fittedMin = glm::vec3{fit * glm::vec4{model.minBounds, 1.0f}};
@@ -1448,6 +1490,34 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
     }
     m_blasDirty = true;
 
+    // Fallback local-space spheres for meshes whose nodes do not carry loader-computed bounds
+    // (procedurally generated terrain and merged decoration batches).
+    struct PrimitiveBounds
+    {
+        glm::vec3 center{0.0f};
+        float radius = 0.0f;
+        bool valid = false;
+    };
+    std::vector<PrimitiveBounds> primitiveBounds(model.primitives.size());
+    for (std::size_t primitiveIndex = 0; primitiveIndex < model.primitives.size(); ++primitiveIndex)
+    {
+        const GltfPrimitive& primitive = model.primitives[primitiveIndex];
+        if (primitive.vertices.empty())
+        {
+            continue;
+        }
+        glm::vec3 boundsMin{std::numeric_limits<float>::max()};
+        glm::vec3 boundsMax{std::numeric_limits<float>::lowest()};
+        for (const GltfVertex& vertex : primitive.vertices)
+        {
+            boundsMin = glm::min(boundsMin, vertex.position);
+            boundsMax = glm::max(boundsMax, vertex.position);
+        }
+        primitiveBounds[primitiveIndex].center = (boundsMin + boundsMax) * 0.5f;
+        primitiveBounds[primitiveIndex].radius = glm::length(boundsMax - boundsMin) * 0.5f;
+        primitiveBounds[primitiveIndex].valid = true;
+    }
+
     for (std::size_t nodeIndex = 0; nodeIndex < model.nodes.size(); ++nodeIndex)
     {
         const GltfNode& node = model.nodes[nodeIndex];
@@ -1490,6 +1560,15 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
                     ? static_cast<std::uint32_t>(primitive.morphTargets.size())
                     : 0u;
             item.morphVertexCount = static_cast<std::uint32_t>(primitive.vertices.size());
+
+            // Bounds for view frustum culling. The sphere is in mesh-local space, so the item's
+            // draw matrix (fit * node * instance * model scale) maps it to world space directly.
+            // Skinned and morphed draws are left unbounded because their posed extents differ from
+            // the bind pose.
+            const bool poseDependent = primitive.skinIndex >= 0 || item.morphTargetCount > 0;
+            item.boundsCenter = primitiveBounds[primitiveIndex].center;
+            item.boundsRadius = primitiveBounds[primitiveIndex].radius;
+            item.hasBounds = primitiveBounds[primitiveIndex].valid && !poseDependent;
 
             const std::uint32_t whiteIndex = m_whiteTexture->GetBindlessIndex();
             const std::uint32_t defaultSamplerIndex =
@@ -1762,12 +1841,22 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
     return modelIndex;
 }
 
-std::optional<std::size_t> DeferredRenderer::LoadModelResources(const std::filesystem::path& path)
+std::optional<std::size_t> DeferredRenderer::LoadModelResources(
+    const std::filesystem::path& path,
+    ModelFitMode fitMode,
+    std::vector<std::string> nodeFilter)
 {
     std::error_code absoluteError{};
     const std::filesystem::path absolute = std::filesystem::absolute(path, absoluteError);
-    const std::string key =
-        PathToUtf8((absoluteError ? path : absolute).lexically_normal());
+    // The cache key covers the fit mode and the node filter: the same source glTF can be
+    // instantiated as a fitted prop and as a world-scale landmark with a filtered subtree.
+    std::string key =
+        PathToUtf8((absoluteError ? path : absolute).lexically_normal()) + '|' +
+        std::to_string(static_cast<int>(fitMode));
+    for (const std::string& name : nodeFilter)
+    {
+        key += '\x1f' + name;
+    }
 
     if (const auto existing = m_modelCache.find(key); existing != m_modelCache.end())
     {
@@ -1775,12 +1864,14 @@ std::optional<std::size_t> DeferredRenderer::LoadModelResources(const std::files
     }
 
     GltfModel model{};
-    if (!LoadGltfModel(path, model))
+    GltfLoadOptions loadOptions{};
+    loadOptions.nodeFilter = std::move(nodeFilter);
+    if (!LoadGltfModel(path, model, loadOptions))
     {
         return std::nullopt;
     }
 
-    const std::optional<std::size_t> modelIndex = UploadModel(path, model);
+    const std::optional<std::size_t> modelIndex = UploadModel(path, model, fitMode);
     if (modelIndex.has_value())
     {
         m_modelCache.emplace(key, *modelIndex);
@@ -1788,7 +1879,11 @@ std::optional<std::size_t> DeferredRenderer::LoadModelResources(const std::files
     return modelIndex;
 }
 
-void DeferredRenderer::AddModelInstance(std::size_t modelIndex, const glm::mat4& transform)
+void DeferredRenderer::AddModelInstance(
+    std::size_t modelIndex,
+    const glm::mat4& transform,
+    bool castShadows,
+    bool gi)
 {
     MRE_ASSERT(modelIndex < m_models.size(), "Model index out of range");
 
@@ -1813,6 +1908,8 @@ void DeferredRenderer::AddModelInstance(std::size_t modelIndex, const glm::mat4&
     for (const DrawItem& source : model.drawItems)
     {
         DrawItem instance = source;
+        instance.castShadows = source.castShadows && castShadows;
+        instance.gi = source.gi && gi;
         const glm::mat4 baseTransform = transform * source.baseNodeWorld;
         instance.pushConstants.model = scaleMatrix * baseTransform;
         m_modelDrawItems.push_back(instance);
@@ -2723,8 +2820,9 @@ void DeferredRenderer::BuildAccelerationStructures(rhi::CommandList& commandList
 
     const auto appendItem = [this, &instances](const DrawItem& item) {
         // Hidden terrain LOD copies do not belong in the TLAS, and raster-only chunks never build a
-        // BLAS (the proxy primitive covers GI/reflections).
-        if (!item.visible || !item.rayTracing || item.blas == nullptr)
+        // BLAS (the proxy primitive covers GI/reflections). Draws flagged `gi == false` (PCG grass)
+        // stay out of the traced scene entirely.
+        if (!item.visible || !item.rayTracing || item.blas == nullptr || !item.gi)
         {
             return;
         }
@@ -4155,14 +4253,27 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
     std::vector<const DrawItem*> transparentItems{};
     opaqueItems.reserve(m_sceneDrawItems.size() + m_modelDrawItems.size());
     transparentItems.reserve(m_modelDrawItems.size());
+    const Frustum cameraFrustum = ExtractFrustum(view.viewProjection);
+    const bool cullAgainstView = m_frustumCullingEnabled;
     const auto isMeshItem = [meshRenderingActive](const DrawItem& item) {
         return meshRenderingActive && item.meshletCount > 0;
     };
-    const auto classifyItem = [&opaqueItems, &transparentItems](const DrawItem& item) {
+    const auto classifyItem = [this, &opaqueItems, &transparentItems, &cameraFrustum, cullAgainstView](
+                                   const DrawItem& item) {
         // Hidden LOD copies and the ray tracing terrain proxy never enter the raster passes.
         if (!item.visible || !item.raster)
         {
             return;
+        }
+        if (cullAgainstView)
+        {
+            glm::vec3 center{0.0f};
+            float radius = 0.0f;
+            if (GetDrawItemWorldBounds(item, center, radius) &&
+                !FrustumIntersectsSphere(cameraFrustum, center, radius))
+            {
+                return;
+            }
         }
         if (item.alphaBlend)
         {
@@ -4181,6 +4292,10 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
     {
         classifyItem(item);
     }
+    m_lastVisibleDrawItemCount =
+        static_cast<std::uint32_t>(opaqueItems.size() + transparentItems.size());
+    m_lastTotalDrawItemCount =
+        static_cast<std::uint32_t>(m_sceneDrawItems.size() + m_modelDrawItems.size());
 
     if (!transparentItems.empty())
     {
@@ -4481,7 +4596,10 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
     commandList.BindDescriptorSet(0, *m_lightingSets[frameIndex]);
     commandList.BindDescriptorSet(1, *m_bindlessSet);
     commandList.Draw(3);
+    commandList.EndGpuZone();
 
+    // The transparent pass shares the HDR rendering scope but is its own GPU zone: GPU zones
+    // cannot nest inside the Lighting zone on the same command list.
     if (!transparentItems.empty() && !m_meshletDebugView)
     {
         commandList.BeginGpuZone("Transparent");
@@ -4501,7 +4619,6 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
         commandList.EndGpuZone();
     }
     commandList.EndRendering();
-    commandList.EndGpuZone();
 
     // The composite always needs its descriptor set, even when no material uses subsurface
     // scattering (it then passes the lighting target through).
@@ -4871,19 +4988,34 @@ void DeferredRenderer::RecordMeshletCullPass(
     commandList.MeshTaskIndirectBarrier();
 }
 
+bool DeferredRenderer::GetDrawItemWorldBounds(
+    const DrawItem& item,
+    glm::vec3& outCenter,
+    float& outRadius) const
+{
+    if (!item.hasBounds)
+    {
+        return false;
+    }
+    outCenter = glm::vec3{item.pushConstants.model * glm::vec4{item.boundsCenter, 1.0f}};
+    outRadius = item.boundsRadius * MaximumScale(item.pushConstants.model);
+    return true;
+}
+
 void DeferredRenderer::BuildShadowCullItems()
 {
     m_shadowCullItems.clear();
 
-    // The ground plane spans 20x20 world units at its default extent, scaled by SetGroundPlaneExtent.
-    const float groundRadius = 14.15f * (m_groundPlaneExtent / 10.0f);
     for (const DrawItem& item : m_sceneDrawItems)
     {
-        if (!item.visible || !item.raster)
+        if (!item.visible || !item.raster || !item.castShadows)
         {
             continue;
         }
-        m_shadowCullItems.push_back(ShadowCullItem{&item, glm::vec3{0.0f}, groundRadius});
+        glm::vec3 center{0.0f};
+        float radius = std::numeric_limits<float>::max();
+        GetDrawItemWorldBounds(item, center, radius);
+        m_shadowCullItems.push_back(ShadowCullItem{&item, center, radius});
     }
 
     for (const SceneObjectInstance& instance : m_objectInstances)
@@ -4891,14 +5023,16 @@ void DeferredRenderer::BuildShadowCullItems()
         for (std::size_t index = 0; index < instance.drawItemCount; ++index)
         {
             const DrawItem& item = m_modelDrawItems[instance.firstDrawItem + index];
-            if (!item.visible || !item.raster)
+            if (!item.visible || !item.raster || !item.castShadows)
             {
                 continue;
             }
-            m_shadowCullItems.push_back(ShadowCullItem{
-                &item,
-                instance.bounds.center,
-                instance.bounds.radius});
+            // Use the per-item bounds where available (terrain chunks, individual props); skinned
+            // and morphed draws fall back to the whole-instance bounds.
+            glm::vec3 center = instance.bounds.center;
+            float radius = instance.bounds.radius;
+            GetDrawItemWorldBounds(item, center, radius);
+            m_shadowCullItems.push_back(ShadowCullItem{&item, center, radius});
         }
     }
 }
@@ -4931,6 +5065,13 @@ void DeferredRenderer::BuildShadowViews()
     // Directional cascades cover the whole scene; spot and point faces are culled by light range.
     if (FindShadowLight() != nullptr && m_shadowMap != nullptr)
     {
+        // Each cascade only needs the casters inside its light-space box. ComputeShadowCascades
+        // clamps the requested count, and the unused uniform slots keep their identity matrices,
+        // so only the active cascades are culled against their frustum.
+        const std::uint32_t activeCascades = std::clamp(
+            m_shadowSettings.cascadeCount,
+            1u,
+            kShadowCascadeCount);
         for (std::uint32_t cascade = 0; cascade < kShadowCascadeCount; ++cascade)
         {
             ShadowView view{};
@@ -4938,8 +5079,17 @@ void DeferredRenderer::BuildShadowViews()
             view.texture = m_shadowMap.get();
             view.layer = cascade;
             view.items.reserve(m_shadowCullItems.size());
+            const bool cullCascade = m_frustumCullingEnabled && cascade < activeCascades;
+            const Frustum cascadeFrustum = cullCascade
+                ? ExtractFrustum(m_shadowUniform.viewProjections[cascade])
+                : Frustum{};
             for (const ShadowCullItem& cullItem : m_shadowCullItems)
             {
+                if (cullCascade &&
+                    !FrustumIntersectsSphere(cascadeFrustum, cullItem.center, cullItem.radius))
+                {
+                    continue;
+                }
                 view.items.push_back(cullItem.item);
             }
             m_shadowViews.push_back(std::move(view));
@@ -5727,6 +5877,11 @@ bool DeferredRenderer::CreateScene()
     ground.indexCount = static_cast<std::uint32_t>(std::size(kPlaneIndices));
     ground.firstIndex = 0;
     ground.pushConstants.model = glm::scale(glm::mat4{1.0f}, glm::vec3{m_groundPlaneExtent / 10.0f});
+    // The plane spans 20x20 world units at the default extent (see kPlaneVertices), so its local
+    // bounding sphere is the half diagonal.
+    ground.boundsCenter = glm::vec3{0.0f};
+    ground.boundsRadius = 14.15f;
+    ground.hasBounds = true;
     ground.pushConstants.baseColorFactor = glm::vec4{0.35f, 0.35f, 0.38f, 1.0f};
     ground.pushConstants.params = glm::vec4{0.9f, 0.0f, 0.0f, 0.0f};
     const std::uint32_t whiteIndex = m_whiteTexture->GetBindlessIndex();

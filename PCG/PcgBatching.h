@@ -15,12 +15,20 @@
 namespace mukki
 {
 
-// A prop stays a CPU instance of its catalog glTF (the renderer caches one model per path, so
-// instances of the same asset share their geometry and BLAS).
+// A prop stays a CPU instance of its catalog glTF (the renderer caches one model per path plus
+// fit mode plus node filter, so instances of the same asset share their geometry and BLAS).
 struct PcgPropInstance
 {
     std::filesystem::path modelPath{}; // absolute glTF path
     glm::mat4 transform{1.0f};
+    // glTF node subtrees to keep when the asset loads (empty loads the whole model).
+    std::vector<std::string> nodeFilter{};
+    // Landmarks keep their authored world size (no 2.5-unit fit) so huge assets like the
+    // forest ribbon are not shrunk by the prop fit.
+    bool keepWorldScale = false;
+    // Per-instance shadow/GI visibility from the grammar (skips shadow views and the TLAS).
+    bool castShadows = true;
+    bool gi = true;
 };
 
 struct PcgGroundcoverStats
@@ -40,6 +48,9 @@ struct PcgDecorationModels
     std::vector<PcgPropInstance> props{};
     std::optional<GltfModel> groundcover{};
     PcgGroundcoverStats groundcoverStats{};
+    // Aggregated per-instance flags of the merged groundcover batches (OR over the instances).
+    bool groundcoverCastShadows = false;
+    bool groundcoverGi = false;
     std::uint32_t droppedProps = 0;
     std::uint32_t droppedBatches = 0;
     std::string warning{};

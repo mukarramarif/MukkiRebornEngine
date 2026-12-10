@@ -8,6 +8,7 @@ add_executable(mukki_tests
     test_cluster_grid.cpp
     test_engine.cpp
     test_environment.cpp
+    test_frustum.cpp
     test_gi_atrous_schedule.cpp
     test_gi_probes.cpp
     test_gltf_loader.cpp
@@ -37,6 +38,7 @@ add_executable(mukki_tests
 )
 target_compile_definitions(mukki_tests PRIVATE MRE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/..")
 target_link_libraries(mukki_tests PRIVATE mukki::engine GTest::gtest_main)
+mre_copy_tracy_runtime(mukki_tests)
 
 include(GoogleTest)
 gtest_discover_tests(mukki_tests)

@@ -33,7 +33,8 @@
           "id": "default",
           "lodNodes": [
             "plFhY_LOD0_TIER2_000"
-          ]
+          ],
+          "nodeFilter": []
         }
       ]
     },
@@ -70,7 +71,8 @@
             "SM_rbdoo_VarA",
             "SM_rbdoo_VarA_LOD1",
             "SM_rbdoo_VarA_LOD2"
-          ]
+          ],
+          "nodeFilter": []
         },
         {
           "id": "VarB",
@@ -78,7 +80,8 @@
             "SM_rbdoo_VarB",
             "SM_rbdoo_VarB_LOD1",
             "SM_rbdoo_VarB_LOD2"
-          ]
+          ],
+          "nodeFilter": []
         },
         {
           "id": "VarC",
@@ -86,7 +89,8 @@
             "SM_rbdoo_VarC",
             "SM_rbdoo_VarC_LOD1",
             "SM_rbdoo_VarC_LOD2"
-          ]
+          ],
+          "nodeFilter": []
         }
       ]
     },
@@ -120,6 +124,77 @@
           "id": "default",
           "lodNodes": [
             "tkwwacofa_LOD0_TIER2_000"
+          ],
+          "nodeFilter": []
+        }
+      ]
+    },
+    {
+      "alphaMode": "blend",
+      "biomes": [
+        "forest"
+      ],
+      "bounds": {
+        "max": [
+          227.61636352539063,
+          106.82747650146484,
+          56.64944839477539
+        ],
+        "min": [
+          -245.0609130859375,
+          -0.39939868450164795,
+          -52.06813430786133
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "tree",
+      "lodDistances": [],
+      "name": "tree",
+      "role": "landmark",
+      "source": "tree/scene.gltf",
+      "variants": [
+        {
+          "id": "default",
+          "lodNodes": [],
+          "nodeFilter": []
+        }
+      ]
+    },
+    {
+      "alphaMode": "opaque",
+      "biomes": [
+        "forest"
+      ],
+      "bounds": {
+        "max": [
+          120.0,
+          324.1472473144531,
+          120.0
+        ],
+        "min": [
+          -122.43741607666016,
+          -1.274999976158142,
+          -126.5856704711914
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "tree2",
+      "lodDistances": [],
+      "name": "tree2",
+      "role": "landmark",
+      "source": "tree2/scene.gltf",
+      "variants": [
+        {
+          "id": "default",
+          "lodNodes": [],
+          "nodeFilter": [
+            "trunk",
+            "level_1",
+            "level_2"
           ]
         }
       ]
@@ -156,7 +231,8 @@
           "id": "default",
           "lodNodes": [
             "uhqffeyfa_LOD0_TIER2_000"
-          ]
+          ],
+          "nodeFilter": []
         }
       ]
     },
@@ -192,7 +268,8 @@
           "id": "default",
           "lodNodes": [
             "vctkci0fa_LOD0_TIER2_000"
-          ]
+          ],
+          "nodeFilter": []
         }
       ]
     },
@@ -228,7 +305,8 @@
           "id": "default",
           "lodNodes": [
             "vdspdazqa_LOD0_TIER2_000"
-          ]
+          ],
+          "nodeFilter": []
         }
       ]
     },
@@ -264,7 +342,8 @@
           "id": "default",
           "lodNodes": [
             "xgxhcjxqx_LOD0_TIER2_000"
-          ]
+          ],
+          "nodeFilter": []
         }
       ]
     }

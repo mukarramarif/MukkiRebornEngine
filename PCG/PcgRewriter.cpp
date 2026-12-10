@@ -1235,17 +1235,44 @@ bool RunPcgDecorations(
 
     // ------------------------------------------------------------------ host application
 
-    // Phase B: apply the matches in deterministic host order, handing each application its share
-    // of the remaining asset limits.
-    for (std::size_t index = 0; index < graph.leaves.size(); ++index)
+    // Phase B: apply the matches in a deterministic, seed-shuffled host order. When an asset's
+    // `limit` is below the number of applications the per-host quota truncates emission to the
+    // first-processed hosts; with plain index order (the quadtree traversal order) limit-thinned
+    // assets like sparse trees would pile into one corner of the terrain. Shuffling scatters them
+    // over the whole map while keeping the run reproducible (the per-host random streams stay
+    // keyed by seed/host/rule, so anchors do not move).
+    std::uint64_t shuffleState = settings.seed ^ 0x2545f4914f6cdd1dull;
+    const auto nextShuffle = [&shuffleState]() {
+        shuffleState += 0x9e3779b97f4a7c15ull;
+        std::uint64_t z = shuffleState;
+        z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+        z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+        return z ^ (z >> 31);
+    };
+    const auto shuffleOrder = [&nextShuffle](std::vector<std::size_t>& order) {
+        for (std::size_t index = order.size(); index > 1u; --index)
+        {
+            const std::size_t swapIndex = static_cast<std::size_t>(nextShuffle() % index);
+            std::swap(order[index - 1u], order[swapIndex]);
+        }
+    };
+
+    std::vector<std::size_t> patchOrder{};
+    patchOrder.reserve(patchMatches.size());
+    for (std::size_t index = 0; index < patchMatches.size(); ++index)
+    {
+        if (patchMatches[index].has_value())
+        {
+            patchOrder.push_back(index);
+        }
+    }
+    shuffleOrder(patchOrder);
+
+    for (const std::size_t index : patchOrder)
     {
         if (budgetExhausted)
         {
             break;
-        }
-        if (!patchMatches[index].has_value())
-        {
-            continue;
         }
         const std::size_t ruleIndex = *patchMatches[index];
         applyRule(
@@ -1256,15 +1283,22 @@ bool RunPcgDecorations(
             ruleApplications[ruleIndex]--);
     }
 
-    for (std::size_t index = 0; index < graph.boundaries.size(); ++index)
+    std::vector<std::size_t> boundaryOrder{};
+    boundaryOrder.reserve(boundaryMatches.size());
+    for (std::size_t index = 0; index < boundaryMatches.size(); ++index)
+    {
+        if (boundaryMatches[index].has_value())
+        {
+            boundaryOrder.push_back(index);
+        }
+    }
+    shuffleOrder(boundaryOrder);
+
+    for (const std::size_t index : boundaryOrder)
     {
         if (budgetExhausted)
         {
             break;
-        }
-        if (!boundaryMatches[index].has_value())
-        {
-            continue;
         }
         const std::size_t ruleIndex = *boundaryMatches[index];
         applyRule(

@@ -210,6 +210,12 @@ struct GltfLoadOptions
     // tools that only need geometry bounds and material properties use this to avoid PNG decode
     // cost. The resulting images have empty pixel buffers and cannot be uploaded.
     bool skipImageDecode = false;
+    // Keeps only the subtrees of nodes whose name (or an ancestor's name) is in the list; all
+    // other nodes are dropped together with their primitives, skins and animations. Empty keeps
+    // the whole model. Used by decoration props to strip overlapping LOD copies (e.g. SketchUp
+    // tree exports) and stray ground meshes. World transforms are baked before filtering, so
+    // dropped container nodes do not move the kept geometry.
+    std::vector<std::string> nodeFilter{};
 };
 
 [[nodiscard]] bool LoadGltfModel(

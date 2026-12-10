@@ -90,10 +90,13 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   `Application/PlaneController` is the arcade flight model (body-local rates scaled by airspeed,
   bank->turn coupling, auto-level, throttle -> target speed) with tests; the sandbox syncs the
   plane object through `DeferredRenderer::UpdateSceneObjectTransform` and drives a banked chase
-  camera via `Camera::SetView(position, forward, up)`. Crash detection tests the plane sphere
-  against cached building AABBs (`GetSceneObjectFittedBounds`), the floor top and a 12 km boundary;
-  a crash freezes the plane, respawns after ~1.6 s and counts attempts (`R` resets). Flight near
-  plane is 1 m / 25 km at 70 degrees FOV. `DeferredRenderer::SetGroundPlaneExtent`/`SetGroundVisible`
+  camera via `Camera::SetView(position, forward, up)`. The chase camera smooths its pose but is hard
+  capped to the POV offset distance, so the plane stays close at any airspeed (default offset 1.25 m
+  behind / 0.7x above; the `Flight` window's `POV distance` slider spans 0.5-30 m). Crash detection
+  tests the plane sphere against cached building AABBs (`GetSceneObjectFittedBounds`), the floor top
+  and a 12 km boundary; a crash freezes the plane, respawns after ~1.6 s and counts attempts (`R`
+  resets). Flight near plane is 0.25 m / 25 km at 70 degrees FOV so the model is not clipped when the
+  camera sits close. `DeferredRenderer::SetGroundPlaneExtent`/`SetGroundVisible`
   scale the built-in ground plane (also updates its shadow cull radius); flight mode uses a 9 km
   extent. Sandbox shutdown calls `Device::WaitIdle` before the UI/renderer release resources.
 - Sandbox UI: ImGui docking is enabled in `Renderer/Vulkan/UiLayer`; `Sandbox/main.cpp` builds a
@@ -199,6 +202,15 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   culling. The G-buffer and shadow secondary command buffers (recorded on the JobSystem) replay
   meshlet and vertex draws in the same batch, binding each pipeline at most once. The `Scenes`
   window's `Meshlet debug view` (`MRE_MESHLET_DEBUG`) colors each meshlet through the G-buffer.
+- View frustum culling: `Renderer/Deferred/Frustum.h/.cpp` extracts the six clip planes from a
+  view-projection (Vulkan 0..1 depth) and tests world-space spheres. Every raster `DrawItem` carries a
+  mesh-local bounding sphere computed from its primitive vertices at upload (skinned and morphed draws
+  stay unbounded because their posed extents differ from the bind pose); the world sphere is derived
+  from the item's draw matrix, so instance transforms, model scale, animated nodes and terrain LOD
+  switches stay in sync. The main pass culls per item against the camera frustum, each shadow cascade
+  culls casters against its light-space box, and the spot/point range tests reuse the same spheres.
+  `GetVisibleDrawItemCount`/`GetTotalDrawItemCount` feed the sandbox `Stats` HUD, the `Scenes` window
+  has a toggle and `MRE_FRUSTUM_CULL_OFF` disables the pass; `Tests/test_frustum.cpp` covers the math.
 - Bindless: descriptor indexing is a hard device requirement. Textures get a bindless index from the
   device and are bound into a global update-after-bind `SampledImage` array set; shaders sample them
   through `Texture2D textures[]` with `NonUniformResourceIndex`.
@@ -331,14 +343,22 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   `AssetLibrary/PCG/catalog.json` from the extracted Poly Haven/Quixel assets; the
   `mukki_pcg_catalog` tool regenerates it. Each entry maps an asset id to its glTF, role
   (prop/groundcover/landmark), engine biome tags, world-space bounds, material alpha mode and
-  variant/LOD node names (grass = 3 variants x 3 LODs in one glTF). `PCG/PcgTerrainGraph` builds
+  variant/LOD node names (grass = 3 variants x 3 LODs in one glTF). Plain `<folder>/scene.gltf`
+  exports without metadata (tree/, tree2/) are imported with id = folder name, role from the
+  authored bounds (<= 5 m prop, else landmark; both tree exports are authored in centimetres so
+  they are world-scale landmarks), alphaMode = max over the materials, and biomes `forest` for
+  tree ids. Variants may also carry a `nodeFilter` (glTF node subtree names kept when the prop
+  loads; e.g. tree2 keeps `trunk` + `level_1` + `level_2` and drops its overlapping leaf LOD
+  copies and SketchUp ground meshes). `PCG/PcgTerrainGraph` builds
   the adaptive quadtree seed graph from a generated heightfield: regions split on biome entropy,
   height range, slope deviation or a mixed water fraction, bounded by `maxDepth`/`minSizeMeters`;
   leaves carry sampled statistics and boundaries between leaves carry the shared edge segments
   (T-junctions produce one segment per touching pair). Sampling floors to the containing
   heightfield cell so cliffs and biome boundaries never smear neighbouring leaves. To support the
-  tools, `GltfLoadOptions.skipImageDecode` loads glTF geometry without PNG decode and `GltfNode`
-  carries world-space bounds.
+  tools, `GltfLoadOptions.skipImageDecode` loads glTF geometry without PNG decode,
+  `GltfLoadOptions.nodeFilter` keeps only the named node subtrees (world transforms are baked
+  before filtering; dropped nodes' primitives are pruned and skins/animations cleared) and
+  `GltfNode` carries world-space bounds.
   Grammar (`.pcgg`, phases 2-3): `PCG/PcgLexer`/`PcgParser`/`PcgValidator` parse and validate
   programs (`catalog "..."`, `rule Name : hostType { match { host: ... guard field op value }
   replace { nodes; edge a -type-> b } embed { host.adjacent|contains -> node } }`) with line:col
@@ -362,6 +382,8 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   nearest-vertex normal, applies the bottom-pivot transform (sink/scale/yaw/align) and the
   per-instance flags; deterministic SplitMix streams are keyed (seed, host, rule) so placement is
   reproducible. The match phase runs first (first rule wins per host), then the application phase
+  walks the matched hosts in a deterministic seed-shuffled order (so limit-thinned assets spread
+  over the map instead of piling into the first-processed corner) and
   hands each host its share of the remaining asset limits (`quota = ceil(remaining / remaining
   applications)`), so `limit` thins the placement evenly across the terrain instead of truncating
   it to the first-processed hosts. Budgets (`PcgDecorationBudgets`: rewrites/nodes/instances/anchors-per-node)
@@ -384,15 +406,26 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   Rendering (phase 5): `PCG/PcgBatching::BuildDecorationModels` turns the instances into
   render-ready models - props stay CPU instances (`PcgPropInstance`, absolute glTF path +
   bottom-pivot transform with yaw/scale/align tilt; models and BLASes are shared through the
-  model cache) and groundcover merges into world-space batches per (asset, variant, 128 m cell)
+  model cache; the variant's `nodeFilter` travels with the prop and landmarks keep their authored
+  world scale through `ModelFitMode::OriginPivot` instead of the 2.5-unit prop fit) and
+  groundcover merges into world-space batches per (asset, variant, 128 m cell)
   from the variant's lowest LOD node (the grass cross-quad billboards) with the material forced
   to alpha MASK (the catalog grass is authored BLEND). `DeferredRenderer::ApplyDecorations`
   appends them after the scene objects (tracked by `m_firstDecorationInstance` so re-applying
-  truncates the previous set) within the kMaxObjectData draw budget (16384;
+  truncates the previous set) within the kMaxObjectData draw budget (32768;
   `kMaxDecorationProps`/`kMaxDecorationBatches`/`kDecorationCellMeters`); `LoadScene` applies
-  the scene's embedded grammar and the PCG window applies its re-runs. Follow-ups: per-cell
-  distance LOD selection (`TerrainLodForDistance`), per-instance castShadows/gi flags, static
-  prop colliders.
+  the scene's embedded grammar and the PCG window applies its re-runs. The grammar's per-instance
+  `castShadows`/`gi` flags are applied to the draw items: `castShadows == false` skips the draw in
+  every shadow view and `gi == false` keeps it out of the TLAS (no GI/reflection/RT-shadow
+  contribution), so the 200k grass tufts no longer pay shadow or trace cost (the merged
+  groundcover instance aggregates the flags with an OR). The renderer's `kMaxObjectData` is 32768
+  and `rhi::kMaxBindlessBuffers` 16384 to fit the dense batches plus tree props. Follow-ups:
+  per-cell distance LOD selection (`TerrainLodForDistance`), static prop colliders.
+  `Sandbox/Scenes/terrain.scene.json` runs the demo grammar with ~212k instances (200k grass
+  tufts in 2.5k merged batches, rocks, snow, mounds, 40 sugar maples and two forest-ribbon
+  landmarks); `BuildDecorationModels` and the scene decoration result release easily rebuilt
+  data (the instance list) after batching and `LoadScene` catches `std::bad_alloc` so a dense
+  run degrades to no decorations instead of crashing.
 - Image based lighting: `Renderer/Lighting/Environment.h/.cpp` defines a parametric gradient sky
   (`EnvironmentSettings`); `ComputeEnvironmentSh` numerically projects it onto SH L2 with the
   Lambert band factors folded in (diffuse = `albedo * EvaluateSkySh`), and `BuildEnvironmentBrdfLut`

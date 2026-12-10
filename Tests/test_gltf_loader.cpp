@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -541,6 +542,112 @@ TEST(GltfLoader, MorphClipsParseWithWeightSamplers)
     EXPECT_FLOAT_EQ(primitive.defaultWeights[0], 0.0f);
     EXPECT_FLOAT_EQ(primitive.defaultWeights[1], 0.0f);
     EXPECT_GT(model.vertexCount, 0u);
+}
+
+// Writes a two-node glTF: a translated "Container" parent with a mesh child "Keep" and a mesh
+// sibling "Drop". Returns the .gltf path.
+std::filesystem::path WriteFilterTestGltf(const std::filesystem::path& directory)
+{
+    std::error_code createError{};
+    std::filesystem::create_directories(directory, createError);
+    const std::filesystem::path gltfPath = directory / "filter.gltf";
+    const std::filesystem::path binPath = directory / "filter.bin";
+
+    // One triangle per mesh (position only), then their index lists.
+    std::vector<float> floats{};
+    for (int mesh = 0; mesh < 2; ++mesh)
+    {
+        const float offset = static_cast<float>(mesh) * 10.0f;
+        floats.insert(floats.end(), {
+            offset, 0.0f, 0.0f,
+            offset + 1.0f, 0.0f, 0.0f,
+            offset, 0.0f, 1.0f});
+    }
+    const std::size_t floatBytes = floats.size() * sizeof(float);
+    const std::uint32_t indices[6] = {0u, 1u, 2u, 0u, 1u, 2u};
+    std::vector<std::byte> bin(floatBytes + sizeof(indices));
+    std::memcpy(bin.data(), floats.data(), floatBytes);
+    std::memcpy(bin.data() + floatBytes, indices, sizeof(indices));
+    {
+        std::ofstream stream{binPath, std::ios::binary | std::ios::trunc};
+        stream.write(reinterpret_cast<const char*>(bin.data()), static_cast<std::streamsize>(bin.size()));
+    }
+
+    const std::string json =
+        std::string{"{\"asset\":{\"version\":\"2.0\"},\"scene\":0,"} +
+        "\"scenes\":[{\"nodes\":[0]}]," +
+        // The container carries a translation the kept child must inherit.
+        "\"nodes\":[{\"name\":\"Container\",\"translation\":[5,6,7],\"children\":[1,2]}," +
+        "{\"name\":\"Keep\",\"mesh\":0},{\"name\":\"Drop\",\"mesh\":1}]," +
+        "\"meshes\":[" +
+        "{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":3}]}," +
+        "{\"primitives\":[{\"attributes\":{\"POSITION\":1},\"indices\":3}]}]," +
+        "\"bufferViews\":[" +
+        "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}," +
+        "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":36}," +
+        "{\"buffer\":0,\"byteOffset\":" + std::to_string(floatBytes) + ",\"byteLength\":24}]," +
+        "\"accessors\":[" +
+        "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}," +
+        "{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}," +
+        "{\"bufferView\":2,\"componentType\":5125,\"count\":6,\"type\":\"SCALAR\"}," +
+        "{\"bufferView\":2,\"componentType\":5125,\"count\":3,\"type\":\"SCALAR\"}]," +
+        "\"buffers\":[{\"uri\":\"filter.bin\",\"byteLength\":" + std::to_string(bin.size()) + "}]}";
+
+    std::ofstream stream{gltfPath, std::ios::trunc};
+    stream << json;
+    return gltfPath;
+}
+
+TEST(GltfLoader, NodeFilterKeepsSubtreesAndPrunesPrimitives)
+{
+    const std::filesystem::path directory =
+        std::filesystem::temp_directory_path() / "mukki_gltf_filter_test";
+    const std::filesystem::path gltfPath = WriteFilterTestGltf(directory);
+
+    mukki::GltfLoadOptions options{};
+    options.nodeFilter = {"Keep"};
+    mukki::GltfModel model{};
+    ASSERT_TRUE(mukki::LoadGltfModel(gltfPath, model, options));
+
+    // Only the kept child survives (the container is dropped, but its transform is baked in).
+    ASSERT_EQ(model.nodes.size(), 1u);
+    EXPECT_EQ(model.nodes[0].name, "Keep");
+    EXPECT_EQ(model.nodes[0].parent, -1);
+    ASSERT_EQ(model.rootNodes.size(), 1u);
+    EXPECT_EQ(model.rootNodes[0], 0);
+    EXPECT_EQ(model.nodes[0].meshIndex, 0);
+    EXPECT_FLOAT_EQ(model.nodes[0].worldTransform[3].x, 5.0f);
+    EXPECT_FLOAT_EQ(model.nodes[0].worldTransform[3].y, 6.0f);
+    EXPECT_FLOAT_EQ(model.nodes[0].worldTransform[3].z, 7.0f);
+
+    // The dropped sibling's primitive is removed and the mesh list remapped.
+    ASSERT_EQ(model.primitives.size(), 1u);
+    ASSERT_EQ(model.meshPrimitives.size(), 2u);
+    EXPECT_EQ(model.meshPrimitives[1].size(), 0u);
+    EXPECT_EQ(model.vertexCount, 3u);
+    EXPECT_EQ(model.triangleCount, 1u);
+
+    // The bounds follow the kept geometry (translated by the dropped container).
+    EXPECT_FLOAT_EQ(model.minBounds.x, 5.0f);
+    EXPECT_FLOAT_EQ(model.maxBounds.x, 6.0f);
+
+    std::error_code removeError{};
+    std::filesystem::remove_all(directory, removeError);
+}
+
+TEST(GltfLoader, NodeFilterKeepingNothingFails)
+{
+    const std::filesystem::path directory =
+        std::filesystem::temp_directory_path() / "mukki_gltf_filter_test_empty";
+    const std::filesystem::path gltfPath = WriteFilterTestGltf(directory);
+
+    mukki::GltfLoadOptions options{};
+    options.nodeFilter = {"DoesNotExist"};
+    mukki::GltfModel model{};
+    EXPECT_FALSE(mukki::LoadGltfModel(gltfPath, model, options));
+
+    std::error_code removeError{};
+    std::filesystem::remove_all(directory, removeError);
 }
 
 } // namespace

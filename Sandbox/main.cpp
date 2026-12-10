@@ -71,8 +71,16 @@ const char* LightTypeLabel(mukki::LightType type)
 // Chase camera offset in airplane local space (behind = +Z, above = +Y, in metres). The POV
 // distance slider scales this offset so the camera can sit close behind the plane or far away.
 constexpr float kChaseHeightRatio = 0.7f;
-constexpr float kMinFlightCameraDistance = 1.0f;
+constexpr float kMinFlightCameraDistance = 0.5f;
 constexpr float kMaxFlightCameraDistance = 30.0f;
+// The chase camera smooths its pose but is capped so it can never trail far behind the plane: at
+// 140 m/s the previous exponential smoothing lagged by tens of metres, which made the plane tiny.
+constexpr float kChaseFollowRate = 25.0f;      // 1/s
+constexpr float kChaseMaxDistanceScale = 1.15f;
+// Flight near plane. The chase camera sits ~1.5 m from the plane, so a metre-scale near plane
+// would clip the model when the POV distance is at its minimum.
+constexpr float kFlightNearPlane = 0.25f;
+constexpr float kFlightFarPlane = 25000.0f;
 
 
 void DrawTexturePreview(const char* label, ImTextureID textureId, float width, float aspect)
@@ -622,6 +630,10 @@ private:
 
         ImGui::Text("Frame time: %.2f ms", static_cast<double>(m_frameTimeMs));
         ImGui::Text(
+            "Draw items: %u / %u (frustum culled)",
+            m_renderer->GetVisibleDrawItemCount(),
+            m_renderer->GetTotalDrawItemCount());
+        ImGui::Text(
             "Camera: %.2f, %.2f, %.2f",
             static_cast<double>(m_camera.GetPosition().x),
             static_cast<double>(m_camera.GetPosition().y),
@@ -759,6 +771,17 @@ private:
         if (ImGui::IsItemHovered())
         {
             ImGui::SetTooltip("Colors each meshlet; culled meshlets are not drawn.");
+        }
+
+        ImGui::SeparatorText("Culling");
+        bool frustumCulling = m_renderer->IsFrustumCullingEnabled();
+        if (ImGui::Checkbox("View frustum culling", &frustumCulling))
+        {
+            m_renderer->SetFrustumCullingEnabled(frustumCulling);
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("Culls raster draw items and shadow cascade casters outside the view.");
         }
 
         ImGui::Separator();
@@ -1259,7 +1282,11 @@ private:
         const float aspect = GetWindow().GetAspectRatio();
         if (m_flightEnabled)
         {
-            m_camera.SetPerspective(glm::radians(70.0f), aspect, 1.0f, 25000.0f);
+            m_camera.SetPerspective(
+                glm::radians(70.0f),
+                aspect,
+                kFlightNearPlane,
+                kFlightFarPlane);
         }
         else if (m_terrainActive && !m_terrain.Empty())
         {
@@ -1484,12 +1511,24 @@ private:
     void UpdateChaseCamera(float deltaTime)
     {
         const glm::quat orientation = m_plane.GetOrientation();
-        const glm::vec3 desired = m_plane.GetPosition() + orientation * ChaseCameraOffset();
-        const float blend = 1.0f - std::exp(-6.0f * deltaTime);
+        const glm::vec3 offset = ChaseCameraOffset();
+        const glm::vec3 planePosition = m_plane.GetPosition();
+        const glm::vec3 desired = planePosition + orientation * offset;
+        const float blend = 1.0f - std::exp(-kChaseFollowRate * deltaTime);
         m_chaseCameraPosition = glm::mix(m_chaseCameraPosition, desired, blend);
 
+        // Never let the camera trail beyond the chase offset. The smoothing only softens the motion;
+        // the cap keeps the plane at a constant distance even at the plane's maximum airspeed.
+        const glm::vec3 toCamera = m_chaseCameraPosition - planePosition;
+        const float distance = glm::length(toCamera);
+        const float maxDistance = glm::length(offset) * kChaseMaxDistanceScale;
+        if (distance > maxDistance && distance > 0.0f)
+        {
+            m_chaseCameraPosition = planePosition + toCamera * (maxDistance / distance);
+        }
+
         const glm::vec3 lookTarget =
-            m_plane.GetPosition() + orientation * glm::vec3{0.0f, 1.2f, -10.0f};
+            planePosition + orientation * glm::vec3{0.0f, 1.2f, -10.0f};
         const glm::vec3 forward = lookTarget - m_chaseCameraPosition;
         if (glm::length(forward) > 1.0e-3f)
         {
@@ -1550,29 +1589,39 @@ private:
             ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
         if (!m_layoutInitialized)
         {
-            m_layoutInitialized = true;
-            if (!m_hasSavedLayout)
+            if (m_hasSavedLayout || BuildDefaultLayout(dockspaceId))
             {
-                BuildDefaultLayout(dockspaceId);
+                m_layoutInitialized = true;
             }
         }
-        if (m_resetLayoutRequested)
+        if (m_resetLayoutRequested && BuildDefaultLayout(dockspaceId))
         {
             m_resetLayoutRequested = false;
-            BuildDefaultLayout(dockspaceId);
         }
     }
 
     // Typed tab groups: Stats/Scenes/G-buffer on the left, the lighting/objects/volumetrics
     // editors tabbed together on the right.
-    void BuildDefaultLayout(ImGuiID dockspaceId)
+    // Returns false when the viewport has no usable size yet (e.g. the window is still minimized),
+    // so the caller retries on a later frame instead of asserting inside DockBuilder.
+    bool BuildDefaultLayout(ImGuiID dockspaceId)
     {
+        ImVec2 size = ImGui::GetMainViewport()->WorkSize;
+        if (size.x <= 0.0f || size.y <= 0.0f)
+        {
+            size = ImGui::GetIO().DisplaySize;
+        }
+        if (size.x <= 0.0f || size.y <= 0.0f)
+        {
+            return false;
+        }
+
         ImGui::DockBuilderRemoveNode(dockspaceId);
         ImGui::DockBuilderAddNode(
             dockspaceId,
             static_cast<ImGuiDockNodeFlags>(
                 ImGuiDockNodeFlags_DockSpace | ImGuiDockNodeFlags_PassthruCentralNode));
-        ImGui::DockBuilderSetNodeSize(dockspaceId, ImGui::GetMainViewport()->WorkSize);
+        ImGui::DockBuilderSetNodeSize(dockspaceId, size);
 
         ImGuiID leftNode = 0;
         ImGuiID mainNode = 0;
@@ -1588,6 +1637,7 @@ private:
         ImGui::DockBuilderDockWindow("PCG", mainNode);
         ImGui::DockBuilderDockWindow("Flight", mainNode);
         ImGui::DockBuilderFinish(dockspaceId);
+        return true;
     }
 
     void DrawGiLightsWindow()
@@ -4125,7 +4175,7 @@ private:
     float m_flightStickY = 0.0f;
     float m_flightMouseGain = 0.006f;
     float m_flightStickReturn = 2.5f;
-    float m_flightCameraDistance = 2.0f;
+    float m_flightCameraDistance = 1.25f;
     float m_crashTimer = 0.0f;
     int m_planeObjectIndex = -1;
     int m_crashCount = 0;

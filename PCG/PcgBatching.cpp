@@ -146,6 +146,20 @@ bool BuildDecorationModels(
     out = PcgDecorationModels{};
     error.clear();
 
+    // Variant by id, falling back to the asset's first variant (instances authored without an
+    // explicit variant, e.g. single-form assets like trees).
+    const auto resolveVariant = [](const PcgAsset& asset, const std::string& variantId)
+        -> const PcgAssetVariant* {
+        for (const PcgAssetVariant& candidate : asset.variants)
+        {
+            if (candidate.id == variantId)
+            {
+                return &candidate;
+            }
+        }
+        return asset.variants.empty() ? nullptr : &asset.variants.front();
+    };
+
     // Group groundcover instances by (asset, variant); everything else is a prop.
     std::map<std::string, GroundcoverGroup> groups{};
     for (const DecorationInstance& instance : instances)
@@ -162,12 +176,21 @@ bool BuildDecorationModels(
             group.asset = asset;
             group.variantId = instance.variantId;
             group.instances.push_back(&instance);
+            out.groundcoverCastShadows = out.groundcoverCastShadows || instance.castShadows;
+            out.groundcoverGi = out.groundcoverGi || instance.gi;
         }
         else if (out.props.size() < maxProps)
         {
             PcgPropInstance prop{};
             prop.modelPath = catalog.root / asset->source;
             prop.transform = BuildDecorationInstanceTransform(instance);
+            if (const PcgAssetVariant* variant = resolveVariant(*asset, instance.variantId))
+            {
+                prop.nodeFilter = variant->nodeFilter;
+            }
+            prop.keepWorldScale = asset->role == "landmark";
+            prop.castShadows = instance.castShadows;
+            prop.gi = instance.gi;
             out.props.push_back(std::move(prop));
         }
         else
@@ -188,19 +211,7 @@ bool BuildDecorationModels(
     for (auto& [key, group] : groups)
     {
         const PcgAsset* asset = group.asset;
-        const PcgAssetVariant* variant = nullptr;
-        for (const PcgAssetVariant& candidate : asset->variants)
-        {
-            if (candidate.id == group.variantId)
-            {
-                variant = &candidate;
-                break;
-            }
-        }
-        if (variant == nullptr && !asset->variants.empty())
-        {
-            variant = &asset->variants.front();
-        }
+        const PcgAssetVariant* variant = resolveVariant(*asset, group.variantId);
         if (variant == nullptr || variant->lodNodes.empty())
         {
             continue;

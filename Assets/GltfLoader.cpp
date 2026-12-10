@@ -12,6 +12,7 @@
 #include <iterator>
 #include <limits>
 #include <string>
+#include <unordered_set>
 
 #define STB_IMAGE_IMPLEMENTATION
 #define TINYGLTF_IMPLEMENTATION
@@ -601,6 +602,155 @@ void BuildNodes(const tinygltf::Model& gltf, GltfModel& out)
             computeWorld(computeWorld, root, glm::mat4{1.0f});
         }
     }
+}
+
+// Drops every node whose name and ancestors' names are not in `keepNames` (subtree semantics:
+// once a kept name is hit, the whole subtree below it is kept). Primitives referenced only by
+// dropped nodes are removed and the mesh primitive lists remapped; skins and animations are
+// cleared because filtered models are static decoration props. Node world transforms and bounds
+// are already baked by BuildNodes, so dropping container nodes does not move the kept geometry.
+// Returns false when the filter keeps no nodes.
+bool FilterGltfNodes(GltfModel& model, const std::vector<std::string>& keepNames)
+{
+    const std::unordered_set<std::string> names{keepNames.begin(), keepNames.end()};
+
+    std::vector<bool> keep(model.nodes.size(), false);
+    const auto markSubtree = [&](auto&& self, int nodeIndex, bool keepAncestor) -> void {
+        if (nodeIndex < 0 || nodeIndex >= static_cast<int>(model.nodes.size()))
+        {
+            return;
+        }
+        const GltfNode& node = model.nodes[static_cast<std::size_t>(nodeIndex)];
+        const bool keepNode = keepAncestor || names.count(node.name) > 0u;
+        keep[static_cast<std::size_t>(nodeIndex)] = keepNode;
+        for (const int child : node.children)
+        {
+            self(self, child, keepNode);
+        }
+    };
+    for (const int root : model.rootNodes)
+    {
+        markSubtree(markSubtree, root, false);
+    }
+    // Orphaned chains never reach a scene root; still filter them for consistency.
+    for (std::size_t index = 0; index < model.nodes.size(); ++index)
+    {
+        if (!keep[index] && model.nodes[index].parent < 0)
+        {
+            markSubtree(markSubtree, static_cast<int>(index), false);
+        }
+    }
+
+    std::vector<int> newIndex(model.nodes.size(), -1);
+    std::vector<GltfNode> keptNodes{};
+    keptNodes.reserve(model.nodes.size());
+    for (std::size_t index = 0; index < model.nodes.size(); ++index)
+    {
+        if (!keep[index])
+        {
+            continue;
+        }
+        newIndex[index] = static_cast<int>(keptNodes.size());
+        keptNodes.push_back(model.nodes[index]);
+    }
+    if (keptNodes.empty())
+    {
+        return false;
+    }
+
+    std::vector<int> newRoots{};
+    for (std::size_t index = 0; index < keptNodes.size(); ++index)
+    {
+        GltfNode& node = keptNodes[index];
+        if (node.parent >= 0 && keep[static_cast<std::size_t>(node.parent)])
+        {
+            node.parent = newIndex[static_cast<std::size_t>(node.parent)];
+        }
+        else
+        {
+            node.parent = -1;
+            newRoots.push_back(static_cast<int>(index));
+        }
+        std::vector<int> keptChildren{};
+        for (const int child : node.children)
+        {
+            if (child >= 0 && keep[static_cast<std::size_t>(child)])
+            {
+                keptChildren.push_back(newIndex[static_cast<std::size_t>(child)]);
+            }
+        }
+        node.children = std::move(keptChildren);
+    }
+
+    // Rebuild the mesh primitive lists from the kept nodes (a mesh shared by several kept nodes
+    // is visited once) and drop primitives only the dropped nodes referenced.
+    std::vector<bool> keepPrimitive(model.primitives.size(), false);
+    std::vector<std::uint8_t> visitedMesh(model.meshPrimitives.size(), 0u);
+    std::vector<std::vector<std::uint32_t>> newMeshPrimitives(model.meshPrimitives.size());
+    for (const GltfNode& node : keptNodes)
+    {
+        if (node.meshIndex < 0 || node.meshIndex >= static_cast<int>(model.meshPrimitives.size()) ||
+            visitedMesh[static_cast<std::size_t>(node.meshIndex)] != 0u)
+        {
+            continue;
+        }
+        visitedMesh[static_cast<std::size_t>(node.meshIndex)] = 1u;
+        std::vector<std::uint32_t>& primitives =
+            newMeshPrimitives[static_cast<std::size_t>(node.meshIndex)];
+        for (const std::uint32_t primitiveIndex :
+             model.meshPrimitives[static_cast<std::size_t>(node.meshIndex)])
+        {
+            keepPrimitive[primitiveIndex] = true;
+            primitives.push_back(primitiveIndex);
+        }
+    }
+
+    std::vector<std::uint32_t> primitiveRemap(model.primitives.size(), 0u);
+    std::vector<GltfPrimitive> keptPrimitives{};
+    keptPrimitives.reserve(model.primitives.size());
+    for (std::size_t index = 0; index < model.primitives.size(); ++index)
+    {
+        if (!keepPrimitive[index])
+        {
+            continue;
+        }
+        primitiveRemap[index] = static_cast<std::uint32_t>(keptPrimitives.size());
+        keptPrimitives.push_back(std::move(model.primitives[index]));
+    }
+    for (std::vector<std::uint32_t>& primitives : newMeshPrimitives)
+    {
+        for (std::uint32_t& primitiveIndex : primitives)
+        {
+            primitiveIndex = primitiveRemap[primitiveIndex];
+        }
+    }
+
+    model.nodes = std::move(keptNodes);
+    model.rootNodes = std::move(newRoots);
+    model.primitives = std::move(keptPrimitives);
+    model.meshPrimitives = std::move(newMeshPrimitives);
+    model.skins.clear();
+    model.animations.clear();
+
+    model.vertexCount = 0;
+    model.triangleCount = 0;
+    for (const GltfPrimitive& primitive : model.primitives)
+    {
+        model.vertexCount += primitive.vertices.size();
+        model.triangleCount += primitive.indices.size() / 3u;
+    }
+    model.minBounds = glm::vec3{std::numeric_limits<float>::max()};
+    model.maxBounds = glm::vec3{std::numeric_limits<float>::lowest()};
+    for (const GltfNode& node : model.nodes)
+    {
+        if (node.boundsMin.x > node.boundsMax.x)
+        {
+            continue;
+        }
+        model.minBounds = glm::min(model.minBounds, node.boundsMin);
+        model.maxBounds = glm::max(model.maxBounds, node.boundsMax);
+    }
+    return true;
 }
 
 } // namespace
@@ -1282,6 +1432,12 @@ bool LoadGltfModel(const std::filesystem::path& path, GltfModel& model, const Gl
         {
             model.animations.push_back(std::move(converted));
         }
+    }
+
+    if (!options.nodeFilter.empty() && !FilterGltfNodes(model, options.nodeFilter))
+    {
+        MRE_ERROR("glTF file '{}' node filter kept no geometry", PathToUtf8(path));
+        return false;
     }
 
     if (model.primitives.empty() || model.nodes.empty())

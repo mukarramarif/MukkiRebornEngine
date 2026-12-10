@@ -148,7 +148,7 @@ PcgCatalog MakeCatalog(const std::filesystem::path& gltfPath)
     rock.id = "rock";
     rock.role = "prop";
     rock.source = gltfPath.filename();
-    rock.variants = {PcgAssetVariant{"default", {"Full"}}};
+    rock.variants = {PcgAssetVariant{"default", {"Full"}, {"Full"}}};
     catalog.assets.push_back(std::move(rock));
     return catalog;
 }
@@ -197,12 +197,16 @@ TEST(PcgBatching, BuildsPropsAndMergedGroundcoverBatches)
     ASSERT_TRUE(BuildDecorationModels(instances, catalog, 100u, 100u, 128.0f, models, error))
         << error;
 
-    // Props keep their instance transforms.
+    // Props keep their instance transforms and carry the variant's node filter (used to prune
+    // overlapping LOD copies when the renderer loads the model).
     ASSERT_EQ(models.props.size(), 2u);
     EXPECT_EQ(models.props[0].modelPath, catalog.root / gltfPath.filename());
     EXPECT_FLOAT_EQ(models.props[0].transform[3].x, -5.0f);
     EXPECT_FLOAT_EQ(models.props[0].transform[3].z, -5.0f);
     EXPECT_FLOAT_EQ(models.props[0].transform[0][0], 4.0f); // uniform scale on the X basis
+    ASSERT_EQ(models.props[0].nodeFilter.size(), 1u);
+    EXPECT_EQ(models.props[0].nodeFilter[0], "Full");
+    EXPECT_FALSE(models.props[0].keepWorldScale);
 
     // Groundcover: two spatial cells, merged from the lowest LOD node (the quad).
     ASSERT_TRUE(models.groundcover.has_value());

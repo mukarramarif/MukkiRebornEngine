@@ -128,7 +128,26 @@ TEST(PcgCatalog, ImportsTheAssetLibrary)
     PcgCatalog catalog{};
     std::string error{};
     ASSERT_TRUE(ImportPcgCatalog(assetRoot, catalog, error)) << error;
-    ASSERT_EQ(catalog.assets.size(), 7u);
+    // 7 metadata-driven Poly Haven assets plus the two plain scene.gltf exports (tree, tree2).
+    ASSERT_EQ(catalog.assets.size(), 9u);
+
+    const PcgAsset* treeRibbon = FindPcgAsset(catalog, "tree");
+    ASSERT_NE(treeRibbon, nullptr);
+    EXPECT_EQ(treeRibbon->role, "landmark");
+    EXPECT_EQ(treeRibbon->alphaMode, "blend");
+    ASSERT_EQ(treeRibbon->variants.size(), 1u);
+    EXPECT_TRUE(treeRibbon->variants[0].nodeFilter.empty());
+
+    const PcgAsset* maple = FindPcgAsset(catalog, "tree2");
+    ASSERT_NE(maple, nullptr);
+    // Both tree exports are authored in centimetres, so in engine units they are world-scale
+    // landmarks (no 2.5-unit fit); the grammar scales them down to tree size.
+    EXPECT_EQ(maple->role, "landmark");
+    ASSERT_EQ(maple->variants.size(), 1u);
+    ASSERT_EQ(maple->variants[0].nodeFilter.size(), 3u);
+    EXPECT_EQ(maple->variants[0].nodeFilter[0], "trunk");
+    EXPECT_EQ(maple->variants[0].nodeFilter[1], "level_1");
+    EXPECT_EQ(maple->variants[0].nodeFilter[2], "level_2");
 
     const PcgAsset* grass = FindPcgAsset(catalog, "rbdoo");
     ASSERT_NE(grass, nullptr);
@@ -151,7 +170,11 @@ TEST(PcgCatalog, ImportsTheAssetLibrary)
         EXPECT_GT(asset.boundsMax.x, asset.boundsMin.x) << asset.id;
         EXPECT_GT(asset.boundsMax.y, asset.boundsMin.y) << asset.id;
         EXPECT_FALSE(asset.variants.empty());
-        EXPECT_FALSE(asset.variants[0].lodNodes.empty());
+        // Groundcover assets need a LOD chain; props/landmarks may load the whole model.
+        if (asset.role == "groundcover")
+        {
+            EXPECT_FALSE(asset.variants[0].lodNodes.empty()) << asset.id;
+        }
     }
 }
 

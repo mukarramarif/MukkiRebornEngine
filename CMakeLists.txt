@@ -35,6 +35,21 @@ if(MRE_ENABLE_TRACY)
     find_package(Tracy CONFIG REQUIRED)
 endif()
 
+# vcpkg places TracyClient.dll in an extra per-config subdirectory
+# (debug/bin/Debug), which the app-local deployment step does not scan, so the
+# executables that link the engine would fail to start. Copy it next to them.
+function(mre_copy_tracy_runtime target)
+    if(NOT WIN32 OR NOT MRE_ENABLE_TRACY)
+        return()
+    endif()
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:Tracy::TracyClient>"
+            "$<TARGET_FILE_DIR:${target}>"
+        VERBATIM
+    )
+endfunction()
+
 find_path(MRE_TINYGLTF_INCLUDE_DIR NAMES tiny_gltf.h REQUIRED)
 find_path(MRE_STB_INCLUDE_DIR NAMES stb_image.h REQUIRED)
 
@@ -124,6 +139,7 @@ add_library(mukki_engine STATIC
     Renderer/Clouds/CloudNoise.cpp
     Renderer/Debug/DebugLines.cpp
     Renderer/Deferred/DeferredRenderer.cpp
+    Renderer/Deferred/Frustum.cpp
     Renderer/Deferred/GBuffer.cpp
     Renderer/GlobalIllumination/GiAtrousSchedule.cpp
     Renderer/Lighting/ClusterGrid.cpp
@@ -200,6 +216,7 @@ if(MRE_BUILD_SANDBOX)
         Sandbox/main.cpp
     )
     target_link_libraries(mukki_sandbox PRIVATE mukki::engine)
+    mre_copy_tracy_runtime(mukki_sandbox)
 
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/glTF-Sample-Models/2.0")
         message(STATUS "glTF sample models submodule not found; the demo scene models will not load")
@@ -253,11 +270,13 @@ add_executable(mukki_scene_compiler
     Tools/SceneCompiler/main.cpp
 )
 target_link_libraries(mukki_scene_compiler PRIVATE mukki::engine)
+mre_copy_tracy_runtime(mukki_scene_compiler)
 
 add_executable(mukki_pcg_catalog
     Tools/PcgCatalog/main.cpp
 )
 target_link_libraries(mukki_pcg_catalog PRIVATE mukki::engine)
+mre_copy_tracy_runtime(mukki_pcg_catalog)
 
 if(MRE_BUILD_TESTS)
     enable_testing()

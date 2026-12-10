@@ -4,7 +4,8 @@
 # the built-in quadtree subdivision stage.
 catalog "AssetLibrary/PCG/catalog.json"
 
-# Grass clumps on flat, dry meadow and forest floor patches.
+# Sparse sugar maples and the forest-ribbon landmark over flat, dry meadow and
+# forest floor patches. One rule per host type (the first matching rule wins).
 rule MeadowCover : patch {
   match {
     host: patch
@@ -14,11 +15,20 @@ rule MeadowCover : patch {
     guard host.area >= 40 m2
   }
   replace {
-    g: cluster(host, radius = 1.5 m .. 3.5 m, count = 4 .. 8, members = 8 .. 14)
-    a: asset(rbdoo, source = g, variant = { VarA: 1, VarB: 1, VarC: 1 },
-             scale = 0.6 .. 1.4, yaw = random, align = 0.25, sink = 0.05 m,
-             limit = 200000, gi = false, castShadows = false)
-    edge g -spawns-> a
+    # Sugar maples: single trees (tree2) scattered sparsely over the meadows and
+    # forest floor. The export is authored in centimetres (325 units tall), so it
+    # loads at world scale and the instance scale brings it down to ~16-29 m.
+    t: cluster(host, radius = 3 m .. 8 m, count = 1 .. 2)
+    tree: asset(tree2, source = t, scale = 0.05 .. 0.09, yaw = random, sink = 0.4 m,
+                limit = 40, collision = false)
+
+    # Dense forest ribbon (tree): a world-scale landmark, two of them per scene.
+    r: cluster(host, radius = 1 m .. 2 m, count = 1)
+    ribbon: asset(tree, source = r, scale = 0.35 .. 0.55, yaw = random, sink = 2 m,
+                  limit = 2, castShadows = false, gi = false)
+
+    edge t -spawns-> tree
+    edge r -spawns-> ribbon
   }
 }
 
@@ -33,7 +43,7 @@ rule ForestEdgeRocks : boundary {
   replace {
     s: scatter(along host, spacing = 3 m .. 7 m, jitter = 0.35)
     a: asset(plFhY, source = s, scale = 0.7 .. 1.5, yaw = random, align = 0.6,
-             sink = 0.20 m, collision = true, limit = 5000)
+             sink = 0.20 m, collision = true, limit = 6000)
     edge s -spawns-> a
   }
   embed { host.adjacent -> s }
@@ -49,7 +59,7 @@ rule SnowDrift : patch {
   replace {
     c: cluster(host, radius = 2 m .. 7 m, count = 5 .. 10)
     a: asset(xgxhcjxqx, source = c, scale = 0.8 .. 1.6, yaw = random, align = 0.8,
-             sink = 0.10 m, limit = 3000)
+             sink = 0.10 m, limit = 3500)
     edge c -spawns-> a
   }
   embed { host.adjacent -> c }
@@ -66,7 +76,7 @@ rule WaterMargin : boundary {
   replace {
     s: scatter(along host, spacing = 4 m .. 8 m, jitter = 0.4)
     a: asset(tkwwacofa, source = s, scale = 0.8 .. 1.4, yaw = random, align = 0.5,
-             sink = 0.10 m, limit = 2000)
+             sink = 0.10 m, limit = 2500)
     edge s -spawns-> a
   }
   embed { host.adjacent -> s }

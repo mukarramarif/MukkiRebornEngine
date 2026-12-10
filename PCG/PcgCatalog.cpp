@@ -211,6 +211,16 @@ bool LoadPcgCatalog(
                     }
                 }
             }
+            if (const Json filter = variant.value("nodeFilter", Json::array()); filter.is_array())
+            {
+                for (const Json& nodeName : filter)
+                {
+                    if (nodeName.is_string())
+                    {
+                        converted.nodeFilter.push_back(nodeName.get<std::string>());
+                    }
+                }
+            }
             asset.variants.push_back(std::move(converted));
         }
 
@@ -256,8 +266,10 @@ bool SavePcgCatalog(
         Json variants = Json::array();
         for (const PcgAssetVariant& variant : asset.variants)
         {
-            variants.push_back(
-                Json{{"id", variant.id}, {"lodNodes", Json(variant.lodNodes)}});
+            variants.push_back(Json{
+                {"id", variant.id},
+                {"lodNodes", Json(variant.lodNodes)},
+                {"nodeFilter", Json(variant.nodeFilter)}});
         }
 
         assets.push_back(Json{
@@ -554,6 +566,103 @@ bool ImportPcgCatalog(
             imported.id,
             imported.role,
             imported.variants.size(),
+            imported.Size().x);
+    }
+
+    // Plain `<folder>/scene.gltf` exports without Poly Haven metadata (hand-placed assets like
+    // tree/ and tree2/). Ids come from the folder names; the role is derived from the authored
+    // bounds. Assets exported with overlapping LOD copies list the node subtrees to keep in
+    // `nodeFilters` (all other nodes are dropped when the variant loads as a prop).
+    static const std::unordered_map<std::string, std::vector<std::string>> nodeFilters = {
+        {"tree2", {"trunk", "level_1", "level_2"}},
+    };
+    for (const std::filesystem::directory_entry& entry :
+         std::filesystem::directory_iterator{catalog.root})
+    {
+        if (!entry.is_directory())
+        {
+            continue;
+        }
+        const std::string id = PathToUtf8(entry.path().filename());
+        if (FindPcgAsset(catalog, id) != nullptr)
+        {
+            continue; // already imported through its metadata JSON
+        }
+        const std::filesystem::path gltfPath = entry.path() / "scene.gltf";
+        std::error_code gltfError{};
+        if (!std::filesystem::is_regular_file(gltfPath, gltfError))
+        {
+            continue;
+        }
+
+        GltfModel model{};
+        const GltfLoadOptions loadOptions{.skipImageDecode = true};
+        if (!LoadGltfModel(gltfPath, model, loadOptions))
+        {
+            MRE_WARN("Failed to load PCG asset '{}' from '{}'", id, PathToUtf8(gltfPath));
+            ++skipped;
+            continue;
+        }
+
+        PcgAsset asset{};
+        asset.id = id;
+        asset.name = id;
+        asset.source = relativePath(gltfPath);
+        asset.boundsMin = glm::vec3{std::numeric_limits<float>::max()};
+        asset.boundsMax = glm::vec3{std::numeric_limits<float>::lowest()};
+        for (const GltfNode& node : model.nodes)
+        {
+            if (node.meshIndex < 0 || node.boundsMin.x > node.boundsMax.x)
+            {
+                continue;
+            }
+            asset.boundsMin = glm::min(asset.boundsMin, node.boundsMin);
+            asset.boundsMax = glm::max(asset.boundsMax, node.boundsMax);
+        }
+        if (asset.boundsMin.x > asset.boundsMax.x)
+        {
+            MRE_WARN("PCG asset '{}' has no mesh nodes", id);
+            ++skipped;
+            continue;
+        }
+        for (const GltfMaterial& material : model.materials)
+        {
+            if (material.alphaBlend)
+            {
+                asset.alphaMode = "blend";
+                break;
+            }
+            if (material.alphaMask)
+            {
+                asset.alphaMode = "mask";
+            }
+        }
+
+        const glm::vec3 size = asset.Size();
+        const float maxExtent = std::max({size.x, size.y, size.z});
+        asset.role = maxExtent <= 5.0f ? "prop" : "landmark";
+        asset.collision = true;
+        asset.castShadows = true;
+        asset.gi = true;
+        if (id.find("tree") != std::string::npos)
+        {
+            asset.biomes.push_back("forest");
+        }
+
+        PcgAssetVariant variant{};
+        variant.id = "default";
+        if (const auto filter = nodeFilters.find(id); filter != nodeFilters.end())
+        {
+            variant.nodeFilter = filter->second;
+        }
+        asset.variants.push_back(std::move(variant));
+
+        catalog.assets.push_back(std::move(asset));
+        const PcgAsset& imported = catalog.assets.back();
+        MRE_INFO(
+            "PCG catalog: imported plain asset '{}' ({}, {} m)",
+            imported.id,
+            imported.role,
             imported.Size().x);
     }
 

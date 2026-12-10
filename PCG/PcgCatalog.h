@@ -12,11 +12,14 @@ namespace mukki
 {
 
 // One selectable mesh variant of a catalog asset. `lodNodes` lists the glTF node names in LOD
-// order (LOD 0 first); the renderer only draws the node selected for the current distance.
+// order (LOD 0 first); the groundcover merge only draws the lowest LOD node. `nodeFilter` lists
+// the node subtrees to keep when the variant loads as a prop (empty loads the whole model) so
+// exports with overlapping LOD copies can be pruned to one detail level.
 struct PcgAssetVariant
 {
     std::string id{};
     std::vector<std::string> lodNodes{};
+    std::vector<std::string> nodeFilter{};
 };
 
 // A decoration asset usable by the PCG grammar. Assets are described by a catalog JSON next to
