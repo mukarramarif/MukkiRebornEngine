@@ -1,5 +1,6 @@
-// Culls the generated grass patches into a per-frame visible list and accumulates the indirect mesh
-// dispatch count. One thread per candidate patch.
+// Streams the grass patch grid around the camera: every dispatch thread evaluates one world-aligned
+// grid cell, samples the terrain on the GPU and writes the visible patch records into the per-frame
+// list while accumulating the indirect mesh dispatch count.
 
 #include "grass.slang"
 
@@ -27,32 +28,78 @@ struct SceneUniform
 
 [[vk::binding(0, 0)]] ConstantBuffer<SceneUniform> gScene;
 [[vk::push_constant]] ConstantBuffer<GrassPushConstants> gPush;
-[[vk::binding(0, 1)]] StructuredBuffer<GpuGrassPatch> gPatches;
-[[vk::binding(1, 1)]] RWStructuredBuffer<uint> gVisiblePatches;
+[[vk::binding(0, 1)]] StructuredBuffer<float> gHeights;
+[[vk::binding(1, 1)]] StructuredBuffer<uint> gBiomes;
+[[vk::binding(2, 1)]] RWStructuredBuffer<GpuGrassPatch> gVisiblePatches;
 // x: accumulated mesh task group count (rewritten by the CPU each frame), y/z: 1.
-[[vk::binding(2, 1)]] RWStructuredBuffer<uint> gIndirect;
+[[vk::binding(3, 1)]] RWStructuredBuffer<uint> gIndirect;
 
 [numthreads(64, 1, 1)]
 void computeMain(uint3 dispatchThreadId : SV_DispatchThreadID)
 {
-    const uint patchIndex = dispatchThreadId.x;
-    if (patchIndex >= gPush.patchParams.z)
+    const uint cellIndex = dispatchThreadId.x;
+    if (cellIndex >= gPush.patchParams.z)
     {
         return;
     }
 
-    const GpuGrassPatch patch = gPatches[patchIndex];
-    // The patch sphere covers the scatter disk plus the blades growing from it.
+    // World-aligned grid around the camera. The CPU sizes the dispatch with the same derivation, so
+    // the grid can stream continuously without re-uploading any patch data.
+    const float spacing = max(gPush.gridParams.z, 0.25);
+    const int halfCount = int(ceil(gPush.timeParams.z / spacing));
+    const int side = 2 * halfCount + 1;
+    const int2 offset = int2(int(cellIndex) % side, int(cellIndex) / side);
+    const float2 cameraCell = floor(gScene.cameraPosition.xz / spacing);
+    const int2 cell = int2(cameraCell) + offset - halfCount;
+    const float2 centerXz = (float2(cell) + 0.5) * spacing;
+
+    float height = 0.0;
+    if (!GrassSampleTerrain(gHeights, gPush, centerXz, height))
+    {
+        return;
+    }
+    if (height <= gPush.terrainParams.w)
+    {
+        return;
+    }
+
+    const float3 normal = GrassTerrainNormal(gHeights, gPush, centerXz);
+    if (normal.y < gPush.gridParams.y)
+    {
+        return;
+    }
+
+    const uint biome = GrassBiomeAt(gBiomes, gPush, centerXz);
+    if (biome != kGrassBiomeGrassland && biome != kGrassBiomeForest)
+    {
+        return;
+    }
+
+    const uint seed = GrassPatchSeed(gPush, cell);
+    const float heightVariation = 0.8 + 0.4 * GrassRand(seed, 7u, 0u);
+    const float patchRadius = gPush.gridParams.w;
+
+    GpuGrassPatch patch;
+    patch.positionHeight = float4(
+        centerXz.x,
+        height,
+        centerXz.y,
+        gPush.clumpParams.z * heightVariation);
+    patch.normalRadius = float4(normal, patchRadius);
+    patch.directionSeed = float4(
+        6.28318530718 * GrassRand(seed, 3u, 0u),
+        asfloat(seed),
+        0.0,
+        0.0);
+
     const float bladeHeight = patch.positionHeight.w;
-    const float radius = patch.normalRadius.w + bladeHeight * 1.5 + 1.0;
-    const float3 center = patch.positionHeight.xyz + patch.normalRadius.xyz * (bladeHeight * 0.5);
-
-    const float distance = length(center - gScene.cameraPosition.xyz);
-    if (distance - radius > gPush.timeParams.z)
+    const float sphereRadius = patchRadius + bladeHeight * 1.5 + 1.0;
+    const float3 sphereCenter = patch.positionHeight.xyz + normal * (bladeHeight * 0.5);
+    if (length(sphereCenter - gScene.cameraPosition.xyz) - sphereRadius > gPush.timeParams.z)
     {
         return;
     }
-    if (GrassOutsideFrustum(gScene.viewProjection, center, radius))
+    if (GrassOutsideFrustum(gScene.viewProjection, sphereCenter, sphereRadius))
     {
         return;
     }
@@ -61,6 +108,6 @@ void computeMain(uint3 dispatchThreadId : SV_DispatchThreadID)
     InterlockedAdd(gIndirect[0], 1u, slot);
     if (slot < gPush.patchParams.z)
     {
-        gVisiblePatches[slot] = patchIndex;
+        gVisiblePatches[slot] = patch;
     }
 }

@@ -142,7 +142,6 @@ add_library(mukki_engine STATIC
     Renderer/Deferred/Frustum.cpp
     Renderer/Deferred/GBuffer.cpp
     Renderer/GlobalIllumination/GiAtrousSchedule.cpp
-    Renderer/Grass/GrassPatches.cpp
     Renderer/Lighting/ClusterGrid.cpp
     Renderer/Lighting/Environment.cpp
     Renderer/Lighting/Light.cpp

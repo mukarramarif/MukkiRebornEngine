@@ -214,22 +214,24 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   culls casters against its light-space box, and the spot/point range tests reuse the same spheres.
   `GetVisibleDrawItemCount`/`GetTotalDrawItemCount` feed the sandbox `Stats` HUD, the `Scenes` window
   has a toggle and `MRE_FRUSTUM_CULL_OFF` disables the pass; `Tests/test_frustum.cpp` covers the math.
-- Procedural grass (GPUOpen "Procedural grass rendering" mesh shader technique):
-  `Renderer/Grass/GrassPatches` builds a deterministic jittered patch grid from the
-  `TerrainHeightfield` (water/slope/biome filtered, bounded by `GrassSettings::coverageRadiusMeters`)
-  and `Renderer/Shaders/grass.slang` holds the shared Bezier-blade helpers, push constants, RNG and
-  wind. `grass_cull.comp.slang` culls the patches by distance and frustum into a per-frame visible
-  list and accumulates the indirect mesh-task count (`CommandList::MeshTaskIndirectBarrier`);
-  `grass.mesh.slang` grows up to 32 blades per patch (8 vertices / 6 triangles per blade, inside the
-  guaranteed 256/256 mesh output limits), thins the blade count with distance while widening the
-  survivors, evaluates the current and previous wind pose for motion vectors, and `grass.frag.slang`
-  writes all eight G-buffer targets (root-to-tip self shadow, meadow noise, ground-normal blended
-  normal). Grass draws through a secondary command buffer inside the G-buffer scope and appends one
-  extra `GpuObjectData` entry so the deferred lighting fetches neutral material data via
-  `position.w`. `DeferredRenderer::SetGrassSettings`/`RebuildGrass` drive it (`LoadScene` builds
-  scene-terrain grass automatically, the sandbox rebuilds standalone landscapes); the `Terrain`
-  window exposes the controls and `Tests/test_grass.cpp` covers generation, filtering and
-  determinism. Grass requires mesh shader support and is skipped otherwise.
+- Procedural grass (GPUOpen "Procedural grass rendering" mesh shader technique): the patch grid
+  streams around the camera. `grass_cull.comp.slang` evaluates a world-aligned square of grid cells
+  sized by `GrassSettings::endDistanceMeters`/`patchSpacingMeters`, samples the heightfield (heights
+  and biome indices uploaded by `DeferredRenderer`), filters water/slope/biomes, culls by distance
+  and frustum, and writes the visible `GpuGrassPatch` records plus the indirect mesh-task count
+  (`CommandList::MeshTaskIndirectBarrier`). `Renderer/Shaders/grass.slang` holds the shared
+  Bezier-blade helpers, RNG (stable per world cell), push constants, wind and terrain sampling;
+  `grass.mesh.slang` grows up to 32 blades per patch (8 vertices / 6 triangles each, inside the
+  guaranteed 256/256 mesh output limits) grouped into `clumpsPerPatch` tufts tightened by
+  `clumpRadiusScale`, thins the blade count with distance while widening the survivors, grounds each
+  blade on the heightfield, evaluates the current and previous wind pose for motion vectors, and
+  `grass.frag.slang` writes all eight G-buffer targets (root-to-tip self shadow, meadow noise,
+  ground-normal blended normal). Grass draws through a secondary command buffer inside the G-buffer
+  scope and appends one extra `GpuObjectData` entry so the deferred lighting fetches neutral
+  material data via `position.w`. `DeferredRenderer::SetGrassSettings`/`RebuildGrass` drive it
+  (`LoadScene` builds scene-terrain grass automatically, the sandbox rebuilds standalone
+  landscapes); the `Terrain` window exposes the controls and `Tests/test_grass.cpp` covers the grid
+  sizing. Grass requires mesh shader support and is skipped otherwise.
 - Bindless: descriptor indexing is a hard device requirement. Textures get a bindless index from the
   device and are bound into a global update-after-bind `SampledImage` array set; shaders sample them
   through `Texture2D textures[]` with `NonUniformResourceIndex`.

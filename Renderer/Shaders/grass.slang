@@ -1,6 +1,7 @@
 // Shared procedural grass helpers for the grass cull compute, mesh and fragment stages. The
 // technique follows the GPUOpen "Procedural grass rendering" mesh shader sample: one workgroup
-// grows a patch of Bezier grass blades, with the blade count reduced by distance.
+// grows a patch of Bezier grass blades, with the blade count reduced by distance. The patch grid
+// streams around the camera and is generated on the GPU from the terrain heightfield.
 
 static const uint kGrassGroupSize = 128;
 static const uint kGrassBladesPerPatchMax = 32;
@@ -9,12 +10,17 @@ static const uint kGrassTrianglesPerBlade = 6;
 static const uint kGrassMaxVertices = 256;
 static const uint kGrassMaxTriangles = 192;
 
+// Terrain biomes, matching mukki::TerrainBiome.
+static const uint kGrassBiomeGrassland = 2;
+static const uint kGrassBiomeForest = 3;
+
 // Must match mukki::GrassSettings / mukki::GpuGrassPatch.
 struct GpuGrassPatch
 {
     float4 positionHeight; // xyz: patch centre (world), w: mean blade height (m)
     float4 normalRadius;   // xyz: terrain normal, w: blade scatter radius (m)
-    float4 directionSeed;  // x: dominant yaw (rad), y: seed in [0, 1), z/w: unused
+    // x: dominant yaw (rad), y: 32-bit patch seed (asfloat), z/w: unused
+    float4 directionSeed;
 };
 
 // Must match mukki::GrassPushConstants.
@@ -26,8 +32,14 @@ struct GrassPushConstants
     float4 windParams;
     // rgb: linear albedo, a: roughness
     float4 colorParams;
-    // x: max blades per patch, y: G-buffer object index, z: patch count, w: unused
+    // x: blades per patch, y: G-buffer object index, z: grid cell count, w: clumps per patch
     uint4 patchParams;
+    // x: heightfield size (m), y: half size (m), z: resolution (float), w: water level (m)
+    float4 terrainParams;
+    // x: cell size (m), y: minimum normal.y (slope limit), z: patch spacing (m), w: patch radius (m)
+    float4 gridParams;
+    // x: clump radius scale, y: seed salt, z/w: unused
+    float4 clumpParams;
 };
 
 struct GrassVertex
@@ -56,6 +68,80 @@ float GrassRand(uint seed, uint a, uint b)
 {
     const uint value = GrassHash(seed + a * 0x9e3779b9u + b * 0x85ebca6bu);
     return float(value & 0x00FFFFFFu) * (1.0 / 16777216.0);
+}
+
+// Stable per-cell seed so patches keep their identity while the camera streams the grid.
+uint GrassPatchSeed(GrassPushConstants push, int2 cell)
+{
+    const uint salt = uint(push.clumpParams.y);
+    return GrassHash(salt ^ (uint(cell.x) * 0x9e3779b9u) ^ (uint(cell.y) * 0x85ebca6bu));
+}
+
+// Bilinear heightfield sample (heights in metres, row-major). Returns false outside the terrain.
+bool GrassSampleTerrain(
+    StructuredBuffer<float> heights,
+    GrassPushConstants push,
+    float2 xz,
+    out float height)
+{
+    height = 0.0;
+    const float size = push.terrainParams.x;
+    const float halfSize = push.terrainParams.y;
+    const float resolution = push.terrainParams.z;
+    if (size <= 0.0 || resolution < 1.0 || abs(xz.x) > halfSize || abs(xz.y) > halfSize)
+    {
+        return false;
+    }
+
+    const float2 grid = (xz + halfSize) / size * resolution;
+    const int2 base = clamp(int2(floor(grid)), int2(0, 0), int2(int(resolution) - 1, int(resolution) - 1));
+    const float2 t = saturate(grid - float2(base));
+    const uint side = uint(resolution) + 1u;
+    const uint row0 = uint(base.y) * side;
+    const uint row1 = row0 + side;
+    const float h00 = heights[row0 + uint(base.x)];
+    const float h10 = heights[row0 + uint(base.x + 1)];
+    const float h01 = heights[row1 + uint(base.x)];
+    const float h11 = heights[row1 + uint(base.x + 1)];
+    height = lerp(lerp(h00, h10, t.x), lerp(h01, h11, t.x), t.y);
+    return true;
+}
+
+// Terrain normal from central differences over one heightfield cell.
+float3 GrassTerrainNormal(
+    StructuredBuffer<float> heights,
+    GrassPushConstants push,
+    float2 xz)
+{
+    const float delta = max(push.gridParams.x, 0.05);
+    float hx0 = 0.0;
+    float hx1 = 0.0;
+    float hz0 = 0.0;
+    float hz1 = 0.0;
+    const bool inside =
+        GrassSampleTerrain(heights, push, xz - float2(delta, 0.0), hx0) &&
+        GrassSampleTerrain(heights, push, xz + float2(delta, 0.0), hx1) &&
+        GrassSampleTerrain(heights, push, xz - float2(0.0, delta), hz0) &&
+        GrassSampleTerrain(heights, push, xz + float2(0.0, delta), hz1);
+    if (!inside)
+    {
+        return float3(0.0, 1.0, 0.0);
+    }
+    return normalize(float3(hx0 - hx1, 2.0 * delta, hz0 - hz1));
+}
+
+// Nearest-vertex biome index (used to keep grass off rock, snow and water).
+uint GrassBiomeAt(StructuredBuffer<uint> biomes, GrassPushConstants push, float2 xz)
+{
+    const float size = push.terrainParams.x;
+    const float halfSize = push.terrainParams.y;
+    const float resolution = push.terrainParams.z;
+    const float2 vertex = (xz + halfSize) / size * resolution;
+    const int2 index = clamp(
+        int2(round(vertex)),
+        int2(0, 0),
+        int2(int(resolution), int(resolution)));
+    return biomes[uint(index.y) * (uint(resolution) + 1u) + uint(index.x)];
 }
 
 // Two crossing sine waves in the wind direction (Horizon Zero Dawn style), offset in the time

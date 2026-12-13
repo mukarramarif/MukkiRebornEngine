@@ -374,17 +374,15 @@ public:
     void SetCloudSettings(const CloudSettings& settings);
     [[nodiscard]] const CloudSettings& GetCloudSettings() const { return m_cloudSettings; }
 
-    // Procedural mesh-shader grass over the generated terrain. The patch grid is rebuilt whenever
-    // the settings change or a heightfield is supplied (`RebuildGrass`); scenes with a terrain block
-    // build it automatically. `GetGrassPatchCount` reports the generated patch count.
+    // Procedural mesh-shader grass over the generated terrain. The patch grid streams around the
+    // camera, so changing the settings or supplying a heightfield (`RebuildGrass`) only refreshes
+    // the terrain sampling buffers. Scenes with a terrain block build it automatically.
+    // `GetGrassGridCellCount` reports the number of candidate grid cells evaluated per frame.
     void SetGrassSettings(const GrassSettings& settings);
     [[nodiscard]] const GrassSettings& GetGrassSettings() const { return m_grassSettings; }
     void RebuildGrass(const TerrainHeightfield& heightfield);
     void ClearGrass();
-    [[nodiscard]] std::uint32_t GetGrassPatchCount() const
-    {
-        return static_cast<std::uint32_t>(m_grassPatches.size());
-    }
+    [[nodiscard]] std::uint32_t GetGrassGridCellCount() const { return m_grassGridCellCount; }
     [[nodiscard]] bool IsGrassActive() const { return m_grassActive; }
     [[nodiscard]] bool IsCloudActive() const;
 
@@ -1120,15 +1118,17 @@ private:
                m_grassSets.size() > 0;
     }
     GrassSettings m_grassSettings{};
-    std::vector<GpuGrassPatch> m_grassPatches{};
     std::optional<TerrainHeightfield> m_grassHeightfield{};
+    // Shared terrain sampling inputs: heights (metres) and per-vertex biome indices.
+    std::unique_ptr<rhi::Buffer> m_grassHeightBuffer{};
+    std::unique_ptr<rhi::Buffer> m_grassBiomeBuffer{};
+    std::uint32_t m_grassGridCellCount = 0;
     std::unique_ptr<rhi::Shader> m_grassCullShader{};
     std::unique_ptr<rhi::Shader> m_grassMeshShader{};
     std::unique_ptr<rhi::Shader> m_grassFragmentShader{};
     std::unique_ptr<rhi::DescriptorSetLayout> m_grassSetLayout{};
     std::unique_ptr<rhi::Pipeline> m_grassCullPipeline{};
     std::unique_ptr<rhi::Pipeline> m_grassPipeline{};
-    std::vector<std::unique_ptr<rhi::Buffer>> m_grassPatchBuffers{};
     std::vector<std::unique_ptr<rhi::Buffer>> m_grassVisibleBuffers{};
     std::vector<std::unique_ptr<rhi::Buffer>> m_grassIndirectBuffers{};
     std::vector<std::unique_ptr<rhi::DescriptorSet>> m_grassSets{};

@@ -1,6 +1,6 @@
-// Procedural grass mesh shader. Each workgroup grows one patch of Bezier blades scattered on the
-// ground plane of the patch; the blade count drops with the camera distance and the remaining blades
-// widen to keep the meadow reading as dense.
+// Procedural grass mesh shader. Each workgroup grows one streamed patch of Bezier blades grouped
+// into tufts; the blade count drops with the camera distance and the remaining blades widen to keep
+// the meadow reading as dense.
 
 #include "grass.slang"
 
@@ -28,8 +28,8 @@ struct SceneUniform
 
 [[vk::binding(0, 0)]] ConstantBuffer<SceneUniform> gScene;
 [[vk::push_constant]] ConstantBuffer<GrassPushConstants> gPush;
-[[vk::binding(0, 1)]] StructuredBuffer<GpuGrassPatch> gPatches;
-[[vk::binding(1, 1)]] StructuredBuffer<uint> gVisiblePatches;
+[[vk::binding(0, 1)]] StructuredBuffer<float> gHeights;
+[[vk::binding(2, 1)]] StructuredBuffer<GpuGrassPatch> gVisiblePatches;
 
 [shader("mesh")]
 [outputtopology("triangle")]
@@ -47,7 +47,7 @@ void meshMain(
         return;
     }
 
-    const GpuGrassPatch patch = gPatches[gVisiblePatches[gid.x]];
+    const GpuGrassPatch patch = gVisiblePatches[gid.x];
     const float3 patchPosition = patch.positionHeight.xyz;
     const float3 up = normalize(patch.normalRadius.xyz);
     const float patchRadius = patch.normalRadius.w;
@@ -69,7 +69,12 @@ void meshMain(
     const float3 helper = abs(up.y) < 0.999 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
     const float3 tangent = normalize(cross(helper, up));
     const float3 bitangent = cross(up, tangent);
-    const uint seed = uint(patch.directionSeed.y * 4294967295.0);
+    const uint seed = asuint(patch.directionSeed.y);
+
+    // Blades are grouped into a few tufts per patch so the meadow reads as clumps of grass instead
+    // of a uniform carpet. The last tuft is smaller so the patch edge stays irregular.
+    const uint clumpCount = max(gPush.patchParams.w, 1u);
+    const float clumpRadius = patchRadius * gPush.clumpParams.x;
 
     for (uint i = 0; i < 2; ++i)
     {
@@ -84,15 +89,35 @@ void meshMain(
         const float t = float(localVertex / 2u) / 3.0;
         const int sideSign = GrassSign(localVertex, 0u);
 
-        // Per-blade scatter and orientation, deterministic from the patch seed.
+        // Tuft centre inside the patch disk.
+        const uint clumpIndex = bladeId % clumpCount;
+        const float clumpAngle = 6.28318530718 * GrassRand(seed, clumpIndex, 11u);
+        const float clumpDistance =
+            patchRadius * 0.6 * sqrt(GrassRand(seed, clumpIndex, 12u));
+        const float3 clumpCenter =
+            patchPosition +
+            clumpDistance * (cos(clumpAngle) * tangent + sin(clumpAngle) * bitangent);
+        const float clumpScale =
+            clumpIndex + 1u == clumpCount ? 0.7 : 1.0;
+
+        // Per-blade scatter inside the tuft and orientation.
         const float beta = 6.28318530718 * GrassRand(seed, bladeId, 1u);
         const float2 direction2 = float2(cos(beta), sin(beta));
-        const float3 bladeDirection = normalize(direction2.x * tangent + direction2.y * bitangent);
+        const float3 bladeDirection =
+            normalize(direction2.x * tangent + direction2.y * bitangent);
 
         const float alpha = 6.28318530718 * GrassRand(seed, bladeId, 2u);
-        const float offsetRadius = patchRadius * sqrt(GrassRand(seed, bladeId, 3u));
-        const float3 bladePosition =
-            patchPosition + offsetRadius * (cos(alpha) * tangent + sin(alpha) * bitangent);
+        const float offsetRadius =
+            clumpRadius * clumpScale * sqrt(GrassRand(seed, bladeId, 3u));
+        float3 bladePosition =
+            clumpCenter + offsetRadius * (cos(alpha) * tangent + sin(alpha) * bitangent);
+
+        // Ground each blade on the actual heightfield instead of the patch plane.
+        float baseHeight = 0.0;
+        if (GrassSampleTerrain(gHeights, gPush, bladePosition.xz, baseHeight))
+        {
+            bladePosition.y = baseHeight;
+        }
         const float height = patch.positionHeight.w * (0.85 + 0.3 * GrassRand(seed, bladeId, 4u));
 
         float width = gPush.timeParams.w * float(gPush.patchParams.x) / bladeCountF;

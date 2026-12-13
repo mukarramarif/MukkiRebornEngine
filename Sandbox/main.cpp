@@ -636,7 +636,7 @@ private:
             "Draw items: %u / %u (frustum culled)",
             m_renderer->GetVisibleDrawItemCount(),
             m_renderer->GetTotalDrawItemCount());
-        ImGui::Text("Grass patches: %u", m_renderer->GetGrassPatchCount());
+        ImGui::Text("Grass grid cells: %u", m_renderer->GetGrassGridCellCount());
         ImGui::Text(
             "Camera: %.2f, %.2f, %.2f",
             static_cast<double>(m_camera.GetPosition().x),
@@ -2675,14 +2675,12 @@ private:
             grass.enabled = grassEnabled;
             grassStructuralChanged = true;
         }
-        ImGui::Text("Patches: %u", m_renderer->GetGrassPatchCount());
-        ImGui::TextDisabled("Blades are grown per patch in the mesh shader; the grid stays bounded.");
+        ImGui::Text("Streamed grid cells: %u", m_renderer->GetGrassGridCellCount());
+        ImGui::TextDisabled("The grid follows the camera; blades are grown per patch in the mesh shader.");
 
         ImGui::SliderFloat("Patch spacing (m)", &grass.patchSpacingMeters, 1.0f, 12.0f, "%.1f");
         grassStructuralChanged |= ImGui::IsItemDeactivatedAfterEdit();
         ImGui::SliderFloat("Patch radius (m)", &grass.patchRadiusMeters, 0.5f, 10.0f, "%.1f");
-        grassStructuralChanged |= ImGui::IsItemDeactivatedAfterEdit();
-        ImGui::SliderFloat("Coverage radius (m)", &grass.coverageRadiusMeters, 50.0f, 1500.0f, "%.0f");
         grassStructuralChanged |= ImGui::IsItemDeactivatedAfterEdit();
         ImGui::SliderFloat("Blade height (m)", &grass.bladeHeightMeters, 0.1f, 2.0f, "%.2f");
         grassStructuralChanged |= ImGui::IsItemDeactivatedAfterEdit();
@@ -2697,6 +2695,14 @@ private:
 
         ImGui::SliderFloat("Blade width (m)", &grass.bladeWidthMeters, 0.005f, 0.12f, "%.3f");
         ImGui::SliderFloat("Cull distance (m)", &grass.endDistanceMeters, 20.0f, 400.0f, "%.0f");
+        grassStructuralChanged |= ImGui::IsItemDeactivatedAfterEdit();
+        int clumps = static_cast<int>(grass.clumpsPerPatch);
+        if (ImGui::SliderInt("Clumps per patch", &clumps, 1, 8))
+        {
+            grass.clumpsPerPatch = static_cast<std::uint32_t>(std::max(clumps, 1));
+        }
+        ImGui::SliderFloat("Clump tightness", &grass.clumpRadiusScale, 0.05f, 1.0f, "%.2f");
+        ImGui::SetItemTooltip("Smaller values pull the blades into tighter tufts.");
         ImGui::SliderFloat("LOD start", &grass.lodStartFraction, 0.0f, 0.9f, "%.2f");
         ImGui::SliderFloat("Wind strength", &grass.windStrength, 0.0f, 0.6f, "%.2f");
         ImGui::SliderFloat("Wind speed", &grass.windSpeed, 0.0f, 4.0f, "%.2f");

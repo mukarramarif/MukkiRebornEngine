@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 
 #include <glm/vec3.hpp>
@@ -8,23 +10,25 @@
 namespace mukki
 {
 
-// Procedural grass rendered through mesh shaders (GPUOpen "Procedural grass rendering"). The
-// renderer generates a deterministic patch grid from the terrain heightfield; one mesh shader
-// workgroup grows a whole patch of Bezier grass blades, with the blade count reduced by distance.
+// Procedural grass rendered through mesh shaders (GPUOpen "Procedural grass rendering"). The patch
+// grid streams around the camera: the cull pass derives patch positions from a world-aligned grid,
+// samples the terrain heightfield on the GPU and emits the visible patches for the mesh shader.
 struct GrassSettings
 {
     bool enabled = true;
-    // Patches are generated over a square around the world origin. Bounded coverage keeps the patch
-    // buffer small; streaming the grid around the camera is a follow-up.
-    float coverageRadiusMeters = 600.0f;
-    float patchSpacingMeters = 4.0f;   // grid step between patch centres
+    float patchSpacingMeters = 4.0f;   // world grid step between patch centres
     float patchRadiusMeters = 3.0f;    // blade scatter radius inside one patch
     float bladeHeightMeters = 0.65f;   // mean blade height (varied per patch)
     float bladeWidthMeters = 0.035f;   // half width of a fully detailed blade
-    // Patches farther than this from the camera are culled entirely.
+    // Patches farther than this from the camera are culled. The grid always covers this radius
+    // around the camera, so grass follows the viewer without a fixed coverage area.
     float endDistanceMeters = 130.0f;
     // Fraction of endDistance where the per-patch blade count starts thinning toward 2 blades.
     float lodStartFraction = 0.35f;
+    // Blades are grouped into this many tufts per patch. `clumpRadiusScale` sets the tuft radius
+    // relative to the patch radius, so smaller values cluster the blades together more tightly.
+    std::uint32_t clumpsPerPatch = 3u;
+    float clumpRadiusScale = 0.35f;
     float windStrength = 0.18f;
     float windSpeed = 1.0f;
     float windDirectionRadians = 0.6f;
@@ -34,12 +38,13 @@ struct GrassSettings
     std::uint32_t seed = 2026u;
 };
 
-// Patch record shared with grass.slang. 48 bytes, 16-byte aligned.
+// Patch record written by grass_cull.comp.slang and read by grass.mesh.slang. 48 bytes.
 struct GpuGrassPatch
 {
     glm::vec4 positionHeight{0.0f}; // xyz: patch centre (world), w: mean blade height (m)
     glm::vec4 normalRadius{0.0f};   // xyz: terrain normal, w: blade scatter radius (m)
-    glm::vec4 directionSeed{0.0f};  // x: dominant blade yaw (rad), y: seed in [0, 1), z/w: unused
+    // x: dominant blade yaw (rad), y: 32-bit patch seed (asfloat), z/w: unused
+    glm::vec4 directionSeed{0.0f};
 };
 static_assert(sizeof(GpuGrassPatch) == 48, "Unexpected grass patch layout");
 
@@ -54,6 +59,18 @@ static_assert(kGrassMaxBladesPerPatch * kGrassTrianglesPerBlade == 192);
 inline constexpr std::uint32_t kGrassMeshGroupSize = 128;
 inline constexpr std::uint32_t kGrassCullGroupSize = 64;
 
+// Number of grid cells the cull pass evaluates each frame: a world-aligned square of patches around
+// the camera large enough to cover `endDistanceMeters`. Must match the grid derivation in
+// grass_cull.comp.slang.
+[[nodiscard]] inline std::uint32_t GrassGridCellCount(const GrassSettings& settings)
+{
+    const float spacing = std::max(settings.patchSpacingMeters, 0.25f);
+    const float endDistance = std::max(settings.endDistanceMeters, 1.0f);
+    const int halfCount = static_cast<int>(std::ceil(endDistance / spacing));
+    const std::uint32_t side = static_cast<std::uint32_t>(2 * halfCount + 1);
+    return side * side;
+}
+
 // Push constants shared by grass_cull.comp.slang, grass.mesh.slang and grass.frag.slang.
 struct GrassPushConstants
 {
@@ -63,9 +80,15 @@ struct GrassPushConstants
     glm::vec4 windParams{0.0f};
     // rgb: linear albedo, a: roughness
     glm::vec4 colorParams{0.0f};
-    // x: max blades per patch, y: G-buffer object index, z: patch count, w: unused
+    // x: blades per patch, y: G-buffer object index, z: grid cell count, w: clumps per patch
     glm::uvec4 patchParams{0u};
+    // x: heightfield size (m), y: half size (m), z: resolution (float), w: water level (m)
+    glm::vec4 terrainParams{0.0f};
+    // x: cell size (m), y: minimum normal.y (slope limit), z: patch spacing (m), w: patch radius (m)
+    glm::vec4 gridParams{0.0f};
+    // x: clump radius scale, y: seed salt, z/w: unused
+    glm::vec4 clumpParams{0.0f};
 };
-static_assert(sizeof(GrassPushConstants) == 64, "Unexpected grass push constant layout");
+static_assert(sizeof(GrassPushConstants) == 112, "Unexpected grass push constant layout");
 
 } // namespace mukki

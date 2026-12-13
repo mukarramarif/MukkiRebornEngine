@@ -7,7 +7,6 @@
 #include "PCG/PcgValidator.h"
 #include "Renderer/Clouds/CloudNoise.h"
 #include "Renderer/Deferred/Frustum.h"
-#include "Renderer/Grass/GrassPatches.h"
 #include "Renderer/GlobalIllumination/GiAtrousSchedule.h"
 #include "Renderer/Lighting/Subsurface.h"
 #include "Renderer/Meshlets/MeshletBuilder.h"
@@ -2567,18 +2566,19 @@ void DeferredRenderer::ClearModels()
 void DeferredRenderer::SetGrassSettings(const GrassSettings& settings)
 {
     m_grassSettings = settings;
-    m_grassSettings.patchSpacingMeters = std::max(m_grassSettings.patchSpacingMeters, 0.25f);
+    m_grassSettings.patchSpacingMeters = std::max(m_grassSettings.patchSpacingMeters, 0.0001f);
     m_grassSettings.patchRadiusMeters = std::clamp(
         m_grassSettings.patchRadiusMeters,
         0.1f,
         m_grassSettings.patchSpacingMeters * 1.5f);
-    m_grassSettings.coverageRadiusMeters =
-        std::max(m_grassSettings.coverageRadiusMeters, m_grassSettings.patchSpacingMeters);
     m_grassSettings.bladeHeightMeters = std::max(m_grassSettings.bladeHeightMeters, 0.01f);
     m_grassSettings.bladeWidthMeters = std::max(m_grassSettings.bladeWidthMeters, 0.0f);
     m_grassSettings.endDistanceMeters = std::max(m_grassSettings.endDistanceMeters, 1.0f);
     m_grassSettings.lodStartFraction = std::clamp(m_grassSettings.lodStartFraction, 0.0f, 0.95f);
     m_grassSettings.slopeLimitDegrees = std::clamp(m_grassSettings.slopeLimitDegrees, 0.0f, 89.0f);
+    m_grassSettings.clumpsPerPatch =
+        std::clamp(m_grassSettings.clumpsPerPatch, 1u, kGrassMaxBladesPerPatch);
+    m_grassSettings.clumpRadiusScale = std::clamp(m_grassSettings.clumpRadiusScale, 0.05f, 1.0f);
     m_grassSettings.windStrength = std::max(m_grassSettings.windStrength, 0.0f);
     m_grassSettings.windSpeed = std::max(m_grassSettings.windSpeed, 0.0f);
     m_grassSettings.roughness = std::clamp(m_grassSettings.roughness, 0.04f, 1.0f);
@@ -2598,15 +2598,17 @@ void DeferredRenderer::ClearGrass()
 
 void DeferredRenderer::ReleaseGrassResources()
 {
-    if (m_device != nullptr && (!m_grassSets.empty() || !m_grassPatchBuffers.empty()))
+    if (m_device != nullptr &&
+        (!m_grassSets.empty() || !m_grassVisibleBuffers.empty() || m_grassHeightBuffer != nullptr))
     {
         m_device->WaitIdle();
     }
     m_grassSets.clear();
-    m_grassPatchBuffers.clear();
     m_grassVisibleBuffers.clear();
     m_grassIndirectBuffers.clear();
-    m_grassPatches.clear();
+    m_grassHeightBuffer.reset();
+    m_grassBiomeBuffer.reset();
+    m_grassGridCellCount = 0;
     m_grassActive = false;
     m_grassObjectIndex = 0u;
 }
@@ -2621,11 +2623,14 @@ void DeferredRenderer::BuildGrassGeometry()
     {
         return;
     }
-
-    BuildGrassPatches(*m_grassHeightfield, m_grassSettings, m_grassPatches);
-    if (m_grassPatches.empty())
+    if (m_grassHeightfield->Empty() || m_grassHeightfield->resolution == 0u)
     {
-        MRE_INFO("Grass: no patches generated for the current terrain and settings");
+        return;
+    }
+
+    m_grassGridCellCount = GrassGridCellCount(m_grassSettings);
+    if (m_grassGridCellCount == 0)
+    {
         return;
     }
 
@@ -2634,46 +2639,63 @@ void DeferredRenderer::BuildGrassGeometry()
     if (m_grassActive)
     {
         MRE_INFO(
-            "Grass: {} patches ({} m spacing, {:.0f} m cull distance, max {} blades/patch)",
-            m_grassPatches.size(),
+            "Grass: streaming {} grid cells around the camera ({} m spacing, {:.0f} m cull "
+            "distance, max {} blades/patch, {} clumps)",
+            m_grassGridCellCount,
             m_grassSettings.patchSpacingMeters,
             m_grassSettings.endDistanceMeters,
-            kGrassMaxBladesPerPatch);
+            kGrassMaxBladesPerPatch,
+            m_grassSettings.clumpsPerPatch);
     }
 }
 
 void DeferredRenderer::CreateGrassResources(rhi::Device& device)
 {
-    m_grassSets.clear();
-    m_grassPatchBuffers.clear();
-    m_grassVisibleBuffers.clear();
-    m_grassIndirectBuffers.clear();
-    if (m_grassSetLayout == nullptr || m_grassPatches.empty())
+    if (m_grassSetLayout == nullptr || m_grassGridCellCount == 0 ||
+        !m_grassHeightfield.has_value())
     {
         return;
     }
 
+    const TerrainHeightfield& terrain = *m_grassHeightfield;
+    const std::uint64_t heightBytes = terrain.heights.size() * sizeof(float);
+    m_grassHeightBuffer =
+        device.CreateBuffer(rhi::BufferDesc{heightBytes, rhi::BufferUsage::Storage, true});
+    if (m_grassHeightBuffer == nullptr)
+    {
+        MRE_CRITICAL("Failed to create the grass heightfield buffer");
+        ReleaseGrassResources();
+        return;
+    }
+    m_grassHeightBuffer->Write(terrain.heights.data(), heightBytes);
+
+    // Biome indices: default to grassland when the heightfield carries no classification.
+    const std::size_t vertexCount = terrain.VertexCount();
+    std::vector<std::uint32_t> biomes(vertexCount, 2u);
+    for (std::size_t index = 0; index < vertexCount && index < terrain.biomes.size(); ++index)
+    {
+        biomes[index] = static_cast<std::uint32_t>(terrain.biomes[index]);
+    }
+    m_grassBiomeBuffer = device.CreateBuffer(rhi::BufferDesc{
+        biomes.size() * sizeof(std::uint32_t),
+        rhi::BufferUsage::Storage,
+        true});
+    if (m_grassBiomeBuffer == nullptr)
+    {
+        MRE_CRITICAL("Failed to create the grass biome buffer");
+        ReleaseGrassResources();
+        return;
+    }
+    m_grassBiomeBuffer->Write(biomes.data(), biomes.size() * sizeof(std::uint32_t));
+
     const std::uint32_t framesInFlight = device.GetFramesInFlight();
-    const std::uint64_t patchBytes = m_grassPatches.size() * sizeof(GpuGrassPatch);
-    const std::uint64_t visibleBytes = m_grassPatches.size() * sizeof(std::uint32_t);
+    const std::uint64_t visibleBytes =
+        static_cast<std::uint64_t>(m_grassGridCellCount) * sizeof(GpuGrassPatch);
     const std::uint32_t indirectReset[3] = {0u, 1u, 1u};
 
     for (std::uint32_t frame = 0; frame < framesInFlight; ++frame)
     {
-        std::unique_ptr<rhi::Buffer> patchBuffer = device.CreateBuffer(rhi::BufferDesc{
-            patchBytes,
-            rhi::BufferUsage::Storage,
-            true});
-        if (patchBuffer == nullptr)
-        {
-            MRE_CRITICAL("Failed to create the grass patch buffer");
-            ReleaseGrassResources();
-            return;
-        }
-        patchBuffer->Write(m_grassPatches.data(), patchBytes);
-        m_grassPatchBuffers.push_back(std::move(patchBuffer));
-
-        // The cull pass writes the visible patch indices and accumulates the indirect count.
+        // The cull pass fills the visible patches and accumulates the indirect dispatch count.
         m_grassVisibleBuffers.push_back(
             device.CreateBuffer(rhi::BufferDesc{visibleBytes, rhi::BufferUsage::Storage}));
         m_grassIndirectBuffers.push_back(device.CreateBuffer(rhi::BufferDesc{
@@ -2699,9 +2721,10 @@ void DeferredRenderer::CreateGrassResources(rhi::Device& device)
             ReleaseGrassResources();
             return;
         }
-        set->BindBuffer(0, *m_grassPatchBuffers.back());
-        set->BindBuffer(1, *m_grassVisibleBuffers.back());
-        set->BindBuffer(2, *m_grassIndirectBuffers.back());
+        set->BindBuffer(0, *m_grassHeightBuffer);
+        set->BindBuffer(1, *m_grassBiomeBuffer);
+        set->BindBuffer(2, *m_grassVisibleBuffers.back());
+        set->BindBuffer(3, *m_grassIndirectBuffers.back());
         m_grassSets.push_back(std::move(set));
     }
 }
@@ -2716,8 +2739,8 @@ void DeferredRenderer::RecordGrassCullPass(
         return;
     }
 
-    const std::uint32_t patchCount = GetGrassPatchCount();
-    if (patchCount == 0)
+    const std::uint32_t gridCellCount = m_grassGridCellCount;
+    if (gridCellCount == 0)
     {
         return;
     }
@@ -2731,7 +2754,7 @@ void DeferredRenderer::RecordGrassCullPass(
         sizeof(m_grassPushConstants),
         rhi::ShaderStageMask::Compute);
     commandList.Dispatch(
-        (patchCount + kGrassCullGroupSize - 1u) / kGrassCullGroupSize,
+        (gridCellCount + kGrassCullGroupSize - 1u) / kGrassCullGroupSize,
         1u,
         1u);
     commandList.EndGpuZone();
@@ -4521,8 +4544,29 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
         m_grassPushConstants.patchParams = glm::uvec4{
             kGrassMaxBladesPerPatch,
             m_grassObjectIndex,
-            GetGrassPatchCount(),
-            0u};
+            m_grassGridCellCount,
+            std::max(m_grassSettings.clumpsPerPatch, 1u)};
+        const TerrainHeightfield* grassTerrain = m_grassHeightfield.has_value()
+            ? &*m_grassHeightfield
+            : nullptr;
+        if (grassTerrain != nullptr)
+        {
+            m_grassPushConstants.terrainParams = glm::vec4{
+                grassTerrain->settings.sizeMeters,
+                grassTerrain->settings.sizeMeters * 0.5f,
+                static_cast<float>(grassTerrain->resolution),
+                grassTerrain->waterLevelMeters};
+            m_grassPushConstants.gridParams = glm::vec4{
+                std::max(grassTerrain->cellSizeMeters, 0.05f),
+                std::cos(m_grassSettings.slopeLimitDegrees * 3.14159265358979323846f / 180.0f),
+                m_grassSettings.patchSpacingMeters,
+                m_grassSettings.patchRadiusMeters};
+            m_grassPushConstants.clumpParams = glm::vec4{
+                m_grassSettings.clumpRadiusScale,
+                static_cast<float>(m_grassSettings.seed & 0xFFFFu),
+                m_grassSettings.bladeHeightMeters,
+                0.0f};
+        }
         m_grassPreviousTimeSeconds = m_grassTimeSeconds;
     }
 
