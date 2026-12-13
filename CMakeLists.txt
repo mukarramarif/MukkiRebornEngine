@@ -142,6 +142,7 @@ add_library(mukki_engine STATIC
     Renderer/Deferred/Frustum.cpp
     Renderer/Deferred/GBuffer.cpp
     Renderer/GlobalIllumination/GiAtrousSchedule.cpp
+    Renderer/Grass/GrassPatches.cpp
     Renderer/Lighting/ClusterGrid.cpp
     Renderer/Lighting/Environment.cpp
     Renderer/Lighting/Light.cpp
@@ -263,6 +264,9 @@ if(MRE_BUILD_SANDBOX)
         Renderer/Shaders/debug_line.frag.slang
         Renderer/Shaders/sss_blur.comp.slang
         Renderer/Shaders/composite.frag.slang
+        Renderer/Shaders/grass_cull.comp.slang
+        Renderer/Shaders/grass.mesh.slang
+        Renderer/Shaders/grass.frag.slang
     )
 endif()
 

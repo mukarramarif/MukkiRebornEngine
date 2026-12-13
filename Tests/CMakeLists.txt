@@ -10,6 +10,7 @@ add_executable(mukki_tests
     test_environment.cpp
     test_frustum.cpp
     test_gi_atrous_schedule.cpp
+    test_grass.cpp
     test_gi_probes.cpp
     test_gltf_loader.cpp
     test_hdr_loader.cpp

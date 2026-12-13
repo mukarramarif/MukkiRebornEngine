@@ -77,6 +77,9 @@ constexpr float kMaxFlightCameraDistance = 30.0f;
 // 140 m/s the previous exponential smoothing lagged by tens of metres, which made the plane tiny.
 constexpr float kChaseFollowRate = 25.0f;      // 1/s
 constexpr float kChaseMaxDistanceScale = 1.15f;
+// Clearance kept between the camera and the airplane's bounds so the camera never sits inside the
+// model regardless of the instance scale (the flight scene plane is authored 35x).
+constexpr float kChaseBoundsMargin = 0.75f;
 // Flight near plane. The chase camera sits ~1.5 m from the plane, so a metre-scale near plane
 // would clip the model when the POV distance is at its minimum.
 constexpr float kFlightNearPlane = 0.25f;
@@ -633,6 +636,7 @@ private:
             "Draw items: %u / %u (frustum culled)",
             m_renderer->GetVisibleDrawItemCount(),
             m_renderer->GetTotalDrawItemCount());
+        ImGui::Text("Grass patches: %u", m_renderer->GetGrassPatchCount());
         ImGui::Text(
             "Camera: %.2f, %.2f, %.2f",
             static_cast<double>(m_camera.GetPosition().x),
@@ -1311,17 +1315,74 @@ private:
         m_crashTimer = 0.0f;
         m_flightStatus = "flying";
 
+        // Sync the object first so ChaseCameraOffset sees the respawn pose when it sizes the offset
+        // against the airplane bounds.
+        SyncPlaneObject();
         const glm::quat orientation = m_plane.GetOrientation();
         m_chaseCameraPosition = m_plane.GetPosition() + orientation * ChaseCameraOffset();
-        SyncPlaneObject();
     }
 
-    // Local-space chase camera offset for the current POV distance.
+    // Local-space chase camera offset for the current POV distance. The offset is pushed out past
+    // the airplane's world bounds so the camera always sits just outside the model: a metre-scale
+    // offset would otherwise end up inside the fuselage of the 35x scaled flight-scene plane.
     glm::vec3 ChaseCameraOffset() const
     {
         const float distance =
             std::clamp(m_flightCameraDistance, kMinFlightCameraDistance, kMaxFlightCameraDistance);
-        return glm::vec3{0.0f, distance * kChaseHeightRatio, distance};
+        glm::vec3 offset{0.0f, distance * kChaseHeightRatio, distance};
+        if (m_planeObjectIndex < 0 || m_renderer == nullptr)
+        {
+            return offset;
+        }
+
+        glm::vec3 boundsMin{0.0f};
+        glm::vec3 boundsMax{0.0f};
+        if (!m_renderer->GetSceneObjectFittedBounds(
+                static_cast<std::size_t>(m_planeObjectIndex),
+                boundsMin,
+                boundsMax))
+        {
+            return offset;
+        }
+
+        // Slab test of the ray from the plane origin along the offset direction; tFar is the
+        // distance at which the ray leaves the airplane's bounds.
+        const glm::vec3 direction = glm::normalize(m_plane.GetOrientation() * offset);
+        const glm::vec3 half = (boundsMax - boundsMin) * 0.5f;
+        const glm::vec3 origin = m_plane.GetPosition() - (boundsMin + boundsMax) * 0.5f;
+        float tNear = 0.0f;
+        float tFar = 1.0e30f;
+        bool reached = true;
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            if (std::abs(direction[axis]) < 1.0e-4f)
+            {
+                if (std::abs(origin[axis]) > half[axis])
+                {
+                    reached = false;
+                    break;
+                }
+                continue;
+            }
+            float t1 = (-half[axis] - origin[axis]) / direction[axis];
+            float t2 = (half[axis] - origin[axis]) / direction[axis];
+            if (t1 > t2)
+            {
+                std::swap(t1, t2);
+            }
+            tNear = std::max(tNear, t1);
+            tFar = std::min(tFar, t2);
+        }
+
+        if (reached && tFar >= tNear && tFar > 0.0f)
+        {
+            const float clearance = tFar + kChaseBoundsMargin;
+            if (distance < clearance)
+            {
+                offset = glm::normalize(offset) * clearance;
+            }
+        }
+        return offset;
     }
 
     void SetFlightEnabled(bool enabled)
@@ -1888,6 +1949,7 @@ private:
 
         m_renderer->SetModelScale(1.0f);
         m_renderer->SetGroundVisible(false);
+        m_renderer->RebuildGrass(m_terrain);
         m_terrainActive = true;
         UpdateTerrainPreviewTexture();
         m_terrainPreviewDirty = false;
@@ -2604,6 +2666,50 @@ private:
             }
         }
 
+        ImGui::SeparatorText("Procedural grass (mesh shader)");
+        mukki::GrassSettings grass = m_renderer->GetGrassSettings();
+        bool grassStructuralChanged = false;
+        bool grassEnabled = grass.enabled;
+        if (ImGui::Checkbox("Enable grass", &grassEnabled))
+        {
+            grass.enabled = grassEnabled;
+            grassStructuralChanged = true;
+        }
+        ImGui::Text("Patches: %u", m_renderer->GetGrassPatchCount());
+        ImGui::TextDisabled("Blades are grown per patch in the mesh shader; the grid stays bounded.");
+
+        ImGui::SliderFloat("Patch spacing (m)", &grass.patchSpacingMeters, 1.0f, 12.0f, "%.1f");
+        grassStructuralChanged |= ImGui::IsItemDeactivatedAfterEdit();
+        ImGui::SliderFloat("Patch radius (m)", &grass.patchRadiusMeters, 0.5f, 10.0f, "%.1f");
+        grassStructuralChanged |= ImGui::IsItemDeactivatedAfterEdit();
+        ImGui::SliderFloat("Coverage radius (m)", &grass.coverageRadiusMeters, 50.0f, 1500.0f, "%.0f");
+        grassStructuralChanged |= ImGui::IsItemDeactivatedAfterEdit();
+        ImGui::SliderFloat("Blade height (m)", &grass.bladeHeightMeters, 0.1f, 2.0f, "%.2f");
+        grassStructuralChanged |= ImGui::IsItemDeactivatedAfterEdit();
+        ImGui::SliderFloat("Slope limit (deg)", &grass.slopeLimitDegrees, 5.0f, 80.0f, "%.0f");
+        grassStructuralChanged |= ImGui::IsItemDeactivatedAfterEdit();
+        int grassSeed = static_cast<int>(grass.seed);
+        if (ImGui::DragInt("Grass seed", &grassSeed, 1.0f, 0, 999999))
+        {
+            grass.seed = static_cast<std::uint32_t>(std::max(grassSeed, 0));
+            grassStructuralChanged |= ImGui::IsItemDeactivatedAfterEdit();
+        }
+
+        ImGui::SliderFloat("Blade width (m)", &grass.bladeWidthMeters, 0.005f, 0.12f, "%.3f");
+        ImGui::SliderFloat("Cull distance (m)", &grass.endDistanceMeters, 20.0f, 400.0f, "%.0f");
+        ImGui::SliderFloat("LOD start", &grass.lodStartFraction, 0.0f, 0.9f, "%.2f");
+        ImGui::SliderFloat("Wind strength", &grass.windStrength, 0.0f, 0.6f, "%.2f");
+        ImGui::SliderFloat("Wind speed", &grass.windSpeed, 0.0f, 4.0f, "%.2f");
+        ImGui::SliderAngle("Wind direction", &grass.windDirectionRadians, 0.0f, 360.0f);
+        ImGui::ColorEdit3("Grass color", &grass.baseColor.x);
+        ImGui::SliderFloat("Grass roughness", &grass.roughness, 0.05f, 1.0f, "%.2f");
+
+        m_renderer->SetGrassSettings(grass);
+        if (grassStructuralChanged && m_renderer != nullptr && !m_terrain.Empty())
+        {
+            m_renderer->RebuildGrass(m_terrain);
+        }
+
         ImGui::End();
     }
 
@@ -2660,7 +2766,8 @@ private:
             kMinFlightCameraDistance,
             kMaxFlightCameraDistance,
             "%.1f");
-        ImGui::SetItemTooltip("Moves the chase camera closer to or farther behind the plane.");
+        ImGui::SetItemTooltip(
+            "Desired chase distance; the camera is pushed outside the airplane's bounds automatically.");
 
         ImGui::SeparatorText("Controls");
         ImGui::TextUnformatted("Mouse: pitch / roll (captured cursor)");

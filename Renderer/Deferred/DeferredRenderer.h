@@ -27,6 +27,7 @@
 #include "Renderer/FrameView.h"
 #include "Renderer/Clouds/CloudSettings.h"
 #include "Renderer/GlobalIllumination/GiTypes.h"
+#include "Renderer/Grass/GrassSettings.h"
 #include "Renderer/Lighting/ClusterGrid.h"
 #include "Renderer/Lighting/Environment.h"
 #include "Renderer/Lighting/Light.h"
@@ -372,6 +373,19 @@ public:
     // Nubis-style volumetric clouds rendered over the sky.
     void SetCloudSettings(const CloudSettings& settings);
     [[nodiscard]] const CloudSettings& GetCloudSettings() const { return m_cloudSettings; }
+
+    // Procedural mesh-shader grass over the generated terrain. The patch grid is rebuilt whenever
+    // the settings change or a heightfield is supplied (`RebuildGrass`); scenes with a terrain block
+    // build it automatically. `GetGrassPatchCount` reports the generated patch count.
+    void SetGrassSettings(const GrassSettings& settings);
+    [[nodiscard]] const GrassSettings& GetGrassSettings() const { return m_grassSettings; }
+    void RebuildGrass(const TerrainHeightfield& heightfield);
+    void ClearGrass();
+    [[nodiscard]] std::uint32_t GetGrassPatchCount() const
+    {
+        return static_cast<std::uint32_t>(m_grassPatches.size());
+    }
+    [[nodiscard]] bool IsGrassActive() const { return m_grassActive; }
     [[nodiscard]] bool IsCloudActive() const;
 
     bool LoadModel(const std::filesystem::path& path);
@@ -1092,6 +1106,37 @@ private:
     std::uint32_t m_cloudHeight = 0;
     std::uint32_t m_cloudFrameCounter = 0;
     bool m_cloudNoiseReady = false;
+
+    // Procedural grass (mesh shader patches culled into an indirect dispatch).
+    void BuildGrassGeometry();
+    void CreateGrassResources(rhi::Device& device);
+    void ReleaseGrassResources();
+    void RecordGrassCullPass(rhi::CommandList& commandList, std::uint32_t frameIndex);
+    void RecordGrassDraw(rhi::CommandList& commandList, std::uint32_t frameIndex);
+    void RecordGrassSecondary(std::uint32_t frameIndex, const rhi::RenderingDesc& desc);
+    [[nodiscard]] bool IsGrassRenderable() const
+    {
+        return m_grassActive && m_grassPipeline != nullptr && m_grassCullPipeline != nullptr &&
+               m_grassSets.size() > 0;
+    }
+    GrassSettings m_grassSettings{};
+    std::vector<GpuGrassPatch> m_grassPatches{};
+    std::optional<TerrainHeightfield> m_grassHeightfield{};
+    std::unique_ptr<rhi::Shader> m_grassCullShader{};
+    std::unique_ptr<rhi::Shader> m_grassMeshShader{};
+    std::unique_ptr<rhi::Shader> m_grassFragmentShader{};
+    std::unique_ptr<rhi::DescriptorSetLayout> m_grassSetLayout{};
+    std::unique_ptr<rhi::Pipeline> m_grassCullPipeline{};
+    std::unique_ptr<rhi::Pipeline> m_grassPipeline{};
+    std::vector<std::unique_ptr<rhi::Buffer>> m_grassPatchBuffers{};
+    std::vector<std::unique_ptr<rhi::Buffer>> m_grassVisibleBuffers{};
+    std::vector<std::unique_ptr<rhi::Buffer>> m_grassIndirectBuffers{};
+    std::vector<std::unique_ptr<rhi::DescriptorSet>> m_grassSets{};
+    GrassPushConstants m_grassPushConstants{};
+    float m_grassTimeSeconds = 0.0f;
+    float m_grassPreviousTimeSeconds = 0.0f;
+    std::uint32_t m_grassObjectIndex = 0;
+    bool m_grassActive = false;
     std::uint32_t m_giFrameCounter = 0;
     std::unique_ptr<rhi::Texture> m_blackTexture{};
     std::unique_ptr<rhi::DescriptorSetLayout> m_reflectionTraceSetLayout{};
@@ -1171,6 +1216,9 @@ private:
     std::unordered_map<std::string, std::size_t> m_modelCache{};
     std::vector<SceneObjectInstance> m_objectInstances{};
     std::vector<std::vector<std::unique_ptr<rhi::CommandList>>> m_gbufferSecondaries{};
+    // One extra secondary per frame records the indirect grass mesh dispatch into the G-buffer
+    // scope (recording it as a secondary avoids mixing inline draws with secondary batches).
+    std::vector<std::unique_ptr<rhi::CommandList>> m_grassSecondaries{};
     std::vector<std::unique_ptr<rhi::Buffer>> m_lightBuffers{};
     std::vector<std::unique_ptr<rhi::Buffer>> m_clusterUniformBuffers{};
     std::vector<std::unique_ptr<rhi::Buffer>> m_clusterCountBuffers{};

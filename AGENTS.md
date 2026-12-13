@@ -92,7 +92,10 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   plane object through `DeferredRenderer::UpdateSceneObjectTransform` and drives a banked chase
   camera via `Camera::SetView(position, forward, up)`. The chase camera smooths its pose but is hard
   capped to the POV offset distance, so the plane stays close at any airspeed (default offset 1.25 m
-  behind / 0.7x above; the `Flight` window's `POV distance` slider spans 0.5-30 m). Crash detection
+  behind / 0.7x above; the `Flight` window's `POV distance` slider spans 0.5-30 m). The offset is
+  also pushed outside the airplane's `GetSceneObjectFittedBounds` box (slab exit + 0.75 m
+  clearance) because the flight-scene plane is instanced at scale 35, where a metre-scale offset
+  would sit inside the fuselage and clip against the near plane. Crash detection
   tests the plane sphere against cached building AABBs (`GetSceneObjectFittedBounds`), the floor top
   and a 12 km boundary; a crash freezes the plane, respawns after ~1.6 s and counts attempts (`R`
   resets). Flight near plane is 0.25 m / 25 km at 70 degrees FOV so the model is not clipped when the
@@ -211,6 +214,22 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   culls casters against its light-space box, and the spot/point range tests reuse the same spheres.
   `GetVisibleDrawItemCount`/`GetTotalDrawItemCount` feed the sandbox `Stats` HUD, the `Scenes` window
   has a toggle and `MRE_FRUSTUM_CULL_OFF` disables the pass; `Tests/test_frustum.cpp` covers the math.
+- Procedural grass (GPUOpen "Procedural grass rendering" mesh shader technique):
+  `Renderer/Grass/GrassPatches` builds a deterministic jittered patch grid from the
+  `TerrainHeightfield` (water/slope/biome filtered, bounded by `GrassSettings::coverageRadiusMeters`)
+  and `Renderer/Shaders/grass.slang` holds the shared Bezier-blade helpers, push constants, RNG and
+  wind. `grass_cull.comp.slang` culls the patches by distance and frustum into a per-frame visible
+  list and accumulates the indirect mesh-task count (`CommandList::MeshTaskIndirectBarrier`);
+  `grass.mesh.slang` grows up to 32 blades per patch (8 vertices / 6 triangles per blade, inside the
+  guaranteed 256/256 mesh output limits), thins the blade count with distance while widening the
+  survivors, evaluates the current and previous wind pose for motion vectors, and `grass.frag.slang`
+  writes all eight G-buffer targets (root-to-tip self shadow, meadow noise, ground-normal blended
+  normal). Grass draws through a secondary command buffer inside the G-buffer scope and appends one
+  extra `GpuObjectData` entry so the deferred lighting fetches neutral material data via
+  `position.w`. `DeferredRenderer::SetGrassSettings`/`RebuildGrass` drive it (`LoadScene` builds
+  scene-terrain grass automatically, the sandbox rebuilds standalone landscapes); the `Terrain`
+  window exposes the controls and `Tests/test_grass.cpp` covers generation, filtering and
+  determinism. Grass requires mesh shader support and is skipped otherwise.
 - Bindless: descriptor indexing is a hard device requirement. Textures get a bindless index from the
   device and are bound into a global update-after-bind `SampledImage` array set; shaders sample them
   through `Texture2D textures[]` with `NonUniformResourceIndex`.

@@ -7,6 +7,7 @@
 #include "PCG/PcgValidator.h"
 #include "Renderer/Clouds/CloudNoise.h"
 #include "Renderer/Deferred/Frustum.h"
+#include "Renderer/Grass/GrassPatches.h"
 #include "Renderer/GlobalIllumination/GiAtrousSchedule.h"
 #include "Renderer/Lighting/Subsurface.h"
 #include "Renderer/Meshlets/MeshletBuilder.h"
@@ -323,6 +324,19 @@ bool DeferredRenderer::Init(rhi::Device& device, const Desc& desc)
     m_cloudShadowSetLayout =
         device.CreateDescriptorSetLayout(rhi::MergeShaderReflectionBindings(cloudShadowStages, 0));
 
+    // Grass is only available on devices with mesh shaders. Set 0 is the shared scene set; set 1
+    // holds the patch buffer, the cull pass's visible list and its indirect command.
+    if (m_grassCullShader != nullptr && m_grassMeshShader != nullptr &&
+        m_grassFragmentShader != nullptr)
+    {
+        const std::array<const rhi::Shader*, 3> grassSetStages{
+            m_grassCullShader.get(),
+            m_grassMeshShader.get(),
+            m_grassFragmentShader.get()};
+        m_grassSetLayout = device.CreateDescriptorSetLayout(
+            rhi::MergeShaderReflectionBindings(grassSetStages, 1));
+    }
+
     MRE_ASSERT(
         m_sceneSetLayout != nullptr && m_bindlessSetLayout != nullptr &&
             m_lightingSetLayout != nullptr && m_clusterSetLayout != nullptr && m_shadowSetLayout != nullptr,
@@ -413,6 +427,8 @@ bool DeferredRenderer::Init(rhi::Device& device, const Desc& desc)
 
     m_gbufferSecondaries.clear();
     m_gbufferSecondaries.resize(framesInFlight);
+    m_grassSecondaries.clear();
+    m_grassSecondaries.reserve(framesInFlight);
     m_shadowSecondaries.clear();
     m_shadowSecondaries.resize(framesInFlight);
     for (std::uint32_t frame = 0; frame < framesInFlight; ++frame)
@@ -428,6 +444,8 @@ bool DeferredRenderer::Init(rhi::Device& device, const Desc& desc)
         {
             m_shadowSecondaries[frame].push_back(device.CreateSecondaryCommandList());
         }
+
+        m_grassSecondaries.push_back(device.CreateSecondaryCommandList());
     }
 
     if (!CreateScene() || !CreatePipelines(device))
@@ -540,6 +558,7 @@ void DeferredRenderer::Shutdown()
     m_sceneDrawItems.clear();
     m_groundDrawItemValid = false;
     m_gbufferSecondaries.clear();
+    m_grassSecondaries.clear();
     m_shadowSecondaries.clear();
     m_tlas.clear();
     m_geometryDataBuffers.clear();
@@ -1016,6 +1035,7 @@ bool DeferredRenderer::LoadScene(const SceneDescription& scene)
             terrain.ChunkCount(),
             terrain.lodCount,
             m_sceneTerrain->stats.generationSeconds);
+        RebuildGrass(*m_sceneTerrain);
     }
 
     // PCG decorations: run the embedded grammar over the terrain patch graph and upload the
@@ -2221,6 +2241,9 @@ void DeferredRenderer::UpdateAnimations(float deltaSeconds)
         return;
     }
 
+    // The grass wind clock advances with the simulation delta so it is frame-rate independent.
+    m_grassTimeSeconds += std::max(deltaSeconds, 0.0f);
+
     bool anyChanged = false;
     for (SceneObjectInstance& instance : m_objectInstances)
     {
@@ -2537,7 +2560,238 @@ void DeferredRenderer::ClearModels()
     m_hasSssMaterials = false;
     m_meshletCount = 0;
     m_meshletTriangleCount = 0;
+    ClearGrass();
     ++m_geometryRevision;
+}
+
+void DeferredRenderer::SetGrassSettings(const GrassSettings& settings)
+{
+    m_grassSettings = settings;
+    m_grassSettings.patchSpacingMeters = std::max(m_grassSettings.patchSpacingMeters, 0.25f);
+    m_grassSettings.patchRadiusMeters = std::clamp(
+        m_grassSettings.patchRadiusMeters,
+        0.1f,
+        m_grassSettings.patchSpacingMeters * 1.5f);
+    m_grassSettings.coverageRadiusMeters =
+        std::max(m_grassSettings.coverageRadiusMeters, m_grassSettings.patchSpacingMeters);
+    m_grassSettings.bladeHeightMeters = std::max(m_grassSettings.bladeHeightMeters, 0.01f);
+    m_grassSettings.bladeWidthMeters = std::max(m_grassSettings.bladeWidthMeters, 0.0f);
+    m_grassSettings.endDistanceMeters = std::max(m_grassSettings.endDistanceMeters, 1.0f);
+    m_grassSettings.lodStartFraction = std::clamp(m_grassSettings.lodStartFraction, 0.0f, 0.95f);
+    m_grassSettings.slopeLimitDegrees = std::clamp(m_grassSettings.slopeLimitDegrees, 0.0f, 89.0f);
+    m_grassSettings.windStrength = std::max(m_grassSettings.windStrength, 0.0f);
+    m_grassSettings.windSpeed = std::max(m_grassSettings.windSpeed, 0.0f);
+    m_grassSettings.roughness = std::clamp(m_grassSettings.roughness, 0.04f, 1.0f);
+}
+
+void DeferredRenderer::RebuildGrass(const TerrainHeightfield& heightfield)
+{
+    m_grassHeightfield = heightfield;
+    BuildGrassGeometry();
+}
+
+void DeferredRenderer::ClearGrass()
+{
+    ReleaseGrassResources();
+    m_grassHeightfield.reset();
+}
+
+void DeferredRenderer::ReleaseGrassResources()
+{
+    if (m_device != nullptr && (!m_grassSets.empty() || !m_grassPatchBuffers.empty()))
+    {
+        m_device->WaitIdle();
+    }
+    m_grassSets.clear();
+    m_grassPatchBuffers.clear();
+    m_grassVisibleBuffers.clear();
+    m_grassIndirectBuffers.clear();
+    m_grassPatches.clear();
+    m_grassActive = false;
+    m_grassObjectIndex = 0u;
+}
+
+void DeferredRenderer::BuildGrassGeometry()
+{
+    ReleaseGrassResources();
+
+    if (!m_initialized || m_device == nullptr || !m_grassSettings.enabled ||
+        !m_grassHeightfield.has_value() || m_grassSetLayout == nullptr ||
+        m_grassCullPipeline == nullptr || m_grassPipeline == nullptr)
+    {
+        return;
+    }
+
+    BuildGrassPatches(*m_grassHeightfield, m_grassSettings, m_grassPatches);
+    if (m_grassPatches.empty())
+    {
+        MRE_INFO("Grass: no patches generated for the current terrain and settings");
+        return;
+    }
+
+    CreateGrassResources(*m_device);
+    m_grassActive = !m_grassSets.empty();
+    if (m_grassActive)
+    {
+        MRE_INFO(
+            "Grass: {} patches ({} m spacing, {:.0f} m cull distance, max {} blades/patch)",
+            m_grassPatches.size(),
+            m_grassSettings.patchSpacingMeters,
+            m_grassSettings.endDistanceMeters,
+            kGrassMaxBladesPerPatch);
+    }
+}
+
+void DeferredRenderer::CreateGrassResources(rhi::Device& device)
+{
+    m_grassSets.clear();
+    m_grassPatchBuffers.clear();
+    m_grassVisibleBuffers.clear();
+    m_grassIndirectBuffers.clear();
+    if (m_grassSetLayout == nullptr || m_grassPatches.empty())
+    {
+        return;
+    }
+
+    const std::uint32_t framesInFlight = device.GetFramesInFlight();
+    const std::uint64_t patchBytes = m_grassPatches.size() * sizeof(GpuGrassPatch);
+    const std::uint64_t visibleBytes = m_grassPatches.size() * sizeof(std::uint32_t);
+    const std::uint32_t indirectReset[3] = {0u, 1u, 1u};
+
+    for (std::uint32_t frame = 0; frame < framesInFlight; ++frame)
+    {
+        std::unique_ptr<rhi::Buffer> patchBuffer = device.CreateBuffer(rhi::BufferDesc{
+            patchBytes,
+            rhi::BufferUsage::Storage,
+            true});
+        if (patchBuffer == nullptr)
+        {
+            MRE_CRITICAL("Failed to create the grass patch buffer");
+            ReleaseGrassResources();
+            return;
+        }
+        patchBuffer->Write(m_grassPatches.data(), patchBytes);
+        m_grassPatchBuffers.push_back(std::move(patchBuffer));
+
+        // The cull pass writes the visible patch indices and accumulates the indirect count.
+        m_grassVisibleBuffers.push_back(
+            device.CreateBuffer(rhi::BufferDesc{visibleBytes, rhi::BufferUsage::Storage}));
+        m_grassIndirectBuffers.push_back(device.CreateBuffer(rhi::BufferDesc{
+            3u * sizeof(std::uint32_t),
+            rhi::BufferUsage::Storage,
+            true,
+            false,
+            0u,
+            false,
+            true}));
+        if (m_grassVisibleBuffers.back() == nullptr || m_grassIndirectBuffers.back() == nullptr)
+        {
+            MRE_CRITICAL("Failed to create the grass cull buffers");
+            ReleaseGrassResources();
+            return;
+        }
+        m_grassIndirectBuffers.back()->Write(indirectReset, sizeof(indirectReset));
+
+        std::unique_ptr<rhi::DescriptorSet> set = device.CreateDescriptorSet(*m_grassSetLayout);
+        if (set == nullptr)
+        {
+            MRE_CRITICAL("Failed to create the grass descriptor set");
+            ReleaseGrassResources();
+            return;
+        }
+        set->BindBuffer(0, *m_grassPatchBuffers.back());
+        set->BindBuffer(1, *m_grassVisibleBuffers.back());
+        set->BindBuffer(2, *m_grassIndirectBuffers.back());
+        m_grassSets.push_back(std::move(set));
+    }
+}
+
+void DeferredRenderer::RecordGrassCullPass(
+    rhi::CommandList& commandList,
+    std::uint32_t frameIndex)
+{
+    if (!IsGrassRenderable() || frameIndex >= m_grassSets.size() ||
+        frameIndex >= m_sceneSets.size() || m_grassCullPipeline == nullptr)
+    {
+        return;
+    }
+
+    const std::uint32_t patchCount = GetGrassPatchCount();
+    if (patchCount == 0)
+    {
+        return;
+    }
+
+    commandList.BeginGpuZone("GrassCull");
+    commandList.BindPipeline(*m_grassCullPipeline);
+    commandList.BindDescriptorSet(0, *m_sceneSets[frameIndex]);
+    commandList.BindDescriptorSet(1, *m_grassSets[frameIndex]);
+    commandList.SetPushConstants(
+        &m_grassPushConstants,
+        sizeof(m_grassPushConstants),
+        rhi::ShaderStageMask::Compute);
+    commandList.Dispatch(
+        (patchCount + kGrassCullGroupSize - 1u) / kGrassCullGroupSize,
+        1u,
+        1u);
+    commandList.EndGpuZone();
+    commandList.MeshTaskIndirectBarrier();
+}
+
+void DeferredRenderer::RecordGrassDraw(
+    rhi::CommandList& commandList,
+    std::uint32_t frameIndex)
+{
+    if (!IsGrassRenderable() || frameIndex >= m_grassSets.size() ||
+        frameIndex >= m_grassIndirectBuffers.size() || m_grassPipeline == nullptr ||
+        frameIndex >= m_sceneSets.size())
+    {
+        return;
+    }
+
+    // Drawn inside the G-buffer rendering scope, so no nested GPU zone here (the surrounding
+    // "GBuffer" zone is already open on this command list).
+    commandList.BindPipeline(*m_grassPipeline);
+    commandList.BindDescriptorSet(0, *m_sceneSets[frameIndex]);
+    commandList.BindDescriptorSet(1, *m_grassSets[frameIndex]);
+    commandList.SetPushConstants(
+        &m_grassPushConstants,
+        sizeof(m_grassPushConstants),
+        rhi::ShaderStageMask::FragmentMesh);
+    commandList.DrawMeshTasksIndirect(
+        *m_grassIndirectBuffers[frameIndex],
+        0u,
+        1u,
+        sizeof(GpuMeshTaskCommand));
+}
+
+void DeferredRenderer::RecordGrassSecondary(
+    std::uint32_t frameIndex,
+    const rhi::RenderingDesc& desc)
+{
+    if (!IsGrassRenderable() || frameIndex >= m_grassSecondaries.size() ||
+        frameIndex >= m_grassSets.size() || frameIndex >= m_grassIndirectBuffers.size() ||
+        frameIndex >= m_sceneSets.size() || m_grassPipeline == nullptr ||
+        m_grassSecondaries[frameIndex] == nullptr)
+    {
+        return;
+    }
+
+    rhi::CommandList& secondary = *m_grassSecondaries[frameIndex];
+    secondary.BeginSecondary(desc);
+    secondary.BindPipeline(*m_grassPipeline);
+    secondary.BindDescriptorSet(0, *m_sceneSets[frameIndex]);
+    secondary.BindDescriptorSet(1, *m_grassSets[frameIndex]);
+    secondary.SetPushConstants(
+        &m_grassPushConstants,
+        sizeof(m_grassPushConstants),
+        rhi::ShaderStageMask::FragmentMesh);
+    secondary.DrawMeshTasksIndirect(
+        *m_grassIndirectBuffers[frameIndex],
+        0u,
+        1u,
+        sizeof(GpuMeshTaskCommand));
+    secondary.End();
 }
 
 void DeferredRenderer::UnloadModel()
@@ -2702,6 +2956,35 @@ void DeferredRenderer::UpdateObjectData(std::uint32_t frameIndex)
     for (DrawItem& item : m_modelDrawItems)
     {
         updateItem(item);
+    }
+
+    // One extra object data slot backs the procedural grass. The grass fragment writes this index
+    // into the G-buffer position.w so the lighting pass fetches valid (neutral) material data and
+    // its texture fetches read the white default instead of unbound descriptors.
+    m_grassObjectIndex = 0u;
+    if (m_grassActive && objectData.size() < kMaxObjectData)
+    {
+        const std::uint32_t whiteIndex = m_whiteTexture->GetBindlessIndex();
+        const std::uint32_t samplerIndex =
+            GetSamplerIndex(rhi::AddressMode::Repeat, rhi::AddressMode::Repeat);
+
+        GpuObjectData grass{};
+        grass.specular = glm::vec4{1.0f, 1.0f, 1.0f, 1.0f};
+        grass.specularTextureIndices = glm::uvec4{whiteIndex, whiteIndex, 0u, 0u};
+        grass.specularSamplerIndices = glm::uvec4{samplerIndex, samplerIndex, 0u, 0u};
+        grass.volume = glm::vec4{0.0f, 1.5f, 0.0f, 0.0f};
+        grass.attenuation = glm::vec4{1.0f, 1.0f, 1.0f, 0.0f};
+        grass.volumeTextureIndices = glm::uvec4{whiteIndex, whiteIndex, 0u, 0u};
+        grass.volumeSamplerIndices = glm::uvec4{samplerIndex, samplerIndex, 0u, 0u};
+        grass.alpha = glm::vec4{0.0f, 0.5f, 0.0f, 0.0f};
+        grass.sheenTextureIndices = glm::uvec4{whiteIndex, whiteIndex, 0u, 0u};
+        grass.sheenSamplerIndices = glm::uvec4{samplerIndex, samplerIndex, 0u, 0u};
+        grass.emissiveTextureIndices = glm::uvec4{whiteIndex, 0u, 0u, 0u};
+        grass.emissiveSamplerIndices = glm::uvec4{samplerIndex, 0u, 0u, 0u};
+        grass.subsurfaceTextureIndices = glm::uvec4{whiteIndex, whiteIndex, 0u, 0u};
+        grass.subsurfaceSamplerIndices = glm::uvec4{samplerIndex, samplerIndex, 0u, 0u};
+        m_grassObjectIndex = static_cast<std::uint32_t>(objectData.size());
+        objectData.push_back(grass);
     }
 
     // Assign the per-frame compacted meshlet slices and rearm the indirect mesh-task commands. The
@@ -4212,6 +4495,37 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
     UpdateUniforms(frameIndex, view);
     UpdateTerrainLod(view.position);
     UpdateObjectData(frameIndex);
+
+    // Grass: rearm the indirect mesh dispatch and the per-frame push constants. UpdateObjectData
+    // appends one extra object data slot past the draw items, which the grass fragments reference.
+    const bool grassRenderable =
+        IsGrassRenderable() && frameIndex < m_grassSets.size() &&
+        frameIndex < m_grassIndirectBuffers.size() && m_grassIndirectBuffers[frameIndex] != nullptr &&
+        m_grassObjectIndex < kMaxObjectData;
+    if (grassRenderable)
+    {
+        const std::uint32_t indirectReset[3] = {0u, 1u, 1u};
+        m_grassIndirectBuffers[frameIndex]->Write(indirectReset, sizeof(indirectReset));
+        m_grassPushConstants.timeParams = glm::vec4{
+            m_grassTimeSeconds,
+            m_grassPreviousTimeSeconds,
+            m_grassSettings.endDistanceMeters,
+            m_grassSettings.bladeWidthMeters};
+        m_grassPushConstants.windParams = glm::vec4{
+            m_grassSettings.windStrength,
+            m_grassSettings.windSpeed,
+            m_grassSettings.windDirectionRadians,
+            m_grassSettings.lodStartFraction};
+        m_grassPushConstants.colorParams =
+            glm::vec4{m_grassSettings.baseColor, m_grassSettings.roughness};
+        m_grassPushConstants.patchParams = glm::uvec4{
+            kGrassMaxBladesPerPatch,
+            m_grassObjectIndex,
+            GetGrassPatchCount(),
+            0u};
+        m_grassPreviousTimeSeconds = m_grassTimeSeconds;
+    }
+
     BuildAccelerationStructures(commandList, frameIndex);
 
     rhi::RenderingDesc gbufferDesc{};
@@ -4453,6 +4767,10 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
     {
         RecordMeshletCullPass(commandList, frameIndex, opaqueItems);
     }
+    if (grassRenderable)
+    {
+        RecordGrassCullPass(commandList, frameIndex);
+    }
 
     commandList.BeginGpuZone("GBuffer");
 
@@ -4466,10 +4784,18 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
             meshCompactionActive);
 
         std::vector<const rhi::CommandList*> secondaries{};
-        secondaries.reserve(batchCount);
+        secondaries.reserve(batchCount + 1u);
         for (std::uint32_t batch = 0; batch < batchCount; ++batch)
         {
             secondaries.push_back(m_gbufferSecondaries[frameIndex][batch].get());
+        }
+        if (grassRenderable && frameIndex < m_grassSecondaries.size() &&
+            m_grassSecondaries[frameIndex] != nullptr)
+        {
+            // Record the grass dispatch as a secondary so the scope can be flagged secondary-only
+            // and the primary dynamic state stays valid after ExecuteCommands.
+            RecordGrassSecondary(frameIndex, gbufferDesc);
+            secondaries.push_back(m_grassSecondaries[frameIndex].get());
         }
 
         gbufferDesc.secondaryCommandBuffers = true;
@@ -4538,6 +4864,10 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
                 sizeof(ObjectPushConstants),
                 rhi::ShaderStageMask::VertexFragment);
             commandList.DrawIndexed(item->indexCount, item->firstIndex);
+        }
+        if (grassRenderable)
+        {
+            RecordGrassDraw(commandList, frameIndex);
         }
         commandList.EndRendering();
     }
@@ -5499,6 +5829,15 @@ bool DeferredRenderer::LoadShaders(rhi::Device& device, const std::filesystem::p
         m_shadowMeshShader = device.CreateShader(
             rhi::ShaderStage::Mesh,
             shaderDirectory / "shadow.mesh.spv");
+        m_grassCullShader = device.CreateShader(
+            rhi::ShaderStage::Compute,
+            shaderDirectory / "grass_cull.comp.spv");
+        m_grassMeshShader = device.CreateShader(
+            rhi::ShaderStage::Mesh,
+            shaderDirectory / "grass.mesh.spv");
+        m_grassFragmentShader = device.CreateShader(
+            rhi::ShaderStage::Fragment,
+            shaderDirectory / "grass.frag.spv");
         m_shadowCullShader = device.CreateShader(
             rhi::ShaderStage::Compute,
             shaderDirectory / "shadow_cull.comp.spv");
@@ -5587,6 +5926,45 @@ bool DeferredRenderer::CreatePipelines(rhi::Device& device)
         gbufferMeshPipelineDesc.colorFormats = gbufferPipelineDesc.colorFormats;
         gbufferMeshPipelineDesc.depthFormat = rhi::Format::D32Sfloat;
         m_gbufferMeshPipeline = device.CreatePipeline(gbufferMeshPipelineDesc);
+    }
+
+    // Procedural grass: a compute pass culls the patch grid into an indirect mesh dispatch, and the
+    // mesh/fragment pair writes the G-buffer targets. Both pipelines share the scene set (set 0) and
+    // the grass buffer set (set 1).
+    if (m_grassCullShader != nullptr && m_grassMeshShader != nullptr &&
+        m_grassFragmentShader != nullptr && m_grassSetLayout != nullptr)
+    {
+        const std::array<const rhi::Shader*, 1> grassCullStages{m_grassCullShader.get()};
+        rhi::PipelineDesc grassCullPipelineDesc{};
+        grassCullPipelineDesc.computeShader = m_grassCullShader.get();
+        rhi::ApplyShaderReflection(grassCullPipelineDesc, grassCullStages);
+        grassCullPipelineDesc.descriptorSetLayouts = {
+            m_sceneSetLayout.get(),
+            m_grassSetLayout.get()};
+        m_grassCullPipeline = device.CreatePipeline(grassCullPipelineDesc);
+
+        const std::array<const rhi::Shader*, 2> grassStages{
+            m_grassMeshShader.get(),
+            m_grassFragmentShader.get()};
+        rhi::PipelineDesc grassPipelineDesc{};
+        grassPipelineDesc.meshShader = m_grassMeshShader.get();
+        grassPipelineDesc.fragmentShader = m_grassFragmentShader.get();
+        rhi::ApplyShaderReflection(grassPipelineDesc, grassStages);
+        grassPipelineDesc.depthTest = true;
+        grassPipelineDesc.depthWrite = true;
+        grassPipelineDesc.blend = false;
+        grassPipelineDesc.cullMode = rhi::CullMode::None;
+        grassPipelineDesc.descriptorSetLayouts = {
+            m_sceneSetLayout.get(),
+            m_grassSetLayout.get()};
+        grassPipelineDesc.colorFormats = gbufferPipelineDesc.colorFormats;
+        grassPipelineDesc.depthFormat = rhi::Format::D32Sfloat;
+        m_grassPipeline = device.CreatePipeline(grassPipelineDesc);
+
+        if (m_grassCullPipeline == nullptr || m_grassPipeline == nullptr)
+        {
+            MRE_WARN("Failed to create the grass pipelines; procedural grass stays disabled");
+        }
     }
 
     // Compute cull feeding the G-buffer meshlet draws: set 0 is the scene uniform set, set 1 the

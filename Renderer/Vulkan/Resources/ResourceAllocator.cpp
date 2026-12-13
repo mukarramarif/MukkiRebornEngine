@@ -552,8 +552,10 @@ std::unique_ptr<rhi::AccelerationStructure> VkResourceAllocator::CreateTopLevelA
     const std::vector<vk::AccelerationStructureInstanceKHR> nativeInstances = ToVkInstances(desc.instances);
     const std::uint64_t instanceBytes = nativeInstances.size() * sizeof(vk::AccelerationStructureInstanceKHR);
 
+    // VK_GEOMETRY_TYPE_INSTANCES_KHR requires the instance buffer device address to be 16-byte
+    // aligned; VMA's default alignment can return an unaligned address depending on the heap layout.
     std::unique_ptr<rhi::Buffer> instanceBuffer = CreateBuffer(
-        rhi::BufferDesc{instanceBytes, rhi::BufferUsage::AccelerationStructureInput, true},
+        rhi::BufferDesc{instanceBytes, rhi::BufferUsage::AccelerationStructureInput, true, false, 16u},
         nativeInstances.data(),
         instanceBytes);
     if (instanceBuffer == nullptr)
