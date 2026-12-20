@@ -231,7 +231,39 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   material data via `position.w`. `DeferredRenderer::SetGrassSettings`/`RebuildGrass` drive it
   (`LoadScene` builds scene-terrain grass automatically, the sandbox rebuilds standalone
   landscapes); the `Terrain` window exposes the controls and `Tests/test_grass.cpp` covers the grid
-  sizing. Grass requires mesh shader support and is skipped otherwise.
+  determinism. Grass requires mesh shader support and is skipped otherwise.
+- Jet exhaust: procedural afterburner plume for the flight demo. `Renderer/Effects/JetExhaustSettings.h`
+  holds the settings/push constants; `jet_exhaust.vert.slang` builds a cone shell behind the nozzle
+  from `SV_VertexID` (no vertex buffer) with per-vertex flutter, and `jet_exhaust.frag.slang` shades
+  the hot core-to-tail gradient, scrolling turbulence, shock diamonds, flicker and a near-camera
+  fade. It renders additively (`PipelineDesc::additiveBlend`) inside the HDR lighting scope after the
+  transparent pass, depth tested against the G-buffer without writing depth. The sandbox derives the
+  nozzle from the player plane's fitted model bounds (`GetSceneObjectLocalBounds`, tail at the
+  model's -X), builds an exhaust frame whose +Z follows the tail through the scene `modelRotation`,
+  and feeds the flight throttle every frame; the `Flight` window has the plume controls. Hidden
+  while not flying (or crashed).
+- Audio: miniaudio (vcpkg port `miniaudio`, header-only) wrapped in `Audio/` as an engine core
+  module; the sandbox and public headers never expose miniaudio types (the implementation lives in
+  `Audio/Backend/Miniaudio/`). `AudioSettings.h` holds the dB helpers, `AudioGroup`
+  (Master/Sfx/Music/Ambient), `AudioListener` and the clip/voice descriptors; `AudioEngine` is a
+  pimpl with `Init/Shutdown`, `LoadClip` (WAV/FLAC/MP3, decoded to float or streamed), `CreateClip`
+  (procedural PCM for tests/effects), `Play/Stop/Pause/StopAll`, per-voice transform/volume/pitch,
+  listener + group volume/mute, and `Update(dt)` for fades, approximate doppler and retiring
+  finished voices. The API is dB-based; master volume maps to `ma_engine_set_volume`. The `Null`
+  backend drives a real miniaudio null device (via a null-backend context) so sounds still start and
+  finish headlessly; select it with `MRE_AUDIO_OFF` / `--audio-off`. Scene binary v13 adds an
+  optional root `audio` block (`SceneAudioSettings`: enabled/masterVolumeDb/music/ambience tracks)
+  and a per-object `audio` block (`SceneAudio`: clip/loop/volumeDb/pitch/spatialized/
+  min/max distance/autoplay); `SceneJson` parses/serializes both and `SceneBinary` writes them after
+  the decorations block (v4-v12 still decode with defaults). `DeferredRenderer::LoadScene` is
+  renderer-only, so the sandbox applies audio in `ApplySceneAudio` (music/ambience stream + loop,
+  per-object autoplay emitters) and drives the player plane's jet engine voice from the flight
+  throttle in `UpdateJetAudio` (volume -26..0 dB, pitch 0.6..1.5); when `AssetLibrary/audio/
+  jet_engine.wav` is missing it synthesizes a deterministic loop (`BuildProceduralJetLoop`) so the
+  demo has engine audio out of the box. The listener follows the camera each frame with a velocity
+  approximated from the camera displacement, and the plane's source velocity is `forward * speed`,
+  giving approximate doppler. `Tests/test_audio.cpp` covers dB conversion, the null backend,
+  clip/voice/group handling and transform/doppler calls.
 - Bindless: descriptor indexing is a hard device requirement. Textures get a bindless index from the
   device and are bound into a global update-after-bind `SampledImage` array set; shaders sample them
   through `Texture2D textures[]` with `NonUniformResourceIndex`.

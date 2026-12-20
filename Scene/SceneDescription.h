@@ -72,6 +72,37 @@ struct SceneAnimation
     float startTime = 0.0f;
 };
 
+// Optional per-object audio emitter. `clip` resolves against SceneDescription::assetRoot and is a
+// WAV / FLAC / MP3 file. The plane in the flight demo drives this with its throttle.
+struct SceneAudio
+{
+    std::string clip{};  // empty = no emitter
+    bool loop = false;
+    float volumeDb = 0.0f;
+    float pitch = 1.0f;
+    bool spatialized = true;
+    float minDistanceMeters = 1.0f;
+    float maxDistanceMeters = 250.0f;
+    bool autoplay = false;
+};
+
+// A named streaming bed (music or ambience).
+struct SceneAudioTrack
+{
+    std::string clip{}; // WAV / FLAC / MP3 path resolved against assetRoot
+    bool loop = true;
+    float volumeDb = 0.0f;
+};
+
+// Optional scene-wide audio settings authored in the scene root.
+struct SceneAudioSettings
+{
+    bool enabled = true;
+    float masterVolumeDb = 0.0f;
+    SceneAudioTrack music{};
+    SceneAudioTrack ambience{};
+};
+
 struct SceneObject
 {
     std::string name{};
@@ -85,6 +116,7 @@ struct SceneObject
     glm::vec3 scale{1.0f};
     ScenePhysics physics{};
     SceneAnimation animation{};
+    SceneAudio audio{};
 };
 
 struct SceneLight
@@ -144,6 +176,8 @@ struct SceneDescription
     SceneEnvironment environment{};
     bool hasClouds = false;
     CloudSettings clouds{};
+    bool hasAudio = false;
+    SceneAudioSettings audio{};
     std::string playerPlane{}; // scene object that enters flight mode (empty = none)
 };
 

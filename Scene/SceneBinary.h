@@ -18,8 +18,8 @@ class SceneBinary
 {
 public:
     static constexpr std::uint32_t kMagic = 0x5345524Du; // "MRES"
-    static constexpr std::uint32_t kVersion = 12;        // v12 adds the PCG decorations block
-    static constexpr std::uint32_t kLegacyVersion = 4;   // v4-v11 still decode with defaults
+    static constexpr std::uint32_t kVersion = 13;        // v13 adds the audio blocks
+    static constexpr std::uint32_t kLegacyVersion = 4;   // v4-v12 still decode with defaults
 
     [[nodiscard]] static std::vector<std::byte> Encode(const SceneDescription& scene);
 

@@ -4,6 +4,7 @@
 #include "Application/Keybinds.h"
 #include "Application/PlaneController.h"
 #include "Application/Window.h"
+#include "Audio/AudioEngine.h"
 #include "Core/JobSystem.h"
 #include "PCG/PcgParser.h"
 #include "PCG/PcgValidator.h"
@@ -85,6 +86,31 @@ constexpr float kChaseBoundsMargin = 0.75f;
 constexpr float kFlightNearPlane = 0.25f;
 constexpr float kFlightFarPlane = 25000.0f;
 
+// Fallback jet loop (filtered brown noise + rumble) used when the authored clip is missing, so the
+// flight demo still has engine audio out of the box. Deterministic, one second, stereo 48 kHz.
+std::vector<float> BuildProceduralJetLoop(std::uint32_t sampleRate, std::uint32_t channels)
+{
+    std::vector<float> samples(static_cast<std::size_t>(sampleRate) * channels);
+    std::uint32_t state = 0x12345678u;
+    float brown = 0.0f;
+    for (std::uint32_t frame = 0; frame < sampleRate; ++frame)
+    {
+        state = state * 1664525u + 1013904223u;
+        const float white = (static_cast<float>(state & 0xFFFFFFu) / 8388608.0f) - 1.0f;
+        brown = std::clamp(brown * 0.992f + white * 0.045f, -1.0f, 1.0f);
+
+        const float phase = static_cast<float>(frame) / static_cast<float>(sampleRate);
+        const float turbine = 0.35f * std::sin(phase * 6.2831853f * 55.0f) +
+                              0.20f * std::sin(phase * 6.2831853f * 108.0f);
+        const float value = brown * 0.6f + turbine * 0.4f;
+        for (std::uint32_t channel = 0; channel < channels; ++channel)
+        {
+            samples[static_cast<std::size_t>(frame) * channels + channel] = value * 0.5f;
+        }
+    }
+    return samples;
+}
+
 
 void DrawTexturePreview(const char* label, ImTextureID textureId, float width, float aspect)
 {
@@ -109,7 +135,8 @@ public:
         bool terrainDemo,
         bool shadowMaskView,
         bool staticCamera,
-        bool hideUi)
+        bool hideUi,
+        bool audioOff)
         : m_maxFrames(maxFrames)
         , m_shaderDirectory(std::move(shaderDirectory))
         , m_requestedModel(std::move(requestedModel))
@@ -119,6 +146,7 @@ public:
         , m_shadowMaskView(shadowMaskView)
         , m_staticCamera(staticCamera)
         , m_hideUi(hideUi)
+        , m_audioOff(audioOff)
     {
     }
 
@@ -211,6 +239,8 @@ protected:
             MRE_WARN("Failed to initialize the physics world; physics is disabled");
         }
 
+        InitAudio();
+
         if (!m_requestedEnvironment.empty())
         {
             mukki::EnvironmentSettings environment = m_renderer->GetEnvironmentSettings();
@@ -302,6 +332,7 @@ protected:
                 m_controller.Update(m_camera, cameraInput, deltaTime);
             }
         }
+        UpdateJetExhaust();
         m_frameTimeMs = deltaTime * 1000.0f;
 
         m_physics.Step(deltaTime);
@@ -315,6 +346,7 @@ protected:
             UpdateTerrainPreviewTexture();
         }
         UpdateProbeReadback(deltaTime);
+        UpdateAudio(deltaTime);
         if (m_renderer->ArePhysicsGizmosEnabled())
         {
             mukki::DebugLines lines{};
@@ -477,6 +509,7 @@ protected:
         ReleaseTerrainTextures();
         m_ui.Shutdown();
         m_physics.Shutdown();
+        m_audio.Shutdown();
         m_renderer.reset();
         m_device.reset();
     }
@@ -920,6 +953,7 @@ private:
         ResetFloorFromSceneBounds();
         RebuildPhysics();
         PrepareFlight();
+        ApplySceneAudio();
         ApplyCameraPerspective();
         if (m_scene.terrain.enabled && !m_flightEnabled)
         {
@@ -1481,6 +1515,33 @@ private:
             }
         }
 
+        m_jetExhaustPrepared = false;
+        if (m_planeObjectIndex >= 0 && m_renderer != nullptr)
+        {
+            // Exhaust frame: local +Z points along the model's tail (-X end, which the scene's
+            // modelRotation aligns with the controller's backward direction).
+            glm::mat4 basis{1.0f};
+            basis[0] = glm::vec4{0.0f, 0.0f, 1.0f, 0.0f};
+            basis[1] = glm::vec4{0.0f, 1.0f, 0.0f, 0.0f};
+            basis[2] = glm::vec4{-1.0f, 0.0f, 0.0f, 0.0f};
+            m_jetExhaustBasis = basis;
+
+            // Nozzle at the middle of the tail cross-section of the fitted model.
+            glm::vec3 localMin{0.0f};
+            glm::vec3 localMax{0.0f};
+            if (m_renderer->GetSceneObjectLocalBounds(
+                    static_cast<std::size_t>(m_planeObjectIndex),
+                    localMin,
+                    localMax))
+            {
+                m_jetExhaustNozzle = glm::vec3{
+                    (localMin.z + localMax.z) * 0.5f,
+                    (localMin.y + localMax.y) * 0.5f,
+                    -localMin.x};
+            }
+            m_jetExhaustPrepared = true;
+        }
+
         CacheCollisionBounds();
         if (m_planeObjectIndex >= 0)
         {
@@ -1492,6 +1553,7 @@ private:
     {
         m_flightEnabled = false;
         m_planeObjectIndex = -1;
+        m_jetExhaustPrepared = false;
         m_crashed = false;
         m_crashTimer = 0.0f;
         m_flightStatus.clear();
@@ -1594,6 +1656,257 @@ private:
         if (glm::length(forward) > 1.0e-3f)
         {
             m_camera.SetView(m_chaseCameraPosition, forward, orientation * glm::vec3{0.0f, 1.0f, 0.0f});
+        }
+    }
+
+    void UpdateJetExhaust()
+    {
+        mukki::JetExhaustSettings exhaust{};
+        if (m_flightEnabled && m_jetExhaustEnabled && m_jetExhaustPrepared && !m_crashed)
+        {
+            exhaust.enabled = true;
+            exhaust.transform =
+                glm::translate(glm::mat4{1.0f}, m_plane.GetPosition()) *
+                glm::mat4_cast(m_plane.GetOrientation()) *
+                glm::mat4_cast(m_planeModelRotation) *
+                m_jetExhaustBasis;
+            exhaust.nozzleOffset = m_jetExhaustNozzle + m_jetExhaustOffset;
+            exhaust.throttle = m_plane.GetThrottle();
+            exhaust.lengthMeters = m_jetExhaustLength;
+            exhaust.radiusMeters = m_jetExhaustRadius;
+            exhaust.intensity = m_jetExhaustIntensity;
+            exhaust.coreColor = m_jetExhaustColor;
+            exhaust.outerColorScale = 0.25f;
+        }
+
+        if (m_renderer != nullptr)
+        {
+            m_renderer->SetJetExhaust(exhaust);
+        }
+    }
+
+    std::filesystem::path ResolveSceneAsset(const std::string& path) const
+    {
+        std::filesystem::path asset = mukki::PathFromUtf8(path);
+        if (asset.is_absolute())
+        {
+            return asset;
+        }
+        return m_scene.assetRoot / asset;
+    }
+
+    void InitAudio()
+    {
+        mukki::AudioSettings settings{};
+        settings.backend = m_audioOff ? mukki::AudioBackend::Null : mukki::AudioBackend::Auto;
+        settings.maxVoices = 64;
+        if (!m_audio.Init(settings))
+        {
+            MRE_WARN("Failed to initialize audio; running silent");
+            return;
+        }
+        m_previousListenerPosition = m_camera.GetPosition();
+    }
+
+    void ApplySceneAudio()
+    {
+        // Tear down the previous scene's audio so re-loads don't leak clips or voices.
+        m_audio.StopAll(0.0f);
+        m_audio.ReleaseClip(m_musicClip);
+        m_audio.ReleaseClip(m_ambienceClip);
+        m_audio.ReleaseClip(m_jetClip);
+        for (const mukki::AudioClipHandle clip : m_sceneAudioClips)
+        {
+            m_audio.ReleaseClip(clip);
+        }
+        m_sceneAudioClips.clear();
+        m_musicClip = mukki::kInvalidAudioClip;
+        m_ambienceClip = mukki::kInvalidAudioClip;
+        m_jetClip = mukki::kInvalidAudioClip;
+        m_jetVoice = mukki::kInvalidAudioVoice;
+        m_jetAudioPrepared = false;
+        m_jetLoop = true;
+        m_jetEngineRunning = false;
+        m_jetVolumeDb = 0.0f;
+
+        if (!m_audio.IsInitialized() || !m_scene.hasAudio || !m_scene.audio.enabled)
+        {
+            return;
+        }
+
+        m_audio.SetGroupVolumeDb(mukki::AudioGroup::Master, m_scene.audio.masterVolumeDb);
+
+        if (!m_scene.audio.music.clip.empty())
+        {
+            mukki::AudioClipDesc desc{};
+            desc.path = ResolveSceneAsset(m_scene.audio.music.clip);
+            desc.stream = true;
+            desc.loop = m_scene.audio.music.loop;
+            desc.group = mukki::AudioGroup::Music;
+            m_musicClip = m_audio.LoadClip(desc);
+            if (m_musicClip != mukki::kInvalidAudioClip)
+            {
+                mukki::AudioVoiceDesc voice{};
+                voice.clip = m_musicClip;
+                voice.group = mukki::AudioGroup::Music;
+                voice.spatialized = false;
+                voice.loop = m_scene.audio.music.loop;
+                voice.volumeDb = m_scene.audio.music.volumeDb;
+                m_audio.Play(voice);
+            }
+        }
+
+        if (!m_scene.audio.ambience.clip.empty())
+        {
+            mukki::AudioClipDesc desc{};
+            desc.path = ResolveSceneAsset(m_scene.audio.ambience.clip);
+            desc.stream = true;
+            desc.loop = m_scene.audio.ambience.loop;
+            desc.group = mukki::AudioGroup::Ambient;
+            m_ambienceClip = m_audio.LoadClip(desc);
+            if (m_ambienceClip != mukki::kInvalidAudioClip)
+            {
+                mukki::AudioVoiceDesc voice{};
+                voice.clip = m_ambienceClip;
+                voice.group = mukki::AudioGroup::Ambient;
+                voice.spatialized = false;
+                voice.loop = m_scene.audio.ambience.loop;
+                voice.volumeDb = m_scene.audio.ambience.volumeDb;
+                m_audio.Play(voice);
+            }
+        }
+
+        for (std::size_t index = 0; index < m_scene.objects.size(); ++index)
+        {
+            const mukki::SceneAudio& audio = m_scene.objects[index].audio;
+            if (audio.clip.empty())
+            {
+                continue;
+            }
+
+            mukki::AudioClipDesc desc{};
+            desc.path = ResolveSceneAsset(audio.clip);
+            desc.stream = audio.loop;
+            desc.loop = audio.loop;
+            desc.group = mukki::AudioGroup::Sfx;
+
+            const bool isPlane = static_cast<int>(index) == m_planeObjectIndex;
+            bool loop = audio.loop;
+            mukki::AudioClipHandle clip = mukki::kInvalidAudioClip;
+            if (!isPlane || std::filesystem::exists(desc.path))
+            {
+                clip = m_audio.LoadClip(desc);
+            }
+            if (clip == mukki::kInvalidAudioClip && isPlane)
+            {
+                // No authored jet asset: synthesize a loop so the demo still has engine audio.
+                const mukki::AudioSettings settings = m_audio.GetSettings();
+                const std::vector<float> samples =
+                    BuildProceduralJetLoop(settings.sampleRate, settings.channels);
+                desc.path.clear();
+                clip = m_audio.CreateClip(desc, samples, settings.channels, settings.sampleRate);
+                loop = true;
+            }
+            if (clip == mukki::kInvalidAudioClip)
+            {
+                continue;
+            }
+            m_sceneAudioClips.push_back(clip);
+
+            if (isPlane)
+            {
+                m_jetClip = clip;
+                m_jetLoop = loop;
+                m_jetVolumeDb = audio.volumeDb;
+                m_jetAudioPrepared = true;
+                continue;
+            }
+
+            if (audio.autoplay)
+            {
+                mukki::AudioVoiceDesc voice{};
+                voice.clip = clip;
+                voice.group = mukki::AudioGroup::Sfx;
+                voice.spatialized = audio.spatialized;
+                voice.loop = audio.loop;
+                voice.volumeDb = audio.volumeDb;
+                voice.pitch = audio.pitch;
+                voice.minDistanceMeters = audio.minDistanceMeters;
+                voice.maxDistanceMeters = audio.maxDistanceMeters;
+                voice.position = m_scene.objects[index].position;
+                m_audio.Play(voice);
+            }
+        }
+    }
+
+    void UpdateAudio(float deltaTime)
+    {
+        if (!m_audio.IsInitialized())
+        {
+            return;
+        }
+
+        const glm::vec3 position = m_camera.GetPosition();
+        const glm::vec3 velocity =
+            deltaTime > 1.0e-4f ? (position - m_previousListenerPosition) / deltaTime : glm::vec3{0.0f};
+        m_previousListenerPosition = position;
+
+        mukki::AudioListener listener{};
+        listener.position = position;
+        listener.forward = m_camera.GetForward();
+        listener.up = m_camera.GetUp();
+        listener.velocity = velocity;
+        m_audio.SetListener(listener);
+
+        UpdateJetAudio();
+        m_audio.Update(deltaTime);
+    }
+
+    void UpdateJetAudio()
+    {
+        if (!m_jetAudioPrepared || m_jetClip == mukki::kInvalidAudioClip)
+        {
+            return;
+        }
+
+        const bool shouldRun = m_flightEnabled && !m_crashed;
+        if (shouldRun && !m_jetEngineRunning)
+        {
+            // Engine start (spawn or respawn). A looped clip keeps running; a one-shot ignition
+            // fires once and the plane goes quiet until the next respawn.
+            mukki::AudioVoiceDesc desc{};
+            desc.clip = m_jetClip;
+            desc.group = mukki::AudioGroup::Sfx;
+            desc.spatialized = true;
+            desc.loop = m_jetLoop;
+            desc.volumeDb = m_jetLoop ? -26.0f : m_jetVolumeDb;
+            desc.pitch = m_jetLoop ? 0.6f : 1.0f;
+            desc.minDistanceMeters = 5.0f;
+            desc.maxDistanceMeters = 400.0f;
+            desc.position = m_plane.GetPosition();
+            m_jetVoice = m_audio.Play(desc);
+            m_jetEngineRunning = true;
+        }
+        else if (!shouldRun)
+        {
+            if (m_jetVoice != mukki::kInvalidAudioVoice)
+            {
+                m_audio.Stop(m_jetVoice, 0.25f);
+                m_jetVoice = mukki::kInvalidAudioVoice;
+            }
+            m_jetEngineRunning = false;
+        }
+
+        if (m_jetVoice != mukki::kInvalidAudioVoice)
+        {
+            const glm::vec3 velocity = m_plane.GetForward() * m_plane.GetSpeed();
+            m_audio.SetVoiceTransform(m_jetVoice, m_plane.GetPosition(), velocity);
+            if (m_jetLoop)
+            {
+                const float throttle = m_plane.GetThrottle();
+                m_audio.SetVoiceVolumeDb(m_jetVoice, -26.0f + throttle * 26.0f);
+                m_audio.SetVoicePitch(m_jetVoice, 0.6f + throttle * 0.9f);
+            }
         }
     }
 
@@ -2774,6 +3087,18 @@ private:
             "%.1f");
         ImGui::SetItemTooltip(
             "Desired chase distance; the camera is pushed outside the airplane's bounds automatically.");
+
+        ImGui::SeparatorText("Afterburner");
+        ImGui::Checkbox("Engine exhaust", &m_jetExhaustEnabled);
+        ImGui::SliderFloat("Plume length (m)", &m_jetExhaustLength, 0.2f, 12.0f, "%.1f");
+        ImGui::SliderFloat("Plume radius (m)", &m_jetExhaustRadius, 0.02f, 2.0f, "%.2f");
+        ImGui::SliderFloat("Plume intensity", &m_jetExhaustIntensity, 0.0f, 5.0f, "%.2f");
+        ImGui::ColorEdit3(
+            "Plume color",
+            &m_jetExhaustColor.x,
+            ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float);
+        ImGui::DragFloat3("Nozzle nudge", &m_jetExhaustOffset.x, 0.02f, -3.0f, 3.0f);
+        ImGui::TextDisabled("Throttle drives the plume length and brightness.");
 
         ImGui::SeparatorText("Controls");
         ImGui::TextUnformatted("Mouse: pitch / roll (captured cursor)");
@@ -4274,6 +4599,18 @@ private:
     mukki::vulkan::UiLayer m_ui{};
     mukki::PhysicsWorld m_physics{};
     mukki::SceneDescription m_scene{};
+    mukki::AudioEngine m_audio{};
+    bool m_audioOff = false;
+    mukki::AudioClipHandle m_musicClip = mukki::kInvalidAudioClip;
+    mukki::AudioClipHandle m_ambienceClip = mukki::kInvalidAudioClip;
+    mukki::AudioClipHandle m_jetClip = mukki::kInvalidAudioClip;
+    mukki::AudioVoiceHandle m_jetVoice = mukki::kInvalidAudioVoice;
+    bool m_jetAudioPrepared = false;
+    bool m_jetLoop = true;
+    bool m_jetEngineRunning = false;
+    float m_jetVolumeDb = 0.0f;
+    std::vector<mukki::AudioClipHandle> m_sceneAudioClips{};
+    glm::vec3 m_previousListenerPosition{0.0f};
     FloorSettings m_floor{};
     std::uint32_t m_groundBody = 0;
     mukki::PlaneController m_plane{};
@@ -4289,6 +4626,17 @@ private:
     float m_flightMouseGain = 0.006f;
     float m_flightStickReturn = 2.5f;
     float m_flightCameraDistance = 1.25f;
+
+    // Procedural afterburner plume driven by the flight throttle (DeferredRenderer::SetJetExhaust).
+    bool m_jetExhaustEnabled = true;
+    float m_jetExhaustLength = 1.4f;
+    float m_jetExhaustRadius = 0.22f;
+    float m_jetExhaustIntensity = 1.2f;
+    glm::vec3 m_jetExhaustColor{4.0f, 2.6f, 1.2f};
+    glm::vec3 m_jetExhaustOffset{0.0f};
+    glm::mat4 m_jetExhaustBasis{1.0f};
+    glm::vec3 m_jetExhaustNozzle{0.0f, 0.78f, 1.2f};
+    bool m_jetExhaustPrepared = false;
     float m_crashTimer = 0.0f;
     int m_planeObjectIndex = -1;
     int m_crashCount = 0;
@@ -4390,6 +4738,7 @@ int main(int argc, char** argv)
     bool shadowMaskView = false;
     bool staticCamera = false;
     bool hideUi = false;
+    bool audioOff = false;
     for (int i = 1; i < argc; ++i)
     {
         if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc)
@@ -4412,6 +4761,10 @@ int main(int argc, char** argv)
         {
             hideUi = true;
         }
+        else if (std::strcmp(argv[i], "--audio-off") == 0)
+        {
+            audioOff = true;
+        }
         else if (std::strcmp(argv[i], "--model") == 0 && i + 1 < argc)
         {
             requestedModel = argv[i + 1];
@@ -4433,6 +4786,12 @@ int main(int argc, char** argv)
         }
     }
 
+    // Respect the headless override in addition to the CLI flag (used by CI / tests).
+    if (std::getenv("MRE_AUDIO_OFF") != nullptr)
+    {
+        audioOff = true;
+    }
+
     mukki::Log::Init(mukki::LogConfig{});
 
     int exitCode = EXIT_SUCCESS;
@@ -4450,7 +4809,8 @@ int main(int argc, char** argv)
             terrainDemo,
             shadowMaskView,
             staticCamera,
-            hideUi};
+            hideUi,
+            audioOff};
         if (!app.Init(mukki::WindowDesc{}))
         {
             MRE_CRITICAL("Failed to initialize the application");

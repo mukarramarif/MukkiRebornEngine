@@ -54,6 +54,10 @@
     }
   },
   "playerPlane": "Player Plane",
+  "audio": {
+    "enabled": true,
+    "masterVolumeDb": 0.0
+  },
   "objects": [
     {
       "name": "Player Plane",
@@ -77,7 +81,17 @@
         35.0,
         35.0,
         35.0
-      ]
+      ],
+      "audio": {
+        "clip": "../../../AssetLibrary/AudioPack/322178__ikbenraar__f16-fighter-jet-start-up.wav",
+        "loop": false,
+        "volumeDb": -6.0,
+        "pitch": 1.0,
+        "spatialized": true,
+        "minDistanceMeters": 5.0,
+        "maxDistanceMeters": 400.0,
+        "autoplay": false
+      }
     },
     {
       "name": "Crate 00",

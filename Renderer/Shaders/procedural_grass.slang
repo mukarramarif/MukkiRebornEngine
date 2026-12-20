@@ -28,7 +28,7 @@ void MeshShader(
 
     SetMeshOutputCounts(GRASS_VERT_COUNT, GRASS_PRIM_COUNT);
 
-  static const int verticesPerBladeEdge = 4;
+    static const int verticesPerBladeEdge = 4;
     static const int verticesPerBlade =  2 * verticesPerBladeEdge;
     static const int trianglesPerBlade = 6;
     static const int maxBladeCount = 32;

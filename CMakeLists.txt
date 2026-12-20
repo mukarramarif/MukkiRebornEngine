@@ -31,6 +31,11 @@ find_package(unofficial-spirv-reflect CONFIG REQUIRED)
 find_package(meshoptimizer CONFIG REQUIRED)
 find_package(Threads REQUIRED)
 
+find_path(MRE_MINIAUDIO_INCLUDE_DIR NAMES miniaudio.h)
+if(NOT MRE_MINIAUDIO_INCLUDE_DIR)
+    message(FATAL_ERROR "miniaudio.h not found; add the miniaudio vcpkg port to vcpkg.json")
+endif()
+
 if(MRE_ENABLE_TRACY)
     find_package(Tracy CONFIG REQUIRED)
 endif()
@@ -114,6 +119,8 @@ endfunction()
 
 add_library(mukki_engine STATIC
     Animation/PoseEvaluator.cpp
+    Audio/Backend/Miniaudio/MiniaudioBackend.cpp
+    Audio/Backend/Miniaudio/MiniaudioImplementation.cpp
     Application/Application.cpp
     Application/Camera.cpp
     Application/Input.cpp
@@ -195,6 +202,13 @@ target_compile_definitions(mukki_engine PRIVATE
     VMA_STATIC_VULKAN_FUNCTIONS=1
     VMA_DYNAMIC_VULKAN_FUNCTIONS=0
 )
+target_include_directories(mukki_engine SYSTEM PRIVATE "${MRE_MINIAUDIO_INCLUDE_DIR}")
+if(WIN32)
+    target_link_libraries(mukki_engine PRIVATE ole32 winmm)
+else()
+    target_link_libraries(mukki_engine PRIVATE ${CMAKE_DL_LIBS})
+endif()
+
 target_link_libraries(mukki_engine PRIVATE nlohmann_json::nlohmann_json unofficial::spirv-reflect box3d::box3d meshoptimizer::meshoptimizer)
 target_link_libraries(mukki_engine
     PUBLIC
@@ -266,6 +280,8 @@ if(MRE_BUILD_SANDBOX)
         Renderer/Shaders/grass_cull.comp.slang
         Renderer/Shaders/grass.mesh.slang
         Renderer/Shaders/grass.frag.slang
+        Renderer/Shaders/jet_exhaust.vert.slang
+        Renderer/Shaders/jet_exhaust.frag.slang
     )
 endif()
 

@@ -2534,6 +2534,28 @@ bool DeferredRenderer::GetSceneObjectFittedBounds(
     return true;
 }
 
+bool DeferredRenderer::GetSceneObjectLocalBounds(
+    std::size_t objectIndex,
+    glm::vec3& outMin,
+    glm::vec3& outMax) const
+{
+    if (objectIndex >= m_objectInstances.size())
+    {
+        return false;
+    }
+
+    const SceneObjectInstance& sceneObject = m_objectInstances[objectIndex];
+    if (sceneObject.modelIndex >= m_models.size() || m_models[sceneObject.modelIndex] == nullptr)
+    {
+        return false;
+    }
+
+    const ModelResources& model = *m_models[sceneObject.modelIndex];
+    outMin = model.fittedMin;
+    outMax = model.fittedMax;
+    return true;
+}
+
 void DeferredRenderer::ClearModelInstances()
 {
     m_modelDrawItems.clear();
@@ -2815,6 +2837,40 @@ void DeferredRenderer::RecordGrassSecondary(
         1u,
         sizeof(GpuMeshTaskCommand));
     secondary.End();
+}
+
+void DeferredRenderer::RecordJetExhaust(
+    rhi::CommandList& commandList,
+    std::uint32_t frameIndex)
+{
+    if (!m_jetExhaust.enabled || m_jetExhaustPipeline == nullptr ||
+        frameIndex >= m_sceneSets.size())
+    {
+        return;
+    }
+
+    m_jetExhaustPushConstants.transform = m_jetExhaust.transform;
+    m_jetExhaustPushConstants.nozzleThrottle = glm::vec4{
+        m_jetExhaust.nozzleOffset,
+        std::clamp(m_jetExhaust.throttle, 0.0f, 1.0f)};
+    m_jetExhaustPushConstants.params = glm::vec4{
+        m_grassTimeSeconds,
+        std::max(m_jetExhaust.lengthMeters, 0.05f),
+        std::max(m_jetExhaust.radiusMeters, 0.01f),
+        std::max(m_jetExhaust.intensity, 0.0f)};
+    m_jetExhaustPushConstants.colors = glm::vec4{
+        m_jetExhaust.coreColor,
+        std::max(m_jetExhaust.outerColorScale, 0.0f)};
+
+    commandList.BeginGpuZone("JetExhaust");
+    commandList.BindPipeline(*m_jetExhaustPipeline);
+    commandList.BindDescriptorSet(0, *m_sceneSets[frameIndex]);
+    commandList.SetPushConstants(
+        &m_jetExhaustPushConstants,
+        sizeof(m_jetExhaustPushConstants),
+        rhi::ShaderStageMask::VertexFragment);
+    commandList.Draw(kJetExhaustVertexCount);
+    commandList.EndGpuZone();
 }
 
 void DeferredRenderer::UnloadModel()
@@ -4992,6 +5048,11 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
         }
         commandList.EndGpuZone();
     }
+
+    // Afterburner plume: additive emissive geometry over the lit HDR image, depth tested against
+    // the opaque G-buffer (drawn inside the lighting rendering scope).
+    RecordJetExhaust(commandList, frameIndex);
+
     commandList.EndRendering();
 
     // The composite always needs its descriptor set, even when no material uses subsurface
@@ -5863,6 +5924,12 @@ bool DeferredRenderer::LoadShaders(rhi::Device& device, const std::filesystem::p
     m_compositeShader = device.CreateShader(
         rhi::ShaderStage::Fragment,
         shaderDirectory / "composite.frag.spv");
+    m_jetExhaustVertexShader = device.CreateShader(
+        rhi::ShaderStage::Vertex,
+        shaderDirectory / "jet_exhaust.vert.spv");
+    m_jetExhaustFragmentShader = device.CreateShader(
+        rhi::ShaderStage::Fragment,
+        shaderDirectory / "jet_exhaust.frag.spv");
 
     // Meshlet rendering is optional: devices without mesh shaders keep the vertex pipeline.
     if (device.IsMeshShaderSupported())
@@ -6052,6 +6119,30 @@ bool DeferredRenderer::CreatePipelines(rhi::Device& device)
         rhi::Format::R16G16B16A16Sfloat};
     transparentPipelineDesc.depthFormat = rhi::Format::D32Sfloat;
     m_transparentPipeline = device.CreatePipeline(transparentPipelineDesc);
+
+    // Procedural jet exhaust: an additive cone plume drawn into the HDR lighting scope after the
+    // transparent pass, depth tested against the G-buffer but not writing depth.
+    if (m_jetExhaustVertexShader != nullptr && m_jetExhaustFragmentShader != nullptr)
+    {
+        const std::array<const rhi::Shader*, 2> exhaustStages{
+            m_jetExhaustVertexShader.get(),
+            m_jetExhaustFragmentShader.get()};
+        rhi::PipelineDesc exhaustDesc{};
+        exhaustDesc.vertexShader = m_jetExhaustVertexShader.get();
+        exhaustDesc.fragmentShader = m_jetExhaustFragmentShader.get();
+        rhi::ApplyShaderReflection(exhaustDesc, exhaustStages);
+        exhaustDesc.depthTest = true;
+        exhaustDesc.depthWrite = false;
+        exhaustDesc.blend = true;
+        exhaustDesc.additiveBlend = true;
+        exhaustDesc.cullMode = rhi::CullMode::None;
+        exhaustDesc.descriptorSetLayouts = {m_sceneSetLayout.get()};
+        exhaustDesc.colorFormats = {
+            rhi::Format::R16G16B16A16Sfloat,
+            rhi::Format::R16G16B16A16Sfloat};
+        exhaustDesc.depthFormat = rhi::Format::D32Sfloat;
+        m_jetExhaustPipeline = device.CreatePipeline(exhaustDesc);
+    }
 
     rhi::PipelineDesc lightingPipelineDesc{};
     lightingPipelineDesc.vertexShader = m_lightingVertexShader.get();

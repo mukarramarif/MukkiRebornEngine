@@ -25,6 +25,7 @@
   },
   "dependencies": [
     "meshoptimizer",
+    "miniaudio",
     {
       "name": "box3d",
       "version>=": "0.1.0"

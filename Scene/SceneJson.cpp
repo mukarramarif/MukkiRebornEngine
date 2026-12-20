@@ -297,6 +297,98 @@ bool ReadSceneAnimation(const Json& node, SceneAnimation& animation, std::string
     return true;
 }
 
+// Parses the optional per-object "audio" block.
+bool ReadSceneAudio(const Json& node, SceneAudio& audio, std::string& error)
+{
+    const auto it = node.find("audio");
+    if (it == node.end())
+    {
+        return true;
+    }
+    if (!it->is_object())
+    {
+        error = "'audio' must be an object";
+        return false;
+    }
+    if (!ReadString(*it, "clip", audio.clip, true, error) ||
+        !ReadBool(*it, "loop", audio.loop, error) ||
+        !ReadFloat(*it, "volumeDb", audio.volumeDb, error) ||
+        !ReadFloat(*it, "pitch", audio.pitch, error) ||
+        !ReadBool(*it, "spatialized", audio.spatialized, error) ||
+        !ReadFloat(*it, "minDistanceMeters", audio.minDistanceMeters, error) ||
+        !ReadFloat(*it, "maxDistanceMeters", audio.maxDistanceMeters, error) ||
+        !ReadBool(*it, "autoplay", audio.autoplay, error))
+    {
+        return false;
+    }
+    if (audio.minDistanceMeters < 0.0f || audio.maxDistanceMeters < 0.0f)
+    {
+        error = "audio min/max distance must not be negative";
+        return false;
+    }
+    if (audio.maxDistanceMeters < audio.minDistanceMeters)
+    {
+        audio.maxDistanceMeters = audio.minDistanceMeters;
+    }
+    return true;
+}
+
+bool ReadSceneAudioTrack(const Json& node, SceneAudioTrack& track, std::string& error)
+{
+    if (!ReadString(node, "clip", track.clip, false, error) ||
+        !ReadBool(node, "loop", track.loop, error) ||
+        !ReadFloat(node, "volumeDb", track.volumeDb, error))
+    {
+        return false;
+    }
+    return true;
+}
+
+// Parses the optional root "audio" block (music/ambience beds).
+bool ReadSceneAudioSettings(const Json& root, SceneAudioSettings& audio, std::string& error)
+{
+    const auto it = root.find("audio");
+    if (it == root.end())
+    {
+        return true;
+    }
+    if (!it->is_object())
+    {
+        error = "'audio' must be an object";
+        return false;
+    }
+    if (!ReadBool(*it, "enabled", audio.enabled, error) ||
+        !ReadFloat(*it, "masterVolumeDb", audio.masterVolumeDb, error))
+    {
+        return false;
+    }
+    if (const auto musicIt = it->find("music"); musicIt != it->end())
+    {
+        if (!musicIt->is_object())
+        {
+            error = "'audio.music' must be an object";
+            return false;
+        }
+        if (!ReadSceneAudioTrack(*musicIt, audio.music, error))
+        {
+            return false;
+        }
+    }
+    if (const auto ambienceIt = it->find("ambience"); ambienceIt != it->end())
+    {
+        if (!ambienceIt->is_object())
+        {
+            error = "'audio.ambience' must be an object";
+            return false;
+        }
+        if (!ReadSceneAudioTrack(*ambienceIt, audio.ambience, error))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 std::string Indexed(std::string_view collection, std::size_t index, std::string message)
 {
     return std::string{collection} + "[" + std::to_string(index) + "]: " + std::move(message);
@@ -702,9 +794,11 @@ bool SceneJson::Parse(
     }
 
     scene.hasClouds = root.contains("clouds");
+    scene.hasAudio = root.contains("audio");
     if (!ReadClouds(root, scene.clouds, error) ||
         !ReadTerrain(root, scene.terrain, error) ||
         !ReadDecorations(root, scene.decorations, error) ||
+        !ReadSceneAudioSettings(root, scene.audio, error) ||
         !ReadString(root, "playerPlane", scene.playerPlane, false, error))
     {
         return false;
@@ -736,7 +830,8 @@ bool SceneJson::Parse(
                 !ReadVec3(node, "modelRotation", object.modelRotation, entryError) ||
                 !ReadVec3(node, "scale", object.scale, entryError) ||
                 !ReadScenePhysics(node, object.physics, entryError) ||
-                !ReadSceneAnimation(node, object.animation, entryError))
+                !ReadSceneAnimation(node, object.animation, entryError) ||
+                !ReadSceneAudio(node, object.audio, entryError))
             {
                 error = Indexed("objects", index, std::move(entryError));
                 return false;
@@ -990,6 +1085,30 @@ std::string SceneJson::Serialize(const SceneDescription& scene)
         root["decorations"] = std::move(decorationsNode);
     }
 
+    if (scene.hasAudio)
+    {
+        Json audio;
+        audio["enabled"] = scene.audio.enabled;
+        audio["masterVolumeDb"] = scene.audio.masterVolumeDb;
+        if (!scene.audio.music.clip.empty())
+        {
+            Json music;
+            music["clip"] = scene.audio.music.clip;
+            music["loop"] = scene.audio.music.loop;
+            music["volumeDb"] = scene.audio.music.volumeDb;
+            audio["music"] = std::move(music);
+        }
+        if (!scene.audio.ambience.clip.empty())
+        {
+            Json ambience;
+            ambience["clip"] = scene.audio.ambience.clip;
+            ambience["loop"] = scene.audio.ambience.loop;
+            ambience["volumeDb"] = scene.audio.ambience.volumeDb;
+            audio["ambience"] = std::move(ambience);
+        }
+        root["audio"] = std::move(audio);
+    }
+
     Json objects = Json::array();
     for (const SceneObject& object : scene.objects)
     {
@@ -1025,6 +1144,20 @@ std::string SceneJson::Serialize(const SceneDescription& scene)
             animation["speed"] = object.animation.speed;
             animation["startTime"] = object.animation.startTime;
             node["animation"] = std::move(animation);
+        }
+
+        if (!object.audio.clip.empty())
+        {
+            Json audio;
+            audio["clip"] = object.audio.clip;
+            audio["loop"] = object.audio.loop;
+            audio["volumeDb"] = object.audio.volumeDb;
+            audio["pitch"] = object.audio.pitch;
+            audio["spatialized"] = object.audio.spatialized;
+            audio["minDistanceMeters"] = object.audio.minDistanceMeters;
+            audio["maxDistanceMeters"] = object.audio.maxDistanceMeters;
+            audio["autoplay"] = object.audio.autoplay;
+            node["audio"] = std::move(audio);
         }
 
         objects.push_back(std::move(node));

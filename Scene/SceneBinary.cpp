@@ -216,6 +216,14 @@ std::vector<std::byte> SceneBinary::Encode(const SceneDescription& scene)
         writer.U32(object.animation.loop ? 1u : 0u);
         writer.F32(object.animation.speed);
         writer.F32(object.animation.startTime);
+        writer.String(object.audio.clip);
+        writer.U32(object.audio.loop ? 1u : 0u);
+        writer.F32(object.audio.volumeDb);
+        writer.F32(object.audio.pitch);
+        writer.U32(object.audio.spatialized ? 1u : 0u);
+        writer.F32(object.audio.minDistanceMeters);
+        writer.F32(object.audio.maxDistanceMeters);
+        writer.U32(object.audio.autoplay ? 1u : 0u);
     }
 
     writer.U32(static_cast<std::uint32_t>(scene.probes.size()));
@@ -342,6 +350,19 @@ std::vector<std::byte> SceneBinary::Encode(const SceneDescription& scene)
         writer.U32(decorations.budgets.maxAnchorsPerNode);
     }
 
+    writer.U32(scene.hasAudio ? 1u : 0u);
+    if (scene.hasAudio)
+    {
+        writer.U32(scene.audio.enabled ? 1u : 0u);
+        writer.F32(scene.audio.masterVolumeDb);
+        writer.String(scene.audio.music.clip);
+        writer.U32(scene.audio.music.loop ? 1u : 0u);
+        writer.F32(scene.audio.music.volumeDb);
+        writer.String(scene.audio.ambience.clip);
+        writer.U32(scene.audio.ambience.loop ? 1u : 0u);
+        writer.F32(scene.audio.ambience.volumeDb);
+    }
+
     return writer.Take();
 }
 
@@ -363,7 +384,8 @@ bool SceneBinary::Decode(std::span<const std::byte> data, SceneDescription& scen
         return false;
     }
     if (version != kVersion && version != kLegacyVersion && version != 5u && version != 6u &&
-        version != 7u && version != 8u && version != 9u && version != 10u)
+        version != 7u && version != 8u && version != 9u && version != 10u && version != 11u &&
+        version != 12u)
     {
         error = "unsupported scene binary version " + std::to_string(version);
         return false;
@@ -376,6 +398,7 @@ bool SceneBinary::Decode(std::span<const std::byte> data, SceneDescription& scen
     const bool hasCloudShadows = version >= 10;
     const bool hasTerrainLod = version >= 11;
     const bool hasDecorations = version >= 12;
+    const bool hasAudio = version >= 13;
 
     SceneDescription result{};
 
@@ -452,6 +475,24 @@ bool SceneBinary::Decode(std::span<const std::byte> data, SceneDescription& scen
             }
             object.animation.autoplay = autoplay != 0;
             object.animation.loop = loop != 0;
+        }
+
+        if (hasAudio)
+        {
+            std::uint32_t loop = 0;
+            std::uint32_t spatialized = 1;
+            std::uint32_t autoplay = 0;
+            if (!reader.String(object.audio.clip) || !reader.U32(loop) ||
+                !reader.F32(object.audio.volumeDb) || !reader.F32(object.audio.pitch) ||
+                !reader.U32(spatialized) || !reader.F32(object.audio.minDistanceMeters) ||
+                !reader.F32(object.audio.maxDistanceMeters) || !reader.U32(autoplay))
+            {
+                error = "scene binary is truncated while reading object audio";
+                return false;
+            }
+            object.audio.loop = loop != 0;
+            object.audio.spatialized = spatialized != 0;
+            object.audio.autoplay = autoplay != 0;
         }
 
         result.objects.push_back(std::move(object));
@@ -665,6 +706,35 @@ bool SceneBinary::Decode(std::span<const std::byte> data, SceneDescription& scen
                 error = "scene binary decorations block has an invalid instance budget";
                 return false;
             }
+        }
+    }
+
+    if (hasAudio)
+    {
+        std::uint32_t hasAudioBlock = 0;
+        if (!reader.U32(hasAudioBlock))
+        {
+            error = "scene binary is truncated while reading the audio block";
+            return false;
+        }
+        result.hasAudio = hasAudioBlock != 0;
+        if (result.hasAudio)
+        {
+            std::uint32_t enabled = 1;
+            std::uint32_t musicLoop = 1;
+            std::uint32_t ambienceLoop = 1;
+            if (!reader.U32(enabled) || !reader.F32(result.audio.masterVolumeDb) ||
+                !reader.String(result.audio.music.clip) || !reader.U32(musicLoop) ||
+                !reader.F32(result.audio.music.volumeDb) ||
+                !reader.String(result.audio.ambience.clip) || !reader.U32(ambienceLoop) ||
+                !reader.F32(result.audio.ambience.volumeDb))
+            {
+                error = "scene binary is truncated while reading the audio settings";
+                return false;
+            }
+            result.audio.enabled = enabled != 0;
+            result.audio.music.loop = musicLoop != 0;
+            result.audio.ambience.loop = ambienceLoop != 0;
         }
     }
 

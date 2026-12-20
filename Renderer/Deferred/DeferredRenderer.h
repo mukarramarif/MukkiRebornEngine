@@ -24,6 +24,7 @@
 #include "Renderer/BufferManager.h"
 #include "Renderer/Debug/DebugLines.h"
 #include "Renderer/Deferred/GBuffer.h"
+#include "Renderer/Effects/JetExhaustSettings.h"
 #include "Renderer/FrameView.h"
 #include "Renderer/Clouds/CloudSettings.h"
 #include "Renderer/GlobalIllumination/GiTypes.h"
@@ -271,6 +272,13 @@ public:
         glm::vec3& outMin,
         glm::vec3& outMax) const;
 
+    // Fitted model-space bounds of an instantiated scene object (before the object transform), used
+    // to place procedural effects such as the jet exhaust on the authored model.
+    [[nodiscard]] bool GetSceneObjectLocalBounds(
+        std::size_t objectIndex,
+        glm::vec3& outMin,
+        glm::vec3& outMax) const;
+
     // Extra world space debug lines appended to the gizmo pass after lights and probes (physics
     // colliders). The lines are only drawn while SetPhysicsGizmoView(true) is set.
     void SetPhysicsDebugLines(DebugLines lines) { m_physicsDebugLines = std::move(lines); }
@@ -384,6 +392,11 @@ public:
     void ClearGrass();
     [[nodiscard]] std::uint32_t GetGrassGridCellCount() const { return m_grassGridCellCount; }
     [[nodiscard]] bool IsGrassActive() const { return m_grassActive; }
+
+    // Procedural afterburner plume drawn additively over the lit image. The caller supplies the
+    // plane transform whose local +Z follows the exhaust direction. Disabled by default.
+    void SetJetExhaust(const JetExhaustSettings& settings) { m_jetExhaust = settings; }
+    [[nodiscard]] const JetExhaustSettings& GetJetExhaust() const { return m_jetExhaust; }
     [[nodiscard]] bool IsCloudActive() const;
 
     bool LoadModel(const std::filesystem::path& path);
@@ -1112,6 +1125,7 @@ private:
     void RecordGrassCullPass(rhi::CommandList& commandList, std::uint32_t frameIndex);
     void RecordGrassDraw(rhi::CommandList& commandList, std::uint32_t frameIndex);
     void RecordGrassSecondary(std::uint32_t frameIndex, const rhi::RenderingDesc& desc);
+    void RecordJetExhaust(rhi::CommandList& commandList, std::uint32_t frameIndex);
     [[nodiscard]] bool IsGrassRenderable() const
     {
         return m_grassActive && m_grassPipeline != nullptr && m_grassCullPipeline != nullptr &&
@@ -1137,6 +1151,13 @@ private:
     float m_grassPreviousTimeSeconds = 0.0f;
     std::uint32_t m_grassObjectIndex = 0;
     bool m_grassActive = false;
+
+    // Procedural jet exhaust (additive plume over the HDR lighting image).
+    JetExhaustSettings m_jetExhaust{};
+    JetExhaustPushConstants m_jetExhaustPushConstants{};
+    std::unique_ptr<rhi::Shader> m_jetExhaustVertexShader{};
+    std::unique_ptr<rhi::Shader> m_jetExhaustFragmentShader{};
+    std::unique_ptr<rhi::Pipeline> m_jetExhaustPipeline{};
     std::uint32_t m_giFrameCounter = 0;
     std::unique_ptr<rhi::Texture> m_blackTexture{};
     std::unique_ptr<rhi::DescriptorSetLayout> m_reflectionTraceSetLayout{};
