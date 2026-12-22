@@ -557,6 +557,23 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   pass samples it. The GI/reflection SVGF history validation compares against the current-frame
   G-buffer, which is only valid for near-static pixels: moving pixels trust the motion vector and
   use a reduced sample-count cap so disocclusion ghosting clears in a few frames.
+- Water: a fullscreen compute pass (`Renderer/Shaders/water.comp.slang`, shared math in
+  `water.slang`) runs after the HDR lighting scope and blends into `composite.frag.slang`. The
+  surface footprint comes from the terrain heightfield (`gHeights`), coverage is stable at range,
+  and `WaterSettings`/`WaterUniform` (`Renderer/Water/WaterSettings.h`, `WaterSurface.h/.cpp`)
+  carry the authored JSON/binary v15 `water` block plus the sandbox `Water` window sliders. Waves
+  are seven wind-spread components with deep-water dispersion (`omega = sqrt(g k)`), Gerstner-like
+  choppiness, two-layer animated detail normals and a displaced surface intersection with distance
+  fades to avoid far-field shimmer; the CPU mirror has tests in `Tests/test_water.cpp`. Water is a
+  volume: above water the refracted scene is attenuated/in-scattered along the surface-to-bed path
+  (`WaterVolumeRadiance`), `surfaceOpacity` alpha-blends the translucent top layer, and an
+  underwater camera gets full-scene volume fog plus the underside surface (Snell's window, total
+  internal reflection and SSR). Foam forms only where a crest crashes (`WaterWaveBreaking` combines
+  Gerstner crest compression with crest height; recent past-time samples let it dissolve into a
+  trail); the shallow shoreline band only boosts broken-wave foam. Caustics are applied to
+  underwater receivers in `lighting.frag.slang`/`gi_shading.slang` via `WaterCausticPattern`.
+  `Sandbox/Scenes/water.scene.json` demos it; the `Water` window exposes the controls and a `Dive
+  below surface` button.
 - Profiling: Tracy (on-demand). Use the `MRE_PROFILE_*` macros from `Utilities/Profiling.h` for CPU
   zones and `rhi::CommandList::BeginGpuZone/EndGpuZone` for GPU pass zones. Enabled via the
   `*-tracy` CMake presets (`MRE_ENABLE_TRACY=ON`, `VCPKG_MANIFEST_FEATURES=tracy`); connect with the

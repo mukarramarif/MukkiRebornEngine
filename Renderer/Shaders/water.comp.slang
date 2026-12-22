@@ -439,7 +439,8 @@ float3 EvaluateWaterColor(
     float waterPathLength,
     float verticalDepth,
     float sceneDepth,
-    float3 waveNormal)
+    float3 waveNormal,
+    float waveBreaking)
 {
     const float cameraDistance = distance(waterPosition, gScene.cameraPosition.xyz);
     // Distance-filtered normal: fades the high-frequency wave detail and wave tilt as the surface
@@ -514,10 +515,11 @@ float3 EvaluateWaterColor(
     // Wave foam only forms once a crest crashes: `WaterWaveBreaking` is zero for rolling waves
     // and rises where Gerstner compression collapses the crest. Sampling the same point at
     // slightly earlier times lets the foam linger and dissolve after the broken crest moves on.
-    if (gWater.foam.z > 0.5)
+    if (gWater.foam.z > 0.5 && detailFade > 0.02)
     {
         const float time = gWater.waves2.z;
-        float breaker = WaterWaveBreaking(waterPosition.xz, time, gWater);
+        float breaker = waveBreaking;
+        // Past-time samples cover the lingering trail of a crest that broke up to ~1 s ago.
         breaker = max(breaker, 0.55 * WaterWaveBreaking(waterPosition.xz, time - 0.45, gWater));
         breaker = max(breaker, 0.28 * WaterWaveBreaking(waterPosition.xz, time - 0.95, gWater));
 
@@ -646,7 +648,11 @@ void computeMain(uint3 dispatchThreadId : SV_DispatchThreadID)
                 }
             }
 
-            if (gWater.debug.x > 1.5)
+            if (gWater.debug.x > 2.5)
+            {
+                waterColor = float3(0.0);
+            }
+            else if (gWater.debug.x > 1.5)
             {
                 waterColor = float3(1.0, 0.55, 0.2);
             }
@@ -681,8 +687,20 @@ void computeMain(uint3 dispatchThreadId : SV_DispatchThreadID)
                     if (!occluded)
                     {
                         const float verticalDepth = level - terrainHeight;
+                        float waveHeight;
+                        float2 waveGradient;
+                        float waveJacobian;
+                        float waveBreaking;
+                        WaterWaveSample(
+                            waterPosition.xz,
+                            gWater.waves2.z,
+                            gWater,
+                            waveHeight,
+                            waveGradient,
+                            waveJacobian,
+                            waveBreaking);
                         const float3 waveNormal =
-                            WaterWaveNormal(waterPosition.xz, gWater.waves2.z, gWater);
+                            normalize(float3(-waveGradient.x, waveJacobian, -waveGradient.y));
 
                         // Path length through the water column to the bed or submerged geometry.
                         float pathLength = verticalDepth / max(-ray.y, 0.15);
@@ -692,11 +710,25 @@ void computeMain(uint3 dispatchThreadId : SV_DispatchThreadID)
                         }
                         pathLength = clamp(pathLength, 0.0, 400.0);
 
-                        coverage = surfaceOpacity;
+                        // Soft shoreline edge: the surface fades in over the first few centimetres
+                        // of depth instead of ending on a hard terrain contour.
+                        const float shoreFade = smoothstep(0.0, 0.12, verticalDepth);
+                        coverage = surfaceOpacity * shoreFade;
                         waterColor = EvaluateWaterColor(
-                            uv, ray, waterPosition, pathLength, verticalDepth, depth, waveNormal);
+                            uv,
+                            ray,
+                            waterPosition,
+                            pathLength,
+                            verticalDepth,
+                            depth,
+                            waveNormal,
+                            waveBreaking);
 
-                        if (gWater.debug.x > 1.5)
+                        if (gWater.debug.x > 2.5)
+                        {
+                            waterColor = float3(waveBreaking);
+                        }
+                        else if (gWater.debug.x > 1.5)
                         {
                             waterColor = float3(verticalDepth / 4.0);
                         }

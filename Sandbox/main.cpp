@@ -2859,6 +2859,11 @@ private:
         changed |= ImGui::SliderFloat("Wave scale", &water.waveScale, 0.01f, 0.5f, "%.3f");
         changed |= ImGui::SliderFloat("Wave amplitude", &water.waveAmplitude, 0.0f, 1.5f, "%.2f");
         changed |= ImGui::SliderFloat("Choppiness", &water.waveChoppiness, 0.0f, 1.0f, "%.2f");
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip(
+                "Gerstner crest sharpening. Higher values compress crests further; waves only crash and form foam past the breaking threshold.");
+        }
         changed |= ImGui::SliderFloat("Detail normals", &water.detailNormalStrength, 0.0f, 1.0f, "%.2f");
 
         ImGui::SeparatorText("Breaking wave foam");
@@ -2878,7 +2883,7 @@ private:
 
         ImGui::SeparatorText("Debug");
         int debugView = static_cast<int>(water.debugView);
-        const char* debugItems[] = {"Off", "Normals", "Thickness"};
+        const char* debugItems[] = {"Off", "Normals", "Thickness", "Breaking"};
         if (ImGui::Combo("View", &debugView, debugItems, IM_ARRAYSIZE(debugItems)))
         {
             water.debugView = static_cast<std::uint32_t>(debugView);
