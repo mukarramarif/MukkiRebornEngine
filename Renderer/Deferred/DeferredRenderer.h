@@ -35,6 +35,7 @@
 #include "Renderer/Lighting/ShadowCascade.h"
 #include "Renderer/RHI/CommandList.h"
 #include "Renderer/RHI/Resources.h"
+#include "Renderer/Water/WaterSettings.h"
 #include "Terrain/TerrainMesh.h"
 #include "Terrain/TerrainTypes.h"
 
@@ -392,6 +393,14 @@ public:
     void ClearGrass();
     [[nodiscard]] std::uint32_t GetGrassGridCellCount() const { return m_grassGridCellCount; }
     [[nodiscard]] bool IsGrassActive() const { return m_grassActive; }
+
+    // Lit water surface over the generated terrain. Phase 0 wires the settings and scene plumbing
+    // (level/footprint derived from the heightfield); the shading pass arrives in a later phase.
+    void SetWaterSettings(const WaterSettings& settings) { m_waterSettings = settings; }
+    [[nodiscard]] const WaterSettings& GetWaterSettings() const { return m_waterSettings; }
+    void RebuildWater(const TerrainHeightfield& heightfield);
+    void ClearWater();
+    [[nodiscard]] bool IsWaterActive() const;
 
     // Procedural afterburner plume drawn additively over the lit image. The caller supplies the
     // plane transform whose local +Z follows the exhaust direction. Disabled by default.
@@ -1143,6 +1152,10 @@ private:
     std::unique_ptr<rhi::DescriptorSetLayout> m_grassSetLayout{};
     std::unique_ptr<rhi::Pipeline> m_grassCullPipeline{};
     std::unique_ptr<rhi::Pipeline> m_grassPipeline{};
+    // Water surface state; `m_waterHeightfield` mirrors the scene terrain so the shading pass can
+    // sample terrain heights for shoreline foam and depth without keeping the full scene terrain.
+    WaterSettings m_waterSettings{};
+    std::optional<TerrainHeightfield> m_waterHeightfield{};
     std::vector<std::unique_ptr<rhi::Buffer>> m_grassVisibleBuffers{};
     std::vector<std::unique_ptr<rhi::Buffer>> m_grassIndirectBuffers{};
     std::vector<std::unique_ptr<rhi::DescriptorSet>> m_grassSets{};

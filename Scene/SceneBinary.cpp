@@ -363,6 +363,36 @@ std::vector<std::byte> SceneBinary::Encode(const SceneDescription& scene)
         writer.F32(scene.audio.ambience.volumeDb);
     }
 
+    writer.U32(scene.water.settings.enabled ? 1u : 0u);
+    if (scene.water.settings.enabled)
+    {
+        const WaterSettings& water = scene.water.settings;
+        writer.U32(water.useTerrainWaterLevel ? 1u : 0u);
+        writer.F32(water.levelMeters);
+        writer.Vec3(water.surfaceColor);
+        writer.Vec3(water.absorptionColor);
+        writer.Vec3(water.scatteringColor);
+        writer.F32(water.scatteringDensity);
+        writer.F32(water.windDirectionDegrees);
+        writer.F32(water.windSpeed);
+        writer.F32(water.waveScale);
+        writer.F32(water.waveAmplitude);
+        writer.F32(water.waveChoppiness);
+        writer.F32(water.detailNormalStrength);
+        writer.F32(water.roughness);
+        writer.F32(water.reflectionStrength);
+        writer.F32(water.refractionStrength);
+        writer.F32(water.ior);
+        writer.U32(water.foamEnabled ? 1u : 0u);
+        writer.F32(water.foamThresholdMeters);
+        writer.F32(water.foamIntensity);
+        writer.U32(water.causticsEnabled ? 1u : 0u);
+        writer.F32(water.causticStrength);
+        writer.F32(water.causticScale);
+        writer.F32(water.causticSpeed);
+        writer.U32(water.debugView);
+    }
+
     return writer.Take();
 }
 
@@ -385,7 +415,7 @@ bool SceneBinary::Decode(std::span<const std::byte> data, SceneDescription& scen
     }
     if (version != kVersion && version != kLegacyVersion && version != 5u && version != 6u &&
         version != 7u && version != 8u && version != 9u && version != 10u && version != 11u &&
-        version != 12u)
+        version != 12u && version != 13u)
     {
         error = "unsupported scene binary version " + std::to_string(version);
         return false;
@@ -399,6 +429,7 @@ bool SceneBinary::Decode(std::span<const std::byte> data, SceneDescription& scen
     const bool hasTerrainLod = version >= 11;
     const bool hasDecorations = version >= 12;
     const bool hasAudio = version >= 13;
+    const bool hasWater = version >= 14;
 
     SceneDescription result{};
 
@@ -735,6 +766,54 @@ bool SceneBinary::Decode(std::span<const std::byte> data, SceneDescription& scen
             result.audio.enabled = enabled != 0;
             result.audio.music.loop = musicLoop != 0;
             result.audio.ambience.loop = ambienceLoop != 0;
+        }
+    }
+
+    if (hasWater)
+    {
+        std::uint32_t hasWaterBlock = 0;
+        if (!reader.U32(hasWaterBlock))
+        {
+            error = "scene binary is truncated while reading the water block";
+            return false;
+        }
+        result.water.settings.enabled = hasWaterBlock != 0;
+        if (result.water.settings.enabled)
+        {
+            WaterSettings& water = result.water.settings;
+            std::uint32_t useTerrainWaterLevel = 1;
+            std::uint32_t foamEnabled = 1;
+            std::uint32_t causticsEnabled = 1;
+            if (!reader.U32(useTerrainWaterLevel) || !reader.F32(water.levelMeters) ||
+                !reader.Vec3(water.surfaceColor) || !reader.Vec3(water.absorptionColor) ||
+                !reader.Vec3(water.scatteringColor) || !reader.F32(water.scatteringDensity) ||
+                !reader.F32(water.windDirectionDegrees) || !reader.F32(water.windSpeed) ||
+                !reader.F32(water.waveScale) || !reader.F32(water.waveAmplitude) ||
+                !reader.F32(water.waveChoppiness) || !reader.F32(water.detailNormalStrength) ||
+                !reader.F32(water.roughness) || !reader.F32(water.reflectionStrength) ||
+                !reader.F32(water.refractionStrength) || !reader.F32(water.ior) ||
+                !reader.U32(foamEnabled) || !reader.F32(water.foamThresholdMeters) ||
+                !reader.F32(water.foamIntensity) || !reader.U32(causticsEnabled) ||
+                !reader.F32(water.causticStrength) || !reader.F32(water.causticScale) ||
+                !reader.F32(water.causticSpeed) || !reader.U32(water.debugView))
+            {
+                error = "scene binary is truncated while reading the water settings";
+                return false;
+            }
+            water.useTerrainWaterLevel = useTerrainWaterLevel != 0;
+            water.foamEnabled = foamEnabled != 0;
+            water.causticsEnabled = causticsEnabled != 0;
+            if (water.roughness < 0.0f || water.roughness > 1.0f || water.ior < 1.0f ||
+                water.ior > 2.5f || water.waveScale <= 0.0f || water.waveAmplitude < 0.0f ||
+                water.windSpeed < 0.0f || water.foamThresholdMeters < 0.0f ||
+                water.foamIntensity < 0.0f || water.scatteringDensity < 0.0f ||
+                water.reflectionStrength < 0.0f || water.refractionStrength < 0.0f ||
+                water.causticStrength < 0.0f || water.causticScale <= 0.0f ||
+                water.causticSpeed < 0.0f)
+            {
+                error = "scene binary contains invalid water settings";
+                return false;
+            }
         }
     }
 

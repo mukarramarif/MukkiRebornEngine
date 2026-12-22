@@ -1,0 +1,48 @@
+#pragma once
+
+#include <glm/vec2.hpp>
+#include <glm/vec3.hpp>
+
+#include "Renderer/Water/WaterSettings.h"
+
+namespace mukki
+{
+
+struct TerrainHeightfield;
+
+// World-space water level for a generated terrain heightfield, honouring the settings override.
+[[nodiscard]] float TerrainWaterLevel(
+    const TerrainHeightfield& heightfield,
+    const WaterSettings& settings);
+
+// World-space XZ footprint of the terrain (axis aligned, metres). Terrain meshes are centered on
+// the origin, so this is the square [-size/2, +size/2] the water surface covers.
+[[nodiscard]] void TerrainWaterBounds(
+    const TerrainHeightfield& heightfield,
+    glm::vec2& outMin,
+    glm::vec2& outMax);
+
+// Analytic sum of directional sine waves. Deterministic in (position, time) and shared by the
+// surface shading and the CPU tests; the shader mirrors this in `water.slang`.
+[[nodiscard]] float EvaluateWaterWaveHeight(
+    const glm::vec2& positionXz,
+    float time,
+    const WaterSettings& settings);
+
+// Unit world-space normal (Y up) from the analytic partial derivatives of
+// EvaluateWaterWaveHeight. Unaffected by the detail/choppiness terms, which live in the shader.
+[[nodiscard]] glm::vec3 EvaluateWaterWaveNormal(
+    const glm::vec2& positionXz,
+    float time,
+    const WaterSettings& settings);
+
+// Snell's law refraction. `eta` is the ratio n1 / n2 of the incident to the transmitted medium
+// (e.g. 1.0f / 1.333f entering water). Both inputs are expected to be normalised; the incident
+// vector points in the direction of travel. Returns the reflected direction on total internal
+// reflection.
+[[nodiscard]] glm::vec3 RefractDirection(
+    const glm::vec3& incident,
+    const glm::vec3& normal,
+    float eta);
+
+} // namespace mukki

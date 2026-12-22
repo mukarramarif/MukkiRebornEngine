@@ -11,6 +11,7 @@
 #include "Renderer/Lighting/Subsurface.h"
 #include "Renderer/Meshlets/MeshletBuilder.h"
 #include "Renderer/RHI/Device.h"
+#include "Renderer/Water/WaterSurface.h"
 #include "Scene/SceneDescription.h"
 #include "Terrain/TerrainGenerator.h"
 #include "Terrain/TerrainMesh.h"
@@ -1035,6 +1036,8 @@ bool DeferredRenderer::LoadScene(const SceneDescription& scene)
             terrain.lodCount,
             m_sceneTerrain->stats.generationSeconds);
         RebuildGrass(*m_sceneTerrain);
+        SetWaterSettings(scene.water.settings);
+        RebuildWater(*m_sceneTerrain);
     }
 
     // PCG decorations: run the embedded grammar over the terrain patch graph and upload the
@@ -2582,6 +2585,7 @@ void DeferredRenderer::ClearModels()
     m_meshletCount = 0;
     m_meshletTriangleCount = 0;
     ClearGrass();
+    ClearWater();
     ++m_geometryRevision;
 }
 
@@ -2616,6 +2620,29 @@ void DeferredRenderer::ClearGrass()
 {
     ReleaseGrassResources();
     m_grassHeightfield.reset();
+}
+
+void DeferredRenderer::RebuildWater(const TerrainHeightfield& heightfield)
+{
+    if (!m_waterSettings.enabled || heightfield.Empty())
+    {
+        ClearWater();
+        return;
+    }
+    // Phase 0 only retains the heightfield so the surface level and footprint are available; the
+    // shading pass builds the GPU resources from it.
+    m_waterHeightfield = heightfield;
+}
+
+void DeferredRenderer::ClearWater()
+{
+    m_waterHeightfield.reset();
+}
+
+bool DeferredRenderer::IsWaterActive() const
+{
+    return m_waterSettings.enabled && m_waterHeightfield.has_value() &&
+           !m_waterHeightfield->Empty();
 }
 
 void DeferredRenderer::ReleaseGrassResources()

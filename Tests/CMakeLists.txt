@@ -37,6 +37,7 @@ add_executable(mukki_tests
     test_subsurface.cpp
     test_terrain.cpp
     test_vk_conversions.cpp
+    test_water.cpp
 )
 target_compile_definitions(mukki_tests PRIVATE MRE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/..")
 target_link_libraries(mukki_tests PRIVATE mukki::engine GTest::gtest_main)

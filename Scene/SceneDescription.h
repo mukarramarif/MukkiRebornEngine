@@ -12,6 +12,7 @@
 #include "PCG/PcgRewriter.h"
 #include "Renderer/Clouds/CloudSettings.h"
 #include "Renderer/Lighting/Light.h"
+#include "Renderer/Water/WaterSettings.h"
 #include "Terrain/TerrainTypes.h"
 
 namespace mukki
@@ -146,6 +147,13 @@ struct SceneTerrain
     float friction = 0.8f;
 };
 
+// Optional water surface block. When enabled the renderer places a lit water surface over the
+// generated terrain's authored water level (or the explicit level in the settings).
+struct SceneWater
+{
+    WaterSettings settings{};
+};
+
 // Optional PCG decoration block. When enabled the scene runs the authored grammar over the
 // generated terrain patch graph; the scene compiler validates the program against the catalog
 // and embeds the grammar source into the binary so the engine never reads the .pcgg file.
@@ -171,6 +179,7 @@ struct SceneDescription
     std::vector<SceneProbe> probes{};
     ScenePhysicsSettings physics{};
     SceneTerrain terrain{};
+    SceneWater water{};
     SceneDecorations decorations{};
     bool hasEnvironment = false;
     SceneEnvironment environment{};
