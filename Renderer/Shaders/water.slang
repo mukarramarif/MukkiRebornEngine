@@ -76,6 +76,54 @@ void WaterWaveSample(
     jacobian = max(rawJacobian, 0.3);
 }
 
+float Hash21(float2 p)
+{
+    p = frac(p * float2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return frac(p.x * p.y);
+}
+
+float ValueNoise(float2 p)
+{
+    const float2 cell = floor(p);
+    const float2 f = frac(p);
+    const float2 u = f * f * (3.0 - 2.0 * f);
+    const float a = Hash21(cell);
+    const float b = Hash21(cell + float2(1.0, 0.0));
+    const float c = Hash21(cell + float2(0.0, 1.0));
+    const float d = Hash21(cell + float2(1.0, 1.0));
+    return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+}
+
+// Three octave value-noise fbm in roughly [-0.875, 0.875]. Used for the wind-advected swell
+// component of the wave height and for the layered surface detail normals.
+float WaterFbm(float2 p)
+{
+    float value = 0.0;
+    float amplitude = 1.0;
+    float frequency = 1.0;
+    [unroll]
+    for (int octave = 0; octave < 3; ++octave)
+    {
+        value += (ValueNoise(p * frequency) - 0.5) * amplitude;
+        frequency *= 2.07;
+        amplitude *= 0.5;
+    }
+    return value;
+}
+
+// Low-frequency fbm swell blended into the displaced wave surface. It breaks the directional
+// sine palette into irregular rolling shapes and drifts downwind; the amplitude scales with the
+// authored wave amplitude so a calm surface stays calm. Mirrored on the CPU in WaterSurface.cpp.
+float WaterFbmSwellHeight(float2 position, float time, WaterUniform u)
+{
+    const float scale = max(u.waves.y, 1e-4);
+    const float amplitude = max(u.waves.z, 0.0);
+    const float2 wind = float2(cos(u.waves.x), sin(u.waves.x));
+    const float2 p = position * (scale * 0.6) + wind * (time * 0.22) + float2(9.7, 2.3);
+    return WaterFbm(p) * amplitude * 1.1;
+}
+
 float WaterWaveHeight(float2 position, float time, WaterUniform u)
 {
     float height;
@@ -83,11 +131,11 @@ float WaterWaveHeight(float2 position, float time, WaterUniform u)
     float jacobian;
     float breaking;
     WaterWaveSample(position, time, u, height, gradient, jacobian, breaking);
-    return height;
+    return height + WaterFbmSwellHeight(position, time, u);
 }
 
-// Y-up world normal from the analytic partial derivatives of the wave height, tilted further by
-// the choppiness compression term.
+// Y-up world normal from the analytic partial derivatives of the wave height plus the fbm swell
+// gradient, tilted further by the choppiness compression term.
 float3 WaterWaveNormal(float2 position, float time, WaterUniform u)
 {
     float height;
@@ -95,6 +143,13 @@ float3 WaterWaveNormal(float2 position, float time, WaterUniform u)
     float jacobian;
     float breaking;
     WaterWaveSample(position, time, u, height, gradient, jacobian, breaking);
+
+    const float eps = 0.6;
+    const float base = WaterFbmSwellHeight(position, time, u);
+    const float dx = WaterFbmSwellHeight(position + float2(eps, 0.0), time, u);
+    const float dz = WaterFbmSwellHeight(position + float2(0.0, eps), time, u);
+    gradient += float2(dx - base, dz - base) / eps;
+
     return normalize(float3(-gradient.x, jacobian, -gradient.y));
 }
 
@@ -168,31 +223,6 @@ float3 WaterVolumeRadiance(
 {
     return sceneRadiance * WaterVolumeTransmittance(distanceMeters, u) +
            WaterVolumeInscatter(distanceMeters, lightRadiance, u);
-}
-
-float Hash21(float2 p)
-{
-    p = frac(p * float2(123.34, 456.21));
-    p += dot(p, p + 45.32);
-    return frac(p.x * p.y);
-}
-
-float ValueNoise(float2 p)
-{
-    const float2 cell = floor(p);
-    const float2 f = frac(p);
-    const float2 u = f * f * (3.0 - 2.0 * f);
-    const float a = Hash21(cell);
-    const float b = Hash21(cell + float2(1.0, 0.0));
-    const float c = Hash21(cell + float2(0.0, 1.0));
-    const float d = Hash21(cell + float2(1.0, 1.0));
-    return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
-}
-
-// Two octave value noise used for the wind-driven surface detail.
-float WaterDetailNoise(float2 p)
-{
-    return ValueNoise(p) * 0.65 + ValueNoise(p * 2.07 + float2(19.1, 7.3)) * 0.35;
 }
 
 // Animated caustic filament network (iterated warped sine web). `uv` is in tile units (the pattern

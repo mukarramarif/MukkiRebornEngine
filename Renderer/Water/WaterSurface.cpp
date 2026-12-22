@@ -14,6 +14,7 @@ namespace
 {
 
 constexpr float kTwoPi = 6.28318530718f;
+constexpr float kDegreesToRadians = 0.017453292519943295f;
 
 struct WaterWave
 {
@@ -28,7 +29,6 @@ struct WaterWave
 // `WaterWaveSample` in `Renderer/Shaders/water.slang`.
 std::array<WaterWave, 7> BuildWaves(const WaterSettings& settings)
 {
-    constexpr float kDegreesToRadians = 0.017453292519943295f;
     constexpr float kGravity = 9.81f;
     constexpr std::array<float, 7> kSpread = {
         0.0f, 0.34f, -0.42f, 0.61f, -0.68f, 0.19f, -0.27f};
@@ -88,6 +88,66 @@ void TerrainWaterBounds(
 namespace
 {
 
+float Fractional(float value)
+{
+    return value - std::floor(value);
+}
+
+glm::vec2 Fractional(const glm::vec2& value)
+{
+    return glm::vec2{Fractional(value.x), Fractional(value.y)};
+}
+
+// Value noise and fbm mirrors of Hash21/ValueNoise/WaterFbm in Renderer/Shaders/water.slang.
+float Hash21(const glm::vec2& p)
+{
+    glm::vec2 q = Fractional(p * glm::vec2{123.34f, 456.21f});
+    const float d = q.x * (q.x + 45.32f) + q.y * (q.y + 45.32f);
+    q += glm::vec2{d, d};
+    return Fractional(q.x * q.y);
+}
+
+float ValueNoise(const glm::vec2& p)
+{
+    const glm::vec2 cell{std::floor(p.x), std::floor(p.y)};
+    const glm::vec2 f = Fractional(p);
+    const glm::vec2 u{
+        f.x * f.x * (3.0f - 2.0f * f.x),
+        f.y * f.y * (3.0f - 2.0f * f.y)};
+    const float a = Hash21(cell);
+    const float b = Hash21(cell + glm::vec2{1.0f, 0.0f});
+    const float c = Hash21(cell + glm::vec2{0.0f, 1.0f});
+    const float d = Hash21(cell + glm::vec2{1.0f, 1.0f});
+    const float ab = a + (b - a) * u.x;
+    const float cd = c + (d - c) * u.x;
+    return ab + (cd - ab) * u.y;
+}
+
+float WaterFbm(const glm::vec2& p)
+{
+    float value = 0.0f;
+    float amplitude = 1.0f;
+    float frequency = 1.0f;
+    for (int octave = 0; octave < 3; ++octave)
+    {
+        value += (ValueNoise(p * frequency) - 0.5f) * amplitude;
+        frequency *= 2.07f;
+        amplitude *= 0.5f;
+    }
+    return value;
+}
+
+float FbmSwellHeight(const glm::vec2& positionXz, float time, const WaterSettings& settings)
+{
+    const float scale = std::max(settings.waveScale, 1e-4f);
+    const float amplitude = std::max(settings.waveAmplitude, 0.0f);
+    const float windAngle = settings.windDirectionDegrees * kDegreesToRadians;
+    const glm::vec2 wind{std::cos(windAngle), std::sin(windAngle)};
+    const glm::vec2 p =
+        positionXz * (scale * 0.6f) + wind * (time * 0.22f) + glm::vec2{9.7f, 2.3f};
+    return WaterFbm(p) * amplitude * 1.1f;
+}
+
 // Shared wave fields for the CPU mirrors: height, gradient, raw Gerstner jacobian and the breaking
 // factor (see WaterWaveSample in Renderer/Shaders/water.slang).
 struct WaterWaveState
@@ -135,7 +195,8 @@ float BreakingFactor(const WaterWaveState& state, const WaterSettings& settings)
 
 float EvaluateWaterWaveHeight(const glm::vec2& positionXz, float time, const WaterSettings& settings)
 {
-    return EvaluateWaterWaveState(positionXz, time, settings).height;
+    const WaterWaveState state = EvaluateWaterWaveState(positionXz, time, settings);
+    return state.height + FbmSwellHeight(positionXz, time, settings);
 }
 
 glm::vec3 EvaluateWaterWaveNormal(
@@ -146,9 +207,19 @@ glm::vec3 EvaluateWaterWaveNormal(
     const WaterWaveState state = EvaluateWaterWaveState(positionXz, time, settings);
     const float jacobian = std::max(state.rawJacobian, 0.3f);
 
+    // The fbm swell adds an irregular height component; finite-difference its slope and add it to
+    // the analytic wave gradient (same eps as WaterWaveNormal in water.slang).
+    constexpr float kFbmEps = 0.6f;
+    const float base = FbmSwellHeight(positionXz, time, settings);
+    const float dx =
+        (FbmSwellHeight(positionXz + glm::vec2{kFbmEps, 0.0f}, time, settings) - base) / kFbmEps;
+    const float dz =
+        (FbmSwellHeight(positionXz + glm::vec2{0.0f, kFbmEps}, time, settings) - base) / kFbmEps;
+    const glm::vec2 gradient = state.gradient + glm::vec2{dx, dz};
+
     // Height h(x, z): the tangent plane is (1, 0, dh/dx) x (0, 1, dh/dz), so a Y-up normal is
     // (-dh/dx, 1, -dh/dz) normalised; the jacobian scales the vertical term for choppy crests.
-    return glm::normalize(glm::vec3{-state.gradient.x, jacobian, -state.gradient.y});
+    return glm::normalize(glm::vec3{-gradient.x, jacobian, -gradient.y});
 }
 
 float EvaluateWaterWaveBreaking(const glm::vec2& positionXz, float time, const WaterSettings& settings)

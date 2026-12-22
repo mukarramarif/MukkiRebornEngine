@@ -24,17 +24,17 @@ struct TerrainHeightfield;
     glm::vec2& outMin,
     glm::vec2& outMax);
 
-// Analytic sum of seven wind-spread sine waves with deep-water dispersion. Deterministic in
-// (position, time) and shared by the surface shading and the CPU tests; the shader mirrors this in
-// `water.slang`.
+// Analytic sum of seven wind-spread sine waves with deep-water dispersion plus a wind-advected
+// fbm swell. Deterministic in (position, time) and shared by the surface shading and the CPU
+// tests; the shader mirrors this in `water.slang`.
 [[nodiscard]] float EvaluateWaterWaveHeight(
     const glm::vec2& positionXz,
     float time,
     const WaterSettings& settings);
 
 // Unit world-space normal (Y up) from the analytic partial derivatives of
-// EvaluateWaterWaveHeight plus the Gerstner-style choppiness crest sharpening. The animated detail
-// noise layer lives in the shader.
+// EvaluateWaterWaveHeight (including the fbm swell gradient) plus the Gerstner-style choppiness
+// crest sharpening. The animated fbm detail-normal layer lives in the shader.
 [[nodiscard]] glm::vec3 EvaluateWaterWaveNormal(
     const glm::vec2& positionXz,
     float time,

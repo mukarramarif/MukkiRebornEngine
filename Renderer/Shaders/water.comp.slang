@@ -408,7 +408,7 @@ float3 WaterLightRadiance()
     return ambient + gScene.sunColor.rgb * sunHeight;
 }
 
-// Animated two-layer wind detail normal on top of the analytic wave normal.
+// Animated two-layer fbm wind detail normal on top of the analytic wave normal.
 float3 WaterDetailNormal(float3 waterPosition, float3 waveNormal, float fade)
 {
     if (gWater.waves2.x <= 0.0 || fade <= 0.0)
@@ -422,11 +422,11 @@ float3 WaterDetailNormal(float3 waterPosition, float3 waveNormal, float fade)
     const float2 p0 = waterPosition.xz * 2.1 + wind * (time * 0.55) + float2(4.7, 1.3);
     const float2 p1 = waterPosition.xz * 5.3 - crossWind * (time * 1.15) + float2(-2.1, 6.4);
 
-    const float n0 = WaterDetailNoise(p0) * 0.65 + ValueNoise(p1) * 0.35;
+    const float n0 = WaterFbm(p0) * 0.65 + WaterFbm(p1) * 0.35;
     const float nx =
-        WaterDetailNoise(p0 + float2(eps, 0.0)) * 0.65 + ValueNoise(p1 + float2(eps, 0.0)) * 0.35;
+        WaterFbm(p0 + float2(eps, 0.0)) * 0.65 + WaterFbm(p1 + float2(eps, 0.0)) * 0.35;
     const float nz =
-        WaterDetailNoise(p0 + float2(0.0, eps)) * 0.65 + ValueNoise(p1 + float2(0.0, eps)) * 0.35;
+        WaterFbm(p0 + float2(0.0, eps)) * 0.65 + WaterFbm(p1 + float2(0.0, eps)) * 0.35;
     const float2 gradient = float2(nx - n0, nz - n0) / eps;
     return normalize(
         waveNormal + float3(-gradient.x, 0.0, -gradient.y) * (gWater.waves2.x * 0.18 * fade));
