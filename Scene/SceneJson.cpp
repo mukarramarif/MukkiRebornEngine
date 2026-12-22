@@ -655,10 +655,12 @@ bool ReadWater(const Json& node, SceneWater& water, std::string& error)
             [&] { return ReadBool(*it, "enabled", settings.enabled, error); },
             [&] { return ReadBool(*it, "useTerrainWaterLevel", settings.useTerrainWaterLevel, error); },
             [&] { return ReadFloat(*it, "levelMeters", settings.levelMeters, error); },
+            [&] { return ReadFloat(*it, "surfaceOffsetMeters", settings.surfaceOffsetMeters, error); },
             [&] { return ReadVec3(*it, "surfaceColor", settings.surfaceColor, error); },
             [&] { return ReadVec3(*it, "absorptionColor", settings.absorptionColor, error); },
             [&] { return ReadVec3(*it, "scatteringColor", settings.scatteringColor, error); },
             [&] { return ReadFloat(*it, "scatteringDensity", settings.scatteringDensity, error); },
+            [&] { return ReadFloat(*it, "underwaterFogDensity", settings.underwaterFogDensity, error); },
             [&] { return ReadFloat(*it, "windDirectionDegrees", settings.windDirectionDegrees, error); },
             [&] { return ReadFloat(*it, "windSpeed", settings.windSpeed, error); },
             [&] { return ReadFloat(*it, "waveScale", settings.waveScale, error); },
@@ -669,6 +671,7 @@ bool ReadWater(const Json& node, SceneWater& water, std::string& error)
             [&] { return ReadFloat(*it, "reflectionStrength", settings.reflectionStrength, error); },
             [&] { return ReadFloat(*it, "refractionStrength", settings.refractionStrength, error); },
             [&] { return ReadFloat(*it, "ior", settings.ior, error); },
+            [&] { return ReadFloat(*it, "surfaceOpacity", settings.surfaceOpacity, error); },
             [&] { return ReadBool(*it, "foamEnabled", settings.foamEnabled, error); },
             [&] { return ReadFloat(*it, "foamThresholdMeters", settings.foamThresholdMeters, error); },
             [&] { return ReadFloat(*it, "foamIntensity", settings.foamIntensity, error); },
@@ -696,16 +699,23 @@ bool ReadWater(const Json& node, SceneWater& water, std::string& error)
         error = "water wave scale, amplitude and wind speed must be valid";
         return false;
     }
+    if (settings.surfaceOffsetMeters < 0.0f)
+    {
+        error = "water 'surfaceOffsetMeters' must not be negative";
+        return false;
+    }
     if (settings.foamThresholdMeters < 0.0f || settings.foamIntensity < 0.0f)
     {
         error = "water foam threshold and intensity must not be negative";
         return false;
     }
-    if (settings.scatteringDensity < 0.0f || settings.reflectionStrength < 0.0f ||
-        settings.refractionStrength < 0.0f || settings.causticStrength < 0.0f ||
-        settings.causticScale <= 0.0f || settings.causticSpeed < 0.0f)
+    if (settings.scatteringDensity < 0.0f || settings.underwaterFogDensity < 0.0f ||
+        settings.reflectionStrength < 0.0f || settings.refractionStrength < 0.0f ||
+        settings.surfaceOpacity < 0.0f || settings.surfaceOpacity > 1.0f ||
+        settings.causticStrength < 0.0f || settings.causticScale <= 0.0f ||
+        settings.causticSpeed < 0.0f)
     {
-        error = "water scattering/reflection/refraction/caustics must be valid";
+        error = "water scattering/reflection/refraction/opacity/caustics must be valid";
         return false;
     }
     return true;
@@ -1164,10 +1174,12 @@ std::string SceneJson::Serialize(const SceneDescription& scene)
         waterNode["enabled"] = true;
         waterNode["useTerrainWaterLevel"] = water.useTerrainWaterLevel;
         waterNode["levelMeters"] = water.levelMeters;
+        waterNode["surfaceOffsetMeters"] = water.surfaceOffsetMeters;
         waterNode["surfaceColor"] = Vec3ToJson(water.surfaceColor);
         waterNode["absorptionColor"] = Vec3ToJson(water.absorptionColor);
         waterNode["scatteringColor"] = Vec3ToJson(water.scatteringColor);
         waterNode["scatteringDensity"] = water.scatteringDensity;
+        waterNode["underwaterFogDensity"] = water.underwaterFogDensity;
         waterNode["windDirectionDegrees"] = water.windDirectionDegrees;
         waterNode["windSpeed"] = water.windSpeed;
         waterNode["waveScale"] = water.waveScale;
@@ -1178,6 +1190,7 @@ std::string SceneJson::Serialize(const SceneDescription& scene)
         waterNode["reflectionStrength"] = water.reflectionStrength;
         waterNode["refractionStrength"] = water.refractionStrength;
         waterNode["ior"] = water.ior;
+        waterNode["surfaceOpacity"] = water.surfaceOpacity;
         waterNode["foamEnabled"] = water.foamEnabled;
         waterNode["foamThresholdMeters"] = water.foamThresholdMeters;
         waterNode["foamIntensity"] = water.foamIntensity;

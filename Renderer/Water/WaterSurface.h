@@ -10,7 +10,9 @@ namespace mukki
 
 struct TerrainHeightfield;
 
-// World-space water level for a generated terrain heightfield, honouring the settings override.
+// World-space water level for a generated terrain heightfield. Honours the settings override;
+// otherwise returns the heightfield water level plus `surfaceOffsetMeters` (lake beds are flattened
+// to the water level by the terrain generator).
 [[nodiscard]] float TerrainWaterLevel(
     const TerrainHeightfield& heightfield,
     const WaterSettings& settings);
@@ -22,15 +24,17 @@ struct TerrainHeightfield;
     glm::vec2& outMin,
     glm::vec2& outMax);
 
-// Analytic sum of directional sine waves. Deterministic in (position, time) and shared by the
-// surface shading and the CPU tests; the shader mirrors this in `water.slang`.
+// Analytic sum of seven wind-spread sine waves with deep-water dispersion. Deterministic in
+// (position, time) and shared by the surface shading and the CPU tests; the shader mirrors this in
+// `water.slang`.
 [[nodiscard]] float EvaluateWaterWaveHeight(
     const glm::vec2& positionXz,
     float time,
     const WaterSettings& settings);
 
 // Unit world-space normal (Y up) from the analytic partial derivatives of
-// EvaluateWaterWaveHeight. Unaffected by the detail/choppiness terms, which live in the shader.
+// EvaluateWaterWaveHeight plus the Gerstner-style choppiness crest sharpening. The animated detail
+// noise layer lives in the shader.
 [[nodiscard]] glm::vec3 EvaluateWaterWaveNormal(
     const glm::vec2& positionXz,
     float time,

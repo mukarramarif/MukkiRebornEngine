@@ -1,0 +1,198 @@
+// Shared water surface math. Include this before declaring the water pass bindings. The wave
+// function mirrors `Renderer/Water/WaterSurface.cpp` so the surface shading and the CPU tests stay
+// in sync.
+
+// Matches mukki::WaterUniform in Renderer/Water/WaterSettings.h.
+struct WaterUniform
+{
+    float4 levelBounds;        // x: level (m), y/z: footprint min (xz), w: active flag
+    float4 footprintMax;       // x/y: footprint max (xz), z/w: unused
+    float4 absorption;         // rgb: absorption colour (per metre), a: scattering density
+    float4 scattering;         // rgb: scattering colour, a: unused
+    float4 waves;              // x: wind direction radians, y: scale, z: amplitude, w: choppiness
+    float4 waves2;             // x: detail normal strength, y: wind speed, z: time, w: unused
+    float4 fresnelRefraction;  // x: roughness, y: reflection strength, z: refraction strength, w: ior
+    float4 foam;               // x: foam threshold (m), y: foam intensity, z: enabled, w: unused
+    float4 caustics;           // x: enabled, y: strength, z: scale, w: speed
+    float4 debug;              // x: debug view (0 off, 1 normals, 2 thickness), y/w: unused
+    float4 terrainParams;      // x: heightfield size (m), y: half size, z: resolution, w: unused
+    float4 shadingParams;      // x: surface opacity, y: underwater fog density, z/w: unused
+};
+
+static const float kWaveTwoPi = 6.28318530718;
+
+// Wave spectrum: seven directional components spread around the wind direction. Long swells get
+// more amplitude, and every component travels at the deep-water gravity dispersion speed
+// sqrt(g * k) so ripples outrun the swell instead of moving as one rigid pattern.
+void WaterWaveSample(
+    float2 position,
+    float time,
+    WaterUniform u,
+    out float height,
+    out float2 gradient,
+    out float jacobian)
+{
+    const float spread[7] = { 0.0, 0.34, -0.42, 0.61, -0.68, 0.19, -0.27 };
+    const float frequencyScale[7] = { 1.0, 1.63, 2.31, 3.14, 4.07, 5.23, 6.41 };
+    const float amplitudeScale[7] = { 0.62, 0.35, 0.27, 0.20, 0.15, 0.12, 0.09 };
+
+    const float wind = u.waves.x;
+    const float scale = max(u.waves.y, 1e-4);
+    const float amplitude = max(u.waves.z, 0.0);
+    const float choppiness = saturate(u.waves.w);
+    const float windSpeed = max(u.waves2.y, 0.0);
+
+    height = 0.0;
+    gradient = float2(0.0, 0.0);
+    jacobian = 1.0;
+    [unroll]
+    for (int wave = 0; wave < 7; ++wave)
+    {
+        const float angle = wind + spread[wave];
+        const float2 direction = float2(cos(angle), sin(angle));
+        const float frequency = scale * frequencyScale[wave];
+        const float waveNumber = kWaveTwoPi * frequency;
+        // Deep-water dispersion: omega = sqrt(g * k). Scaled by the wind speed setting so the
+        // scene's sea state controls how fast the surface evolves.
+        const float angularSpeed = sqrt(9.81 * waveNumber) * windSpeed * 0.25;
+        const float phase = dot(direction, position) * waveNumber + angularSpeed * time;
+        const float weight = amplitude * amplitudeScale[wave];
+        const float sine = sin(phase);
+        const float cosine = cos(phase);
+
+        height += weight * sine;
+        gradient += direction * (weight * waveNumber * cosine);
+        // Gerstner-style crest sharpening: horizontal particle displacement compresses the surface
+        // near crests, which steepens the normal there without moving the mean water level.
+        jacobian -= choppiness * weight * waveNumber * sine * 1.5;
+    }
+    jacobian = max(jacobian, 0.3);
+}
+
+float WaterWaveHeight(float2 position, float time, WaterUniform u)
+{
+    float height;
+    float2 gradient;
+    float jacobian;
+    WaterWaveSample(position, time, u, height, gradient, jacobian);
+    return height;
+}
+
+// Y-up world normal from the analytic partial derivatives of the wave height, tilted further by
+// the choppiness compression term.
+float3 WaterWaveNormal(float2 position, float time, WaterUniform u)
+{
+    float height;
+    float2 gradient;
+    float jacobian;
+    WaterWaveSample(position, time, u, height, gradient, jacobian);
+    return normalize(float3(-gradient.x, jacobian, -gradient.y));
+}
+
+// Snell's law. `eta` is n1 / n2 (1.0 / ior entering water); returns the reflected direction on
+// total internal reflection.
+float3 WaterRefract(float3 incident, float3 normal, float eta)
+{
+    const float cosTheta = dot(normal, incident);
+    const float sinThetaSquared = eta * eta * (1.0 - cosTheta * cosTheta);
+    if (sinThetaSquared > 1.0)
+    {
+        return incident - 2.0 * cosTheta * normal;
+    }
+    const float root = sqrt(max(0.0, 1.0 - sinThetaSquared));
+    return normalize(eta * incident - (eta * cosTheta + root) * normal);
+}
+
+// Unpolarised dielectric Fresnel reflectance for a wave crossing from medium n1 to n2.
+// `cosIncident` is the absolute cosine between the incident ray and the surface normal; `eta` is
+// n1 / n2 (e.g. 1.0 / ior for air -> water, ior for water -> air). Returns 1 on total internal
+// reflection.
+float WaterFresnel(float cosIncident, float eta)
+{
+    const float cosI = saturate(cosIncident);
+    const float sinTransmittedSquared = eta * eta * max(0.0, 1.0 - cosI * cosI);
+    if (sinTransmittedSquared >= 1.0)
+    {
+        return 1.0;
+    }
+    const float cosT = sqrt(max(0.0, 1.0 - sinTransmittedSquared));
+    const float rs = (eta * cosI - cosT) / max(eta * cosI + cosT, 1e-5);
+    const float rp = (cosI - eta * cosT) / max(cosI + eta * cosT, 1e-5);
+    return 0.5 * (rs * rs + rp * rp);
+}
+
+// Beer-Lambert transmittance through the water volume over `distanceMeters` (RGB per-channel).
+// The density multiplier is `shadingParams.y` (underwater fog density).
+float3 WaterVolumeTransmittance(float distanceMeters, WaterUniform u)
+{
+    const float density = max(u.shadingParams.y, 0.0);
+    const float3 sigma = max(u.absorption.rgb, float3(0.0)) * (max(distanceMeters, 0.0) * density);
+    return exp(-sigma);
+}
+
+// In-scattered water radiance along `distanceMeters`: the scattering colour times the incident
+// light, saturating as the path grows.
+float3 WaterVolumeInscatter(float distanceMeters, float3 lightRadiance, WaterUniform u)
+{
+    const float density = max(u.shadingParams.y, 0.0);
+    const float opticalDepth = max(u.absorption.a, 0.0) * max(distanceMeters, 0.0) * density;
+    return max(u.scattering.rgb, float3(0.0)) * lightRadiance * (1.0 - exp(-opticalDepth));
+}
+
+// Scene radiance seen through the water volume: absorbed along the path plus in-scattered light.
+float3 WaterVolumeRadiance(
+    float distanceMeters,
+    float3 sceneRadiance,
+    float3 lightRadiance,
+    WaterUniform u)
+{
+    return sceneRadiance * WaterVolumeTransmittance(distanceMeters, u) +
+           WaterVolumeInscatter(distanceMeters, lightRadiance, u);
+}
+
+float Hash21(float2 p)
+{
+    p = frac(p * float2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return frac(p.x * p.y);
+}
+
+float ValueNoise(float2 p)
+{
+    const float2 cell = floor(p);
+    const float2 f = frac(p);
+    const float2 u = f * f * (3.0 - 2.0 * f);
+    const float a = Hash21(cell);
+    const float b = Hash21(cell + float2(1.0, 0.0));
+    const float c = Hash21(cell + float2(0.0, 1.0));
+    const float d = Hash21(cell + float2(1.0, 1.0));
+    return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+}
+
+// Two octave value noise used for the wind-driven surface detail.
+float WaterDetailNoise(float2 p)
+{
+    return ValueNoise(p) * 0.65 + ValueNoise(p * 2.07 + float2(19.1, 7.3)) * 0.35;
+}
+
+// Animated caustic filament network (iterated warped sine web). `uv` is in tile units (the pattern
+// repeats every 1.0); returns bright filaments in [0, ~3]. Evaluated on underwater receivers in the
+// lighting pass.
+float WaterCausticPattern(float2 uv, float time)
+{
+    const float kTwoPi = 6.28318530718;
+    float2 p = frac(uv) * kTwoPi - 250.0;
+    float2 i = p;
+    float c = 1.0;
+    const float inten = 0.005;
+    [unroll]
+    for (int n = 0; n < 4; ++n)
+    {
+        const float t = time * (1.0 - (3.5 / float(n + 1)));
+        i = p + float2(cos(t - i.x) + sin(t + i.y), sin(t - i.y) + cos(t + i.x));
+        c += 1.0 / length(float2(p.x / (sin(i.x + t) / inten), p.y / (cos(i.y + t) / inten)));
+    }
+    c /= 4.0;
+    c = 1.17 - pow(c, 1.4);
+    return min(pow(abs(c), 8.0), 3.0);
+}

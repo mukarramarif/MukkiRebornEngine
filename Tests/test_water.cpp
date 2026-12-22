@@ -43,7 +43,17 @@ TEST(WaterSurface, UsesHeightfieldWaterLevelByDefault)
     mukki::WaterSettings settings{};
     settings.useTerrainWaterLevel = true;
     settings.levelMeters = 99.0f;
+    settings.surfaceOffsetMeters = 0.0f;
     EXPECT_FLOAT_EQ(mukki::TerrainWaterLevel(heightfield, settings), 8.5f);
+}
+
+TEST(WaterSurface, AppliesSurfaceOffsetAboveTerrainBed)
+{
+    const mukki::TerrainHeightfield heightfield = MakeHeightfield(1024.0f, 8.5f);
+    mukki::WaterSettings settings{};
+    settings.useTerrainWaterLevel = true;
+    settings.surfaceOffsetMeters = 1.5f;
+    EXPECT_FLOAT_EQ(mukki::TerrainWaterLevel(heightfield, settings), 10.0f);
 }
 
 TEST(WaterSurface, UsesExplicitLevelOverride)
@@ -98,6 +108,29 @@ TEST(WaterSurface, WaveNormalIsUnitLengthAndPointsUp)
     }
 }
 
+TEST(WaterSurface, ChoppinessSteepensCrests)
+{
+    mukki::WaterSettings calm = MakeSettings();
+    calm.waveChoppiness = 0.0f;
+    mukki::WaterSettings choppy = MakeSettings();
+    choppy.waveChoppiness = 1.0f;
+
+    float maxDifference = 0.0f;
+    for (int z = -5; z <= 5; ++z)
+    {
+        for (int x = -5; x <= 5; ++x)
+        {
+            const glm::vec2 position{static_cast<float>(x) * 1.7f, static_cast<float>(z) * 1.3f};
+            const glm::vec3 calmNormal = mukki::EvaluateWaterWaveNormal(position, 0.7f, calm);
+            const glm::vec3 choppyNormal = mukki::EvaluateWaterWaveNormal(position, 0.7f, choppy);
+            EXPECT_NEAR(glm::length(choppyNormal), 1.0f, 1e-4f);
+            EXPECT_GT(choppyNormal.y, 0.0f);
+            maxDifference = std::max(maxDifference, glm::length(choppyNormal - calmNormal));
+        }
+    }
+    EXPECT_GT(maxDifference, 1e-3f);
+}
+
 TEST(WaterSurface, RefractionBendsTowardTheNormal)
 {
     const glm::vec3 normal{0.0f, 1.0f, 0.0f};
@@ -125,6 +158,9 @@ TEST(WaterScene, JsonRoundTrip)
     scene.water.settings = MakeSettings();
     scene.water.settings.surfaceColor = glm::vec3{0.1f, 0.2f, 0.3f};
     scene.water.settings.causticStrength = 1.7f;
+    scene.water.settings.surfaceOffsetMeters = 2.5f;
+    scene.water.settings.surfaceOpacity = 0.4f;
+    scene.water.settings.underwaterFogDensity = 1.8f;
 
     const std::string text = mukki::SceneJson::Serialize(scene);
     mukki::SceneDescription parsed{};
@@ -136,11 +172,14 @@ TEST(WaterScene, JsonRoundTrip)
     EXPECT_TRUE(water.enabled);
     EXPECT_FALSE(water.useTerrainWaterLevel);
     EXPECT_FLOAT_EQ(water.levelMeters, 12.0f);
+    EXPECT_FLOAT_EQ(water.surfaceOffsetMeters, 2.5f);
     EXPECT_FLOAT_EQ(water.surfaceColor.x, 0.1f);
     EXPECT_FLOAT_EQ(water.surfaceColor.y, 0.2f);
     EXPECT_FLOAT_EQ(water.surfaceColor.z, 0.3f);
     EXPECT_FLOAT_EQ(water.windDirectionDegrees, 30.0f);
     EXPECT_FLOAT_EQ(water.causticStrength, 1.7f);
+    EXPECT_FLOAT_EQ(water.surfaceOpacity, 0.4f);
+    EXPECT_FLOAT_EQ(water.underwaterFogDensity, 1.8f);
 }
 
 TEST(WaterScene, BinaryRoundTrip)
@@ -148,6 +187,9 @@ TEST(WaterScene, BinaryRoundTrip)
     mukki::SceneDescription scene{};
     scene.water.settings = MakeSettings();
     scene.water.settings.absorptionColor = glm::vec3{0.2f, 0.4f, 0.6f};
+    scene.water.settings.surfaceOffsetMeters = 3.25f;
+    scene.water.settings.surfaceOpacity = 0.55f;
+    scene.water.settings.underwaterFogDensity = 2.25f;
 
     const std::vector<std::byte> data = mukki::SceneBinary::Encode(scene);
     mukki::SceneDescription parsed{};
@@ -158,10 +200,13 @@ TEST(WaterScene, BinaryRoundTrip)
     EXPECT_TRUE(water.enabled);
     EXPECT_FALSE(water.useTerrainWaterLevel);
     EXPECT_FLOAT_EQ(water.levelMeters, 12.0f);
+    EXPECT_FLOAT_EQ(water.surfaceOffsetMeters, 3.25f);
     EXPECT_FLOAT_EQ(water.absorptionColor.x, 0.2f);
     EXPECT_FLOAT_EQ(water.absorptionColor.y, 0.4f);
     EXPECT_FLOAT_EQ(water.absorptionColor.z, 0.6f);
     EXPECT_FLOAT_EQ(water.ior, 1.333f);
+    EXPECT_FLOAT_EQ(water.surfaceOpacity, 0.55f);
+    EXPECT_FLOAT_EQ(water.underwaterFogDensity, 2.25f);
 }
 
 TEST(WaterScene, AbsentWaterBlockDefaultsToDisabled)

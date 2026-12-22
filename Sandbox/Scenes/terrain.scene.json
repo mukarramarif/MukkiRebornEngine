@@ -41,6 +41,16 @@
       "rayTracingLod": 0
     }
   },
+  "water": {
+    "enabled": true,
+    "useTerrainWaterLevel": true,
+    "windDirectionDegrees": 30.0,
+    "windSpeed": 2.5,
+    "waveScale": 0.08,
+    "waveAmplitude": 0.4,
+    "foamThresholdMeters": 0.8,
+    "causticsEnabled": true
+  },
   "decorations": {
     "enabled": true,
     "catalog": "../../../AssetLibrary/PCG/catalog.json",

@@ -23,23 +23,39 @@ struct WaterWave
     float amplitude = 1.0f;          // metres
 };
 
-// Four deterministic waves: two along the wind and two cross waves. Amplitude, frequency and speed
-// scale with the settings so the surface stays calm by default and animates with `windSpeed`.
-std::array<WaterWave, 4> BuildWaves(const WaterSettings& settings)
+// Seven deterministic waves spread around the wind direction. Every component travels at the
+// deep-water gravity dispersion speed sqrt(g * k) so ripples outrun the long swell. Mirrors
+// `WaterWaveSample` in `Renderer/Shaders/water.slang`.
+std::array<WaterWave, 7> BuildWaves(const WaterSettings& settings)
 {
     constexpr float kDegreesToRadians = 0.017453292519943295f;
+    constexpr float kGravity = 9.81f;
+    constexpr std::array<float, 7> kSpread = {
+        0.0f, 0.34f, -0.42f, 0.61f, -0.68f, 0.19f, -0.27f};
+    constexpr std::array<float, 7> kFrequencyScale = {
+        1.0f, 1.63f, 2.31f, 3.14f, 4.07f, 5.23f, 6.41f};
+    constexpr std::array<float, 7> kAmplitudeScale = {
+        0.62f, 0.35f, 0.27f, 0.20f, 0.15f, 0.12f, 0.09f};
+
     const float wind = settings.windDirectionDegrees * kDegreesToRadians;
-    const glm::vec2 primary{std::cos(wind), std::sin(wind)};
-    const glm::vec2 perpendicular{-primary.y, primary.x};
     const float scale = std::max(settings.waveScale, 1e-4f);
-    const float speed = std::max(settings.windSpeed, 0.0f) * 0.5f;
+    const float speed = std::max(settings.windSpeed, 0.0f) * 0.25f;
     const float amplitude = std::max(settings.waveAmplitude, 0.0f);
 
-    return {
-        WaterWave{primary, 1.0f * scale, 1.4f * speed, 1.00f * amplitude},
-        WaterWave{primary, 2.3f * scale, 2.1f * speed, 0.42f * amplitude},
-        WaterWave{perpendicular, 1.7f * scale, 1.1f * speed, 0.33f * amplitude},
-        WaterWave{perpendicular, 3.1f * scale, 1.8f * speed, 0.18f * amplitude}};
+    std::array<WaterWave, 7> waves{};
+    for (std::size_t index = 0; index < waves.size(); ++index)
+    {
+        const float angle = wind + kSpread[index];
+        const float frequency = scale * kFrequencyScale[index];
+        const float waveNumber = kTwoPi * frequency;
+        const float angularSpeed = std::sqrt(kGravity * waveNumber) * speed;
+        waves[index] = WaterWave{
+            glm::vec2{std::cos(angle), std::sin(angle)},
+            frequency,
+            angularSpeed,
+            amplitude * kAmplitudeScale[index]};
+    }
+    return waves;
 }
 
 float WavePhase(const WaterWave& wave, const glm::vec2& position, float time)
@@ -51,7 +67,12 @@ float WavePhase(const WaterWave& wave, const glm::vec2& position, float time)
 
 float TerrainWaterLevel(const TerrainHeightfield& heightfield, const WaterSettings& settings)
 {
-    return settings.useTerrainWaterLevel ? heightfield.waterLevelMeters : settings.levelMeters;
+    // The generator flattens everything below the water line to `waterLevelMeters`, so lift the
+    // surface by the configured offset to sit above the flat bed (explicit level overrides are used
+    // verbatim).
+    return settings.useTerrainWaterLevel
+               ? heightfield.waterLevelMeters + settings.surfaceOffsetMeters
+               : settings.levelMeters;
 }
 
 void TerrainWaterBounds(
@@ -66,7 +87,7 @@ void TerrainWaterBounds(
 
 float EvaluateWaterWaveHeight(const glm::vec2& positionXz, float time, const WaterSettings& settings)
 {
-    const std::array<WaterWave, 4> waves = BuildWaves(settings);
+    const std::array<WaterWave, 7> waves = BuildWaves(settings);
     float height = 0.0f;
     for (const WaterWave& wave : waves)
     {
@@ -80,20 +101,27 @@ glm::vec3 EvaluateWaterWaveNormal(
     float time,
     const WaterSettings& settings)
 {
-    const std::array<WaterWave, 4> waves = BuildWaves(settings);
+    const std::array<WaterWave, 7> waves = BuildWaves(settings);
+    const float choppiness = std::clamp(settings.waveChoppiness, 0.0f, 1.0f);
     float dx = 0.0f;
     float dz = 0.0f;
+    float jacobian = 1.0f;
     for (const WaterWave& wave : waves)
     {
         const float phase = WavePhase(wave, positionXz, time);
-        const float weight = wave.amplitude * kTwoPi * wave.frequency * std::cos(phase);
+        const float waveNumber = kTwoPi * wave.frequency;
+        const float weight = wave.amplitude * waveNumber * std::cos(phase);
         dx += weight * wave.direction.x;
         dz += weight * wave.direction.y;
+        // Gerstner-style crest sharpening compresses the surface near crests, steepening the
+        // normal there (same term as the shader's WaterWaveSample jacobian).
+        jacobian -= choppiness * wave.amplitude * waveNumber * std::sin(phase) * 1.5f;
     }
+    jacobian = std::max(jacobian, 0.3f);
 
     // Height h(x, z): the tangent plane is (1, 0, dh/dx) x (0, 1, dh/dz), so a Y-up normal is
-    // (-dh/dx, 1, -dh/dz) normalised.
-    return glm::normalize(glm::vec3{-dx, 1.0f, -dz});
+    // (-dh/dx, 1, -dh/dz) normalised; the jacobian scales the vertical term for choppy crests.
+    return glm::normalize(glm::vec3{-dx, jacobian, -dz});
 }
 
 glm::vec3 RefractDirection(const glm::vec3& incident, const glm::vec3& normal, float eta)

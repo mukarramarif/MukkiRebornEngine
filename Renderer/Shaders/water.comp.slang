@@ -1,0 +1,708 @@
+// Fullscreen water pass. Runs after the deferred lighting pass. The water footprint comes from
+// the terrain heightfield (stable at any distance), while reflection, refraction, absorption and
+// foam are shaded per pixel and blended over the lit HDR image by the composite pass.
+//
+// The water is a volume, not a plane: above the surface the pass shades the displaced interface
+// and the water column below it; below the surface (camera underwater) it fogs the scene with the
+// same absorption/scattering coefficients and shades the underside of the surface (Snell's window
+// and total internal reflection).
+
+#include "water.slang"
+
+struct SceneUniform
+{
+    float4x4 viewProjection;
+    float4x4 previousViewProjection;
+    float4x4 view;
+    float4x4 inverseViewProjection;
+    float4 cameraPosition;
+    float4 ambientColor;
+    float4 clusterParams;
+    uint4 clusterGrid;
+    float4 screenSize;
+    float4 reflectionParams;
+    float4 sunDirection;     // xyz: direction toward the sun
+    float4 sunColor;         // rgb: color * intensity
+    float4 skySh[9];
+    float4 skyParams;        // x: enabled, y: intensity, z: sun disc, w: unused
+    float4 skyZenith;
+    float4 skyHorizon;
+    float4 skyGround;
+    float4 skyMap;           // x: bindless index, y: sampler index, z: has map, w: unused
+};
+
+static const uint kMaxShadowViews = 32;
+static const float kShadowMapSize = 1024.0;
+static const float kShadowCompareBiasScale = 0.0002;
+
+struct ShadowUniform
+{
+    float4x4 viewProjections[kMaxShadowViews];
+    float4 cascadeSplits;
+    float4 params;   // x: depthBias, y: normalBias, z: distance, w: enabled
+    float4 rtParams; // x: ray traced sun shadows enabled, y/z/w: unused
+};
+
+struct CloudShadowUniform
+{
+    float4 mapParams;
+    float4 layerParams;
+    float4 cloudParams;
+    float4 windParams;
+    float4 sunParams;
+    float4 noiseScales;
+    float4 shadowParams;
+};
+
+[[vk::binding(0, 0)]] ConstantBuffer<SceneUniform> gScene;
+[[vk::binding(1, 0)]] ConstantBuffer<WaterUniform> gWater;
+[[vk::binding(2, 0)]] Texture2D gLighting;
+[[vk::binding(3, 0)]] SamplerState gSampler;
+[[vk::binding(4, 0)]] Texture2D gDepth;
+[[vk::binding(5, 0)]] RWTexture2D<float4> gWaterOut;
+[[vk::binding(6, 0)]] StructuredBuffer<float> gHeights;
+[[vk::binding(7, 0)]] ConstantBuffer<ShadowUniform> gShadow;
+[[vk::binding(8, 0)]] Texture2DArray gShadowMap;
+[[vk::binding(9, 0)]] SamplerComparisonState gShadowSampler;
+[[vk::binding(10, 0)]] ConstantBuffer<CloudShadowUniform> gCloudShadow;
+[[vk::binding(11, 0)]] Texture2D<float> gCloudShadowMap;
+[[vk::binding(12, 0)]] SamplerState gCloudSampler;
+[[vk::binding(13, 0)]] Texture2D<float> gRtSunShadow;
+
+[[vk::binding(0, 1)]] Texture2D gTextures[];
+[[vk::binding(1, 1)]] SamplerState gSamplers[16];
+
+#include "sky.slang"
+
+// Bilinear heightfield sample in world space (mirrors GrassSampleTerrain). Returns false outside
+// the terrain footprint.
+bool WaterSampleTerrainHeight(float2 xz, out float height)
+{
+    height = 0.0;
+    const float size = gWater.terrainParams.x;
+    const float halfSize = gWater.terrainParams.y;
+    const float resolution = gWater.terrainParams.z;
+    if (size <= 0.0 || resolution < 1.0 || abs(xz.x) > halfSize || abs(xz.y) > halfSize)
+    {
+        return false;
+    }
+
+    const float2 grid = (xz + halfSize) / size * resolution;
+    const int2 base = clamp(
+        int2(floor(grid)),
+        int2(0, 0),
+        int2(int(resolution) - 1, int(resolution) - 1));
+    const float2 t = saturate(grid - float2(base));
+    const uint side = uint(resolution) + 1u;
+    const uint row0 = uint(base.y) * side;
+    const uint row1 = row0 + side;
+    const float h00 = gHeights[row0 + uint(base.x)];
+    const float h10 = gHeights[row0 + uint(base.x + 1)];
+    const float h01 = gHeights[row1 + uint(base.x)];
+    const float h11 = gHeights[row1 + uint(base.x + 1)];
+    height = lerp(lerp(h00, h10, t.x), lerp(h01, h11, t.x), t.y);
+    return true;
+}
+
+bool WaterPointIsInsideFootprint(float2 xz)
+{
+    const float2 minXz = gWater.levelBounds.yz;
+    const float2 maxXz = gWater.footprintMax.xy;
+    return xz.x >= minXz.x && xz.x <= maxXz.x && xz.y >= minXz.y && xz.y <= maxXz.y;
+}
+
+// True when `position` sits inside the water body (below the surface level and above a terrain
+// bed that lies below the water line). Used to detect camera underwater traversal.
+bool WaterPointIsUnderwater(float3 position)
+{
+    const float level = gWater.levelBounds.x;
+    if (position.y >= level || !WaterPointIsInsideFootprint(position.xz))
+    {
+        return false;
+    }
+    float terrainHeight = 0.0;
+    if (!WaterSampleTerrainHeight(position.xz, terrainHeight))
+    {
+        return false;
+    }
+    return terrainHeight < level - 0.001;
+}
+
+// Ray intersection with the water surface. The plane is refined twice against the displaced wave
+// height so the surface has real silhouette and parallax near the camera; the wave amplitude fades
+// with distance to keep grazing rays at the horizon stable (no sub-pixel shimmer).
+float WaterSurfaceDistance(float3 origin, float3 ray, out float3 hitPosition)
+{
+    const float level = gWater.levelBounds.x;
+    hitPosition = origin;
+    if (abs(ray.y) < 1e-5)
+    {
+        return -1.0;
+    }
+    float t = (level - origin.y) / ray.y;
+    if (t <= 0.0)
+    {
+        return -1.0;
+    }
+    [unroll]
+    for (int iteration = 0; iteration < 2; ++iteration)
+    {
+        const float3 p = origin + ray * t;
+        const float waveFade = saturate(1.0 / (1.0 + t * 0.008));
+        const float waveHeight = WaterWaveHeight(p.xz, gWater.waves2.z, gWater) * waveFade;
+        const float refined = (level + waveHeight - origin.y) / ray.y;
+        t = refined > 0.0 ? lerp(t, refined, 0.5) : t;
+    }
+    hitPosition = origin + ray * t;
+    return t;
+}
+
+// Screen-space reflection march against the G-buffer depth. Walks the reflection ray in world
+// space with a growing stride, detects the crossing of the visible depth surface (refined with a
+// short bisection) and samples the lit HDR image there. Returns false when the ray leaves the
+// screen or never hits, in which case the caller keeps the environment reflection.
+bool TraceScreenSpaceReflection(
+    float3 origin,
+    float3 direction,
+    float maxDistance,
+    out float3 outColor,
+    out float outConfidence)
+{
+    outColor = float3(0.0);
+    outConfidence = 0.0;
+
+    const float2 screenSize = gScene.screenSize.xy;
+    const int2 screenMax = int2(screenSize) - 1;
+
+    float t = 0.0;
+    float stepLength = 0.5;
+    float previousT = 0.0;
+    float previousDelta = -1.0;
+
+    for (int step = 0; step < 28; ++step)
+    {
+        t += stepLength;
+        stepLength *= 1.3;
+        if (t > maxDistance)
+        {
+            break;
+        }
+
+        const float3 P = origin + direction * t;
+        const float4 clip = mul(gScene.viewProjection, float4(P, 1.0));
+        if (clip.w <= 1e-4)
+        {
+            break;
+        }
+        const float2 ndc = clip.xy / clip.w;
+        const float2 uv = ndc.xy * 0.5 + 0.5;
+        if (any(uv < 0.0) || any(uv > 1.0))
+        {
+            break;
+        }
+
+        const int2 pixel = clamp(int2(uv * screenSize), int2(0, 0), screenMax);
+        const float depth = gDepth.Load(int3(pixel, 0)).r;
+        if (depth >= 1.0)
+        {
+            // Sky: the ray is still in front of the visible scene.
+            previousT = t;
+            previousDelta = -1.0;
+            continue;
+        }
+
+        const float4 sceneClip = mul(gScene.inverseViewProjection, float4(ndc, depth, 1.0));
+        const float3 scenePosition = sceneClip.xyz / max(sceneClip.w, 1e-6);
+        const float sceneDepth = -mul(gScene.view, float4(scenePosition, 1.0)).z;
+        const float rayDepth = -mul(gScene.view, float4(P, 1.0)).z;
+        const float delta = rayDepth - sceneDepth;
+
+        if (delta > 0.0 && previousDelta <= 0.0)
+        {
+            float lo = previousT;
+            float hi = t;
+            [unroll]
+            for (int refine = 0; refine < 4; ++refine)
+            {
+                const float mid = 0.5 * (lo + hi);
+                const float3 Pm = origin + direction * mid;
+                const float4 clipM = mul(gScene.viewProjection, float4(Pm, 1.0));
+                const float2 ndcM = clipM.xy / max(clipM.w, 1e-4);
+                const float2 uvM = ndcM.xy * 0.5 + 0.5;
+                const int2 pixelM = clamp(int2(uvM * screenSize), int2(0, 0), screenMax);
+                const float depthM = gDepth.Load(int3(pixelM, 0)).r;
+                const float4 sceneM =
+                    mul(gScene.inverseViewProjection, float4(ndcM, depthM, 1.0));
+                const float3 sceneP = sceneM.xyz / max(sceneM.w, 1e-6);
+                const float sceneD = -mul(gScene.view, float4(sceneP, 1.0)).z;
+                const float rayD = -mul(gScene.view, float4(Pm, 1.0)).z;
+                if (rayD > sceneD)
+                {
+                    hi = mid;
+                }
+                else
+                {
+                    lo = mid;
+                }
+            }
+
+            const float3 hitPoint = origin + direction * hi;
+            const float4 hitClip = mul(gScene.viewProjection, float4(hitPoint, 1.0));
+            const float2 hitUv = clamp(
+                hitClip.xy / max(hitClip.w, 1e-4) * 0.5 + 0.5,
+                float2(0.0),
+                float2(1.0));
+            const float2 edge = min(hitUv, 1.0 - hitUv);
+            const float edgeFade = saturate(min(edge.x, edge.y) * 10.0);
+            const float distanceFade = saturate(1.0 - hi / maxDistance);
+            outColor = gLighting.SampleLevel(gSampler, hitUv, 0.0).rgb;
+            outConfidence = edgeFade * saturate(distanceFade * 1.5);
+            return outConfidence > 0.0;
+        }
+
+        previousT = t;
+        previousDelta = delta;
+    }
+    return false;
+}
+
+// Cloud shadow transmittance at a water surface point (mirrors the lighting pass).
+float WaterSampleCloudShadow(float3 worldPosition)
+{
+    if (gCloudShadow.shadowParams.y < 0.5)
+    {
+        return 1.0;
+    }
+    const float3 sunDirection = gCloudShadow.sunParams.xyz;
+    if (sunDirection.y <= 1e-3)
+    {
+        return 1.0;
+    }
+    const float entryDistance = (gCloudShadow.layerParams.x - worldPosition.y) / sunDirection.y;
+    const float2 entry = worldPosition.xz + sunDirection.xz * entryDistance;
+    const float2 uv = (entry - gCloudShadow.mapParams.xy) / gCloudShadow.mapParams.z + 0.5;
+    if (any(uv < 0.0) || any(uv > 1.0))
+    {
+        return 1.0;
+    }
+    return gCloudShadowMap.SampleLevel(gCloudSampler, uv, 0);
+}
+
+// Sun visibility at a water surface point: the ray traced sun mask when active, otherwise the
+// cascaded shadow map 3x3 PCF (same layout as lighting.frag).
+float WaterSunVisibility(float3 worldPosition, float3 normal)
+{
+    if (gShadow.params.w < 0.5)
+    {
+        return 1.0;
+    }
+
+    if (gShadow.rtParams.x > 0.5)
+    {
+        const float4 clip = mul(gScene.viewProjection, float4(worldPosition, 1.0));
+        if (clip.w > 0.0)
+        {
+            const float2 uv = clip.xy / clip.w * 0.5 + 0.5;
+            if (all(uv >= 0.0) && all(uv <= 1.0))
+            {
+                const int2 size = int2(gScene.screenSize.xy);
+                const int2 pixel = clamp(int2(uv * gScene.screenSize.xy), int2(0, 0), size - 1);
+                return gRtSunShadow.Load(int3(pixel, 0)).r;
+            }
+        }
+        return 1.0;
+    }
+
+    const float viewDepth = -mul(gScene.view, float4(worldPosition, 1.0)).z;
+    uint cascade = 0;
+    if (viewDepth > gShadow.cascadeSplits.x)
+    {
+        cascade = 1;
+    }
+    if (viewDepth > gShadow.cascadeSplits.y)
+    {
+        cascade = 2;
+    }
+    if (viewDepth > gShadow.cascadeSplits.z)
+    {
+        cascade = 3;
+    }
+    if (viewDepth > gShadow.params.z)
+    {
+        return 1.0;
+    }
+
+    const float3 offsetPosition = worldPosition + normal * gShadow.params.y;
+    const float4 lightClip = mul(gShadow.viewProjections[cascade], float4(offsetPosition, 1.0));
+    const float3 ndc = lightClip.xyz / max(abs(lightClip.w), 1e-6);
+    const float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (any(uv < 0.0) || any(uv > 1.0) || ndc.z < 0.0 || ndc.z > 1.0)
+    {
+        return 1.0;
+    }
+
+    const float compareDepth = ndc.z - gShadow.params.x * kShadowCompareBiasScale;
+    const float2 texel = float2(1.0 / kShadowMapSize, 1.0 / kShadowMapSize);
+    float shadow = 0.0;
+    [unroll]
+    for (int y = -1; y <= 1; ++y)
+    {
+        [unroll]
+        for (int x = -1; x <= 1; ++x)
+        {
+            shadow += gShadowMap.SampleCmpLevelZero(
+                gShadowSampler,
+                float3(uv + float2(float(x), float(y)) * texel, float(cascade)),
+                compareDepth);
+        }
+    }
+    return shadow / 9.0;
+}
+
+float3 WaterEnvironmentPrefiltered(float3 direction, float roughness)
+{
+    if (gScene.skyParams.x > 0.5)
+    {
+        return EnvironmentPrefiltered(
+            direction,
+            roughness,
+            gScene.skyZenith.rgb,
+            gScene.skyHorizon.rgb,
+            gScene.skyGround.rgb,
+            gScene.skyParams.y,
+            gScene.skySh,
+            uint(gScene.skyMap.x + 0.5),
+            uint(gScene.skyMap.y + 0.5),
+            gScene.skyMap.z > 0.5);
+    }
+    return gScene.ambientColor.rgb;
+}
+
+float3 WaterEnvironmentBackground(float3 direction)
+{
+    if (gScene.skyParams.x > 0.5)
+    {
+        return EnvironmentBackground(
+            direction,
+            gScene.skyZenith.rgb,
+            gScene.skyHorizon.rgb,
+            gScene.skyGround.rgb,
+            gScene.skyParams.y,
+            gScene.sunDirection.xyz,
+            gScene.sunColor.rgb,
+            gScene.skyParams.z,
+            uint(gScene.skyMap.x + 0.5),
+            uint(gScene.skyMap.y + 0.5),
+            gScene.skyMap.z > 0.5);
+    }
+    return gScene.ambientColor.rgb;
+}
+
+// Light driving the in-scattered water colour (sky irradiance plus the sun above the horizon).
+float3 WaterLightRadiance()
+{
+    const float sunHeight = saturate(gScene.sunDirection.y);
+    const float3 ambient = gScene.skyParams.x > 0.5
+                               ? EvaluateSkySh(gScene.skySh, float3(0.0, 1.0, 0.0))
+                               : gScene.ambientColor.rgb;
+    return ambient + gScene.sunColor.rgb * sunHeight;
+}
+
+// Animated two-layer wind detail normal on top of the analytic wave normal.
+float3 WaterDetailNormal(float3 waterPosition, float3 waveNormal, float fade)
+{
+    if (gWater.waves2.x <= 0.0 || fade <= 0.0)
+    {
+        return waveNormal;
+    }
+    const float time = gWater.waves2.z;
+    const float2 wind = float2(cos(gWater.waves.x), sin(gWater.waves.x));
+    const float2 crossWind = float2(-wind.y, wind.x);
+    const float eps = 0.12;
+    const float2 p0 = waterPosition.xz * 2.1 + wind * (time * 0.55) + float2(4.7, 1.3);
+    const float2 p1 = waterPosition.xz * 5.3 - crossWind * (time * 1.15) + float2(-2.1, 6.4);
+
+    const float n0 = WaterDetailNoise(p0) * 0.65 + ValueNoise(p1) * 0.35;
+    const float nx =
+        WaterDetailNoise(p0 + float2(eps, 0.0)) * 0.65 + ValueNoise(p1 + float2(eps, 0.0)) * 0.35;
+    const float nz =
+        WaterDetailNoise(p0 + float2(0.0, eps)) * 0.65 + ValueNoise(p1 + float2(0.0, eps)) * 0.35;
+    const float2 gradient = float2(nx - n0, nz - n0) / eps;
+    return normalize(
+        waveNormal + float3(-gradient.x, 0.0, -gradient.y) * (gWater.waves2.x * 0.18 * fade));
+}
+
+float3 EvaluateWaterColor(
+    float2 uv,
+    float3 ray,
+    float3 waterPosition,
+    float waterPathLength,
+    float verticalDepth,
+    float sceneDepth,
+    float3 waveNormal)
+{
+    const float cameraDistance = distance(waterPosition, gScene.cameraPosition.xyz);
+    // Distance-filtered normal: fades the high-frequency wave detail and wave tilt as the surface
+    // recedes, which keeps reflections and refractions from shimmering at range.
+    const float detailFade = saturate(1.0 / (1.0 + cameraDistance * 0.004));
+    const float3 surfaceNormal = WaterDetailNormal(waterPosition, waveNormal, detailFade);
+    const float3 normal = normalize(lerp(float3(0.0, 1.0, 0.0), surfaceNormal, detailFade));
+
+    const float ior = max(gWater.fresnelRefraction.w, 1.0);
+    const float cosTheta = saturate(abs(dot(ray, normal)));
+    const float fresnel = WaterFresnel(cosTheta, 1.0 / ior) * gWater.fresnelRefraction.y;
+    const float roughness =
+        clamp(gWater.fresnelRefraction.x + cameraDistance * 0.0004, 0.02, 1.0);
+    const float reflectionStrength = gWater.fresnelRefraction.y;
+    const float refractionStrength = gWater.fresnelRefraction.z;
+
+    // Reflection: prefiltered environment (gradient sky or equirect map), refined with a
+    // screen-space trace so the terrain and objects in front of the camera mirror on the water.
+    const float3 reflectionDirection = reflect(ray, normal);
+    float3 reflection = WaterEnvironmentPrefiltered(reflectionDirection, roughness);
+    float3 ssrColor = float3(0.0);
+    float ssrConfidence = 0.0;
+    if (TraceScreenSpaceReflection(
+            waterPosition + normal * 0.05,
+            reflectionDirection,
+            600.0,
+            ssrColor,
+            ssrConfidence))
+    {
+        reflection = lerp(reflection, ssrColor, ssrConfidence);
+    }
+
+    // Refraction: small screen-space offset from the surface normal, scaled by the local depth.
+    // Reject offset samples that land on foreground geometry above the water.
+    const float2 offset =
+        normal.xz * (refractionStrength * 0.08 * min(max(verticalDepth, 0.0), 25.0));
+    float2 refractedUv = clamp(uv + offset, float2(0.001, 0.001), float2(0.999, 0.999));
+    const int2 refractedPixel = clamp(
+        int2(refractedUv * gScene.screenSize.xy),
+        int2(0, 0),
+        int2(gScene.screenSize.xy) - 1);
+    const float refractedDepth = gDepth.Load(int3(refractedPixel, 0)).r;
+    if (refractedDepth < sceneDepth - 0.0002)
+    {
+        refractedUv = uv;
+    }
+    float3 refraction = gLighting.SampleLevel(gSampler, refractedUv, 0.0).rgb;
+
+    // The whole water column between the surface and the bed absorbs and scatters the refracted
+    // light, which keeps the surface translucent while giving deep water its blue-green body.
+    const float3 waterLight = WaterLightRadiance();
+    refraction = WaterVolumeRadiance(waterPathLength, refraction, waterLight, gWater);
+
+    float3 color = lerp(refraction, reflection, saturate(fresnel));
+
+    // Sun specular glint, attenuated with distance to avoid sub-pixel sparkle and gated by the
+    // sun/cloud shadow visibility at the water surface point.
+    const float3 sunDirection = gScene.sunDirection.xyz;
+    if (dot(sunDirection, sunDirection) > 1e-6)
+    {
+        const float3 halfDirection = normalize(-ray + sunDirection);
+        const float sunVisibility =
+            WaterSunVisibility(waterPosition, float3(0.0, 1.0, 0.0)) *
+            WaterSampleCloudShadow(waterPosition);
+        const float specularPower = lerp(512.0, 128.0, saturate(roughness * 2.0));
+        const float specular =
+            pow(max(dot(normal, halfDirection), 0.0), specularPower) * detailFade * sunVisibility *
+            max(reflectionStrength, 0.0);
+        color += gScene.sunColor.rgb * specular;
+    }
+
+    // Shoreline foam in shallow water and sparse whitecaps on the steepest wave crests.
+    if (gWater.foam.z > 0.5)
+    {
+        const float foamWidth = max(gWater.foam.x, 1e-4);
+        const float foamDepth = 1.0 - smoothstep(0.0, foamWidth, max(verticalDepth, 0.0));
+        const float foamNoise = ValueNoise(waterPosition.xz * 2.5 + gWater.waves2.z * 0.4);
+        const float foam = saturate(foamDepth * (0.5 + foamNoise));
+        color = lerp(color, float3(0.82, 0.90, 0.98), foam * gWater.foam.y);
+
+        const float amplitude = max(gWater.waves.z, 1e-3);
+        const float waveHeight = WaterWaveHeight(waterPosition.xz, gWater.waves2.z, gWater);
+        const float crest = saturate((waveHeight / amplitude - 0.75) / 0.45);
+        const float capNoise =
+            ValueNoise(waterPosition.xz * 0.65 + float2(gWater.waves2.z * 0.35, -gWater.waves2.z * 0.27));
+        const float whitecap =
+            saturate(crest * (0.35 + 0.65 * capNoise) - 0.35) * gWater.foam.y * detailFade;
+        color = lerp(color, float3(0.82, 0.90, 0.98), whitecap);
+    }
+
+    return color;
+}
+
+// Shading of the water surface seen from below (camera underwater). Rays inside Snell's window
+// refract into the air and show the sky; grazing rays undergo total internal reflection and mirror
+// the underwater scene.
+float3 ShadeUnderwaterSurface(float3 ray, float3 surfacePosition, float surfaceDistance)
+{
+    const float time = gWater.waves2.z;
+    const float detailFade = saturate(1.0 / (1.0 + surfaceDistance * 0.004));
+    const float3 waveNormal = WaterWaveNormal(surfacePosition.xz, time, gWater);
+    const float3 surfaceNormal = WaterDetailNormal(surfacePosition, waveNormal, detailFade);
+    const float3 normal = normalize(lerp(float3(0.0, 1.0, 0.0), surfaceNormal, detailFade));
+
+    const float ior = max(gWater.fresnelRefraction.w, 1.0);
+    const float cosIncident = saturate(abs(dot(ray, normal)));
+    const float reflectance = WaterFresnel(cosIncident, ior);
+
+    const float3 normalDown = -normal;
+    const float3 refractedDirection = WaterRefract(ray, normalDown, ior);
+    const float3 transmitted = WaterEnvironmentBackground(refractedDirection);
+
+    float3 reflected = gWater.scattering.rgb * WaterLightRadiance();
+    if (reflectance > 0.02)
+    {
+        const float3 reflectedDirection = reflect(ray, normalDown);
+        float3 ssrColor = float3(0.0);
+        float ssrConfidence = 0.0;
+        if (TraceScreenSpaceReflection(
+                surfacePosition - normal * 0.05,
+                reflectedDirection,
+                150.0,
+                ssrColor,
+                ssrConfidence))
+        {
+            reflected = lerp(reflected, ssrColor, ssrConfidence);
+        }
+    }
+    return lerp(transmitted, reflected, saturate(reflectance));
+}
+
+[numthreads(8, 8, 1)]
+[shader("compute")]
+void computeMain(uint3 dispatchThreadId : SV_DispatchThreadID)
+{
+    const int2 pixel = int2(dispatchThreadId.xy);
+    const float2 size = gScene.screenSize.xy;
+    if (pixel.x >= int(size.x) || pixel.y >= int(size.y))
+    {
+        return;
+    }
+
+    const float2 uv = (float2(pixel) + 0.5) / size;
+    const float depth = gDepth.Load(int3(pixel, 0)).r;
+
+    float coverage = 0.0;
+    float3 waterColor = float3(0.0);
+
+    const float2 ndc = uv * 2.0 - 1.0;
+    const float4 farClip = mul(gScene.inverseViewProjection, float4(ndc, 1.0, 1.0));
+    const float3 farWorld = farClip.xyz / max(farClip.w, 1e-6);
+    const float3 origin = gScene.cameraPosition.xyz;
+    const float3 ray = normalize(farWorld - origin);
+
+    if (gWater.levelBounds.w > 0.5)
+    {
+        float sceneDistance = 1e6;
+        float3 scenePosition = origin;
+        if (depth > 0.0 && depth < 1.0)
+        {
+            const float4 sceneClip = mul(gScene.inverseViewProjection, float4(ndc, depth, 1.0));
+            scenePosition = sceneClip.xyz / max(sceneClip.w, 1e-6);
+            sceneDistance = distance(scenePosition, origin);
+        }
+
+        const float level = gWater.levelBounds.x;
+        const float surfaceOpacity = saturate(gWater.shadingParams.x);
+        const bool cameraUnderwater = WaterPointIsUnderwater(origin);
+
+        if (cameraUnderwater)
+        {
+            const float3 waterLight = WaterLightRadiance();
+            const float fogDistance = min(sceneDistance, 400.0);
+            const float3 sceneRadiance = gLighting.Load(int3(pixel, 0)).rgb;
+            coverage = 1.0;
+            waterColor = WaterVolumeRadiance(fogDistance, sceneRadiance, waterLight, gWater);
+
+            // Underside of the surface when looking up.
+            if (ray.y > 1e-4)
+            {
+                float3 surfacePosition;
+                const float surfaceDistance = WaterSurfaceDistance(origin, ray, surfacePosition);
+                if (surfaceDistance > 0.0 && surfaceDistance < sceneDistance &&
+                    WaterPointIsInsideFootprint(surfacePosition.xz))
+                {
+                    float terrainHeight = 0.0;
+                    if (WaterSampleTerrainHeight(surfacePosition.xz, terrainHeight) &&
+                        terrainHeight < level - 0.001)
+                    {
+                        const float3 underside =
+                            ShadeUnderwaterSurface(ray, surfacePosition, surfaceDistance);
+                        waterColor =
+                            WaterVolumeRadiance(surfaceDistance, underside, waterLight, gWater);
+                        // Translucent interface: the above-water scene behind the surface shows
+                        // through the top layer.
+                        coverage = surfaceOpacity;
+                    }
+                }
+            }
+
+            if (gWater.debug.x > 1.5)
+            {
+                waterColor = float3(1.0, 0.55, 0.2);
+            }
+            else if (gWater.debug.x > 0.5)
+            {
+                waterColor = float3(0.15, 0.35, 0.55);
+            }
+        }
+        else
+        {
+            float3 waterPosition;
+            const float waterDistance = WaterSurfaceDistance(origin, ray, waterPosition);
+            if (waterDistance > 0.0 && WaterPointIsInsideFootprint(waterPosition.xz))
+            {
+                // Coverage comes from the terrain heightfield rather than the depth buffer: the
+                // surface exists wherever the terrain lies below the water level. This is stable at
+                // any distance (no depth-precision z-fighting).
+                float terrainHeight = 0.0;
+                if (WaterSampleTerrainHeight(waterPosition.xz, terrainHeight) &&
+                    terrainHeight < level - 0.001)
+                {
+                    // Reject opaque geometry standing above the water surface (objects, not the
+                    // bed).
+                    bool occluded = false;
+                    if (depth > 0.0 && depth < 1.0)
+                    {
+                        const float aboveMargin = 0.5 + sceneDistance * 0.002;
+                        occluded =
+                            sceneDistance < waterDistance && scenePosition.y > level + aboveMargin;
+                    }
+
+                    if (!occluded)
+                    {
+                        const float verticalDepth = level - terrainHeight;
+                        const float3 waveNormal =
+                            WaterWaveNormal(waterPosition.xz, gWater.waves2.z, gWater);
+
+                        // Path length through the water column to the bed or submerged geometry.
+                        float pathLength = verticalDepth / max(-ray.y, 0.15);
+                        if (depth > 0.0 && depth < 1.0 && sceneDistance > waterDistance)
+                        {
+                            pathLength = sceneDistance - waterDistance;
+                        }
+                        pathLength = clamp(pathLength, 0.0, 400.0);
+
+                        coverage = surfaceOpacity;
+                        waterColor = EvaluateWaterColor(
+                            uv, ray, waterPosition, pathLength, verticalDepth, depth, waveNormal);
+
+                        if (gWater.debug.x > 1.5)
+                        {
+                            waterColor = float3(verticalDepth / 4.0);
+                        }
+                        else if (gWater.debug.x > 0.5)
+                        {
+                            waterColor = waveNormal * 0.5 + 0.5;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    gWaterOut[pixel] = float4(waterColor, coverage);
+}

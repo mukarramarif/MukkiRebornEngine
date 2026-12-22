@@ -880,6 +880,10 @@ private:
     void RecordSssPasses(rhi::CommandList& commandList, const FrameView& view);
     [[nodiscard]] bool IsSssActive() const;
     [[nodiscard]] bool IsPerPixelGiActive() const;
+    bool CreateWaterResources(rhi::Device& device);
+    void CreateWaterDescriptorSets();
+    void UpdateWaterUniform(std::uint32_t frameIndex);
+    void RecordWaterPass(rhi::CommandList& commandList, std::uint32_t frameIndex);
     bool CreateReflectionResources(rhi::Device& device);
     void UpdateReflectionUniform(std::uint32_t frameIndex);
     void BindReflectionDescriptors(std::uint32_t frameIndex);
@@ -1156,6 +1160,17 @@ private:
     // sample terrain heights for shoreline foam and depth without keeping the full scene terrain.
     WaterSettings m_waterSettings{};
     std::optional<TerrainHeightfield> m_waterHeightfield{};
+    // Water surface compute pass (fullscreen).
+    std::unique_ptr<rhi::Shader> m_waterShader{};
+    std::unique_ptr<rhi::Pipeline> m_waterPipeline{};
+    std::unique_ptr<rhi::DescriptorSetLayout> m_waterSetLayout{};
+    std::vector<std::unique_ptr<rhi::Buffer>> m_waterUniformBuffers{};
+    std::vector<std::unique_ptr<rhi::DescriptorSet>> m_waterSets{};
+    std::unique_ptr<rhi::Texture> m_waterColor{};
+    std::unique_ptr<rhi::Sampler> m_waterSampler{};
+    std::unique_ptr<rhi::Buffer> m_waterHeightBuffer{};
+    WaterUniform m_waterUniform{};
+    float m_waterTimeSeconds = 0.0f;
     std::vector<std::unique_ptr<rhi::Buffer>> m_grassVisibleBuffers{};
     std::vector<std::unique_ptr<rhi::Buffer>> m_grassIndirectBuffers{};
     std::vector<std::unique_ptr<rhi::DescriptorSet>> m_grassSets{};

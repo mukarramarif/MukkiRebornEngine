@@ -276,6 +276,7 @@ if(MRE_BUILD_SANDBOX)
         Renderer/Shaders/debug_line.vert.slang
         Renderer/Shaders/debug_line.frag.slang
         Renderer/Shaders/sss_blur.comp.slang
+        Renderer/Shaders/water.comp.slang
         Renderer/Shaders/composite.frag.slang
         Renderer/Shaders/grass_cull.comp.slang
         Renderer/Shaders/grass.mesh.slang

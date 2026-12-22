@@ -1,3 +1,5 @@
+#include "water.slang"
+
 struct SceneUniform
 {
     float4x4 viewProjection;
@@ -115,6 +117,7 @@ struct GpuObjectData
 [[vk::binding(25, 0)]] Texture2D gGodRays; // rgb: sun-tinted god rays
 [[vk::binding(26, 0)]] Texture2D<float> gCloudShadowMap; // cloud shadow transmittance (1 = lit)
 [[vk::binding(27, 0)]] ConstantBuffer<CloudShadowUniform> gCloudShadow;
+[[vk::binding(28, 0)]] ConstantBuffer<WaterUniform> gWater;
 
 [[vk::binding(0, 1)]] Texture2D gTextures[];
 [[vk::binding(1, 1)]] SamplerState gSamplers[16];
@@ -498,6 +501,37 @@ LightingOutput fragmentMain(VertexOutput input)
     const float shadowFactor = sampleShadowFactor(worldPosition.xyz, normal, int2(input.position.xy));
     const float cloudShadowFactor = SampleCloudShadow(worldPosition.xyz);
 
+    // Sun caustics on underwater receivers: project the receiver along the sun direction to the
+    // water surface and sample the animated caustic web there. `levelBounds.w` is the active flag
+    // (0 when the scene has no water).
+    float causticFactor = 1.0;
+    if (gWater.levelBounds.w > 0.5 && gWater.caustics.x > 0.5 && gWater.caustics.y > 0.0)
+    {
+        const float waterLevel = gWater.levelBounds.x;
+        const float2 minXz = gWater.levelBounds.yz;
+        const float2 maxXz = gWater.footprintMax.xy;
+        const float3 wp = worldPosition.xyz;
+        if (wp.y < waterLevel && wp.x >= minXz.x && wp.x <= maxXz.x &&
+            wp.z >= minXz.y && wp.z <= maxXz.y)
+        {
+            const float3 sunDirection = normalize(gScene.sunDirection.xyz);
+            if (sunDirection.y > 0.05)
+            {
+                const float depth = waterLevel - wp.y;
+                const float2 surfaceXz = wp.xz + sunDirection.xz * (depth / sunDirection.y);
+                const float time = gWater.waves2.z * gWater.caustics.w;
+                const float pattern =
+                    WaterCausticPattern(surfaceXz * (0.02 * gWater.caustics.z), time);
+                // Fades with water depth and with camera distance so the high-frequency filament
+                // pattern does not alias/shimmer on far terrain.
+                const float cameraDistance = distance(gScene.cameraPosition.xyz, wp);
+                const float depthFade =
+                    (1.0 / (1.0 + depth * 0.08)) * saturate(1.0 - cameraDistance / 900.0);
+                causticFactor = 1.0 + gWater.caustics.y * pattern * depthFade;
+            }
+        }
+    }
+
     const uint clusterIndex = clusterIndexOf(worldPosition.xyz, input.position.xy);
     const uint clusterBase = clusterIndex * kMaxLightsPerCluster;
     const uint clusterLightCount = min(gClusterCounts[clusterIndex], kMaxLightsPerCluster);
@@ -530,7 +564,7 @@ LightingOutput fragmentMain(VertexOutput input)
         if (type == kLightTypeDirectional)
         {
             lightDirection = -light.directionIntensity.xyz;
-            radiance *= shadowFactor * cloudShadowFactor;
+            radiance *= shadowFactor * cloudShadowFactor * causticFactor;
         }
         else
         {

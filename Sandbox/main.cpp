@@ -229,6 +229,7 @@ protected:
         m_hasSavedLayout = iniContents.find("[Window][GI & Lights]") != std::string::npos &&
                            iniContents.find("[Window][Flight]") != std::string::npos &&
                            iniContents.find("[Window][Terrain]") != std::string::npos &&
+                           iniContents.find("[Window][Water]") != std::string::npos &&
                            iniContents.find("[Window][PCG]") != std::string::npos;
         m_iniPath = mukki::PathToUtf8(iniPath);
         ImGui::GetIO().IniFilename = m_iniPath.c_str();
@@ -438,6 +439,10 @@ protected:
             if (m_showTerrainWindow)
             {
                 DrawTerrainWindow();
+            }
+            if (m_showWaterWindow)
+            {
+                DrawWaterWindow();
             }
             if (m_showPcgWindow)
             {
@@ -650,6 +655,7 @@ private:
                 ImGui::MenuItem("Objects & Physics", nullptr, &m_showObjectsPhysicsWindow);
                 ImGui::MenuItem("Volumetrics", nullptr, &m_showVolumetricsWindow);
                 ImGui::MenuItem("Terrain", nullptr, &m_showTerrainWindow);
+                ImGui::MenuItem("Water", nullptr, &m_showWaterWindow);
                 ImGui::MenuItem("PCG", nullptr, &m_showPcgWindow);
                 ImGui::MenuItem("Flight", nullptr, &m_showFlightWindow);
                 ImGui::MenuItem("G-buffer", nullptr, &m_showGBuffer);
@@ -2008,6 +2014,7 @@ private:
         ImGui::DockBuilderDockWindow("Objects & Physics", mainNode);
         ImGui::DockBuilderDockWindow("Volumetrics", mainNode);
         ImGui::DockBuilderDockWindow("Terrain", mainNode);
+        ImGui::DockBuilderDockWindow("Water", mainNode);
         ImGui::DockBuilderDockWindow("PCG", mainNode);
         ImGui::DockBuilderDockWindow("Flight", mainNode);
         ImGui::DockBuilderFinish(dockspaceId);
@@ -2742,6 +2749,142 @@ private:
             }
         }
 
+        ImGui::End();
+    }
+
+    // Places the camera in the deepest point of the terrain water volume so the underwater path
+    // can be explored without flying blind.
+    void DiveCameraUnderwater()
+    {
+        if (m_renderer == nullptr || m_terrain.Empty() || m_terrain.resolution == 0u)
+        {
+            return;
+        }
+        const mukki::WaterSettings& water = m_renderer->GetWaterSettings();
+        // Terrain water coordinates are authored in the heightfield's raw world units (the water
+        // shader samples the same unscaled heightfield).
+        const float level = water.useTerrainWaterLevel
+                                ? m_terrain.waterLevelMeters + water.surfaceOffsetMeters
+                                : water.levelMeters;
+        const std::uint32_t resolution = m_terrain.resolution;
+        const std::uint32_t side = resolution + 1u;
+        float deepest = level;
+        std::uint32_t bestX = 0u;
+        std::uint32_t bestZ = 0u;
+        for (std::uint32_t z = 0u; z <= resolution; ++z)
+        {
+            for (std::uint32_t x = 0u; x <= resolution; ++x)
+            {
+                const float height = m_terrain.heights[static_cast<std::size_t>(z) * side + x];
+                if (height < deepest)
+                {
+                    deepest = height;
+                    bestX = x;
+                    bestZ = z;
+                }
+            }
+        }
+        if (level - deepest < 0.25f)
+        {
+            m_sceneStatus = "no water depth to dive into";
+            return;
+        }
+        const float size = m_terrain.settings.sizeMeters;
+        const float x =
+            ((static_cast<float>(bestX) + 0.5f) / static_cast<float>(side) - 0.5f) * size;
+        const float z =
+            ((static_cast<float>(bestZ) + 0.5f) / static_cast<float>(side) - 0.5f) * size;
+        const float eyeHeight = level - std::clamp((level - deepest) * 0.5f, 0.25f, 6.0f);
+        m_camera.SetPosition(glm::vec3{x, eyeHeight, z});
+        m_controller.SyncFromCamera(m_camera);
+    }
+
+    void DrawWaterWindow()
+    {
+        ImGui::Begin("Water", &m_showWaterWindow);
+        if (m_renderer == nullptr)
+        {
+            ImGui::TextUnformatted("Renderer unavailable");
+            ImGui::End();
+            return;
+        }
+
+        mukki::WaterSettings water = m_renderer->GetWaterSettings();
+        bool changed = false;
+        if (ImGui::Button("Dive below surface"))
+        {
+            DiveCameraUnderwater();
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("Places the camera in the deepest part of the water volume.");
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("Fly below the surface to traverse underwater");
+        changed |= ImGui::Checkbox("Enabled", &water.enabled);
+        changed |= ImGui::Checkbox("Use terrain water level", &water.useTerrainWaterLevel);
+        if (water.useTerrainWaterLevel)
+        {
+            changed |= ImGui::SliderFloat("Surface offset (m)", &water.surfaceOffsetMeters, 0.0f, 10.0f, "%.2f");
+        }
+        else
+        {
+            changed |= ImGui::SliderFloat("Level (m)", &water.levelMeters, -500.0f, 1000.0f, "%.1f");
+        }
+
+        ImGui::SeparatorText("Appearance");
+        changed |= ImGui::ColorEdit3("Absorption", &water.absorptionColor.x);
+        changed |= ImGui::SliderFloat("Scattering density", &water.scatteringDensity, 0.0f, 0.5f, "%.3f");
+        changed |= ImGui::ColorEdit3("Scattering", &water.scatteringColor.x);
+        changed |= ImGui::SliderFloat("Roughness", &water.roughness, 0.02f, 0.6f, "%.2f");
+        changed |= ImGui::SliderFloat("Reflection", &water.reflectionStrength, 0.0f, 2.0f, "%.2f");
+        changed |= ImGui::SliderFloat("Refraction", &water.refractionStrength, 0.0f, 2.0f, "%.2f");
+        changed |= ImGui::SliderFloat("IOR", &water.ior, 1.0f, 2.0f, "%.3f");
+        changed |= ImGui::SliderFloat("Surface opacity", &water.surfaceOpacity, 0.05f, 1.0f, "%.2f");
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("Translucency of the top layer; lower lets the scene underneath show through.");
+        }
+
+        ImGui::SeparatorText("Underwater volume");
+        changed |= ImGui::SliderFloat("Underwater fog", &water.underwaterFogDensity, 0.0f, 3.0f, "%.2f");
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("Scales water absorption and in-scattering when the camera is below the surface.");
+        }
+
+        ImGui::SeparatorText("Waves");
+        changed |= ImGui::SliderFloat("Wind direction (deg)", &water.windDirectionDegrees, 0.0f, 360.0f, "%.0f");
+        changed |= ImGui::SliderFloat("Wind speed", &water.windSpeed, 0.0f, 10.0f, "%.2f");
+        changed |= ImGui::SliderFloat("Wave scale", &water.waveScale, 0.01f, 0.5f, "%.3f");
+        changed |= ImGui::SliderFloat("Wave amplitude", &water.waveAmplitude, 0.0f, 1.5f, "%.2f");
+        changed |= ImGui::SliderFloat("Choppiness", &water.waveChoppiness, 0.0f, 1.0f, "%.2f");
+        changed |= ImGui::SliderFloat("Detail normals", &water.detailNormalStrength, 0.0f, 1.0f, "%.2f");
+
+        ImGui::SeparatorText("Shoreline foam");
+        changed |= ImGui::Checkbox("Foam", &water.foamEnabled);
+        changed |= ImGui::SliderFloat("Foam threshold (m)", &water.foamThresholdMeters, 0.0f, 5.0f, "%.2f");
+        changed |= ImGui::SliderFloat("Foam intensity", &water.foamIntensity, 0.0f, 1.0f, "%.2f");
+
+        ImGui::SeparatorText("Caustics");
+        changed |= ImGui::Checkbox("Caustics", &water.causticsEnabled);
+        changed |= ImGui::SliderFloat("Caustic strength", &water.causticStrength, 0.0f, 4.0f, "%.2f");
+        changed |= ImGui::SliderFloat("Caustic scale", &water.causticScale, 0.1f, 4.0f, "%.2f");
+        changed |= ImGui::SliderFloat("Caustic speed", &water.causticSpeed, 0.0f, 4.0f, "%.2f");
+
+        ImGui::SeparatorText("Debug");
+        int debugView = static_cast<int>(water.debugView);
+        const char* debugItems[] = {"Off", "Normals", "Thickness"};
+        if (ImGui::Combo("View", &debugView, debugItems, IM_ARRAYSIZE(debugItems)))
+        {
+            water.debugView = static_cast<std::uint32_t>(debugView);
+            changed = true;
+        }
+
+        if (changed)
+        {
+            m_renderer->SetWaterSettings(water);
+        }
         ImGui::End();
     }
 
@@ -4700,6 +4843,7 @@ private:
     bool m_showObjectsPhysicsWindow = true;
     bool m_showVolumetricsWindow = true;
     bool m_showTerrainWindow = true;
+    bool m_showWaterWindow = true;
     bool m_showPcgWindow = true;
     bool m_showFlightWindow = true;
 

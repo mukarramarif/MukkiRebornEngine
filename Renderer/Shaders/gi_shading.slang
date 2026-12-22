@@ -5,6 +5,7 @@
 #include "brdf.slang"
 #include "sheen_brdf.slang"
 #include "sky.slang"
+#include "water.slang"
 
 // Environment-aware sky radiance for rays that miss the scene (loaded equirect map or gradient).
 // Falls back to the flat sky color when image based lighting is disabled.
@@ -522,8 +523,33 @@ float3 ShadeOpaqueSurface(
             visibility /= float(sampleCount);
         }
 
+        // Sun caustics on underwater receivers (mirrors the deferred lighting pass).
+        float causticFactor = 1.0;
+        if (gGi.waterLevelBounds.w > 0.5 && gGi.waterFootprint.z > 0.5 &&
+            gGi.waterFootprint.w > 0.0)
+        {
+            const float waterLevel = gGi.waterLevelBounds.x;
+            const float2 minXz = gGi.waterLevelBounds.yz;
+            const float2 maxXz = gGi.waterFootprint.xy;
+            if (hitPosition.y < waterLevel && hitPosition.x >= minXz.x &&
+                hitPosition.x <= maxXz.x && hitPosition.z >= minXz.y &&
+                hitPosition.z <= maxXz.y && sunDirection.y > 0.05)
+            {
+                const float depth = waterLevel - hitPosition.y;
+                const float2 surfaceXz =
+                    hitPosition.xz + sunDirection.xz * (depth / sunDirection.y);
+                const float time = gGi.waterCaustics.z * gGi.waterCaustics.y;
+                const float pattern =
+                    WaterCausticPattern(surfaceXz * (0.02 * gGi.waterCaustics.x), time);
+                const float cameraDistance = distance(gGi.cameraPosition.xyz, hitPosition);
+                const float depthFade =
+                    (1.0 / (1.0 + depth * 0.08)) * saturate(1.0 - cameraDistance / 900.0);
+                causticFactor = 1.0 + gGi.waterFootprint.w * pattern * depthFade;
+            }
+        }
+
         const float3 sunRadiance =
-            gGi.sunColor.rgb * gGi.sunDirectionIntensity.w * visibility;
+            gGi.sunColor.rgb * gGi.sunDirectionIntensity.w * visibility * causticFactor;
         radiance += EvaluateCookTorrance(
             diffuseAlbedo,
             f0,

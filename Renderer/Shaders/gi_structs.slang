@@ -41,6 +41,9 @@ struct GiUniform
     float4 skyHorizon;
     float4 skyGround;
     float4 skyMap;         // x: bindless index, y: sampler index, z: has map, w: unused
+    float4 waterLevelBounds; // x: water level, yz: footprint min, w: active
+    float4 waterFootprint;   // xy: footprint max, z: caustics enabled, w: caustic strength
+    float4 waterCaustics;    // x: caustic scale, y: caustic speed, z: time, w: unused
 };
 
 struct GpuGeometryData

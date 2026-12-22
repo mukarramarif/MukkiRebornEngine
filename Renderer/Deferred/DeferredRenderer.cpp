@@ -499,6 +499,12 @@ bool DeferredRenderer::Init(rhi::Device& device, const Desc& desc)
         return false;
     }
 
+    if (!CreateWaterResources(device))
+    {
+        Shutdown();
+        return false;
+    }
+
     m_sceneUniform.ambientColor = glm::vec4(0.05f, 0.06f, 0.09f, 1.0f);
 
     m_initialized = true;
@@ -659,6 +665,15 @@ void DeferredRenderer::Shutdown()
     m_cloudShadowMaps.clear();
     m_cloudNoiseReady = false;
     m_cloudFrameCounter = 0;
+    m_waterShader.reset();
+    m_waterSetLayout.reset();
+    m_waterPipeline.reset();
+    m_waterColor.reset();
+    m_waterSampler.reset();
+    m_waterHeightBuffer.reset();
+    m_waterUniformBuffers.clear();
+    m_waterSets.clear();
+    m_waterTimeSeconds = 0.0f;
     m_bindlessSamplers.clear();
     m_samplerCache.clear();
     m_gbufferSampler.reset();
@@ -720,6 +735,11 @@ void DeferredRenderer::Resize(std::uint32_t width, std::uint32_t height)
     if (!CreateSssResources(*m_device))
     {
         MRE_CRITICAL("Failed to recreate the subsurface scattering resources");
+    }
+
+    if (!CreateWaterResources(*m_device))
+    {
+        MRE_CRITICAL("Failed to recreate the water surface resources");
     }
 
     if (!CreateRtShadowResources(*m_device))
@@ -2243,8 +2263,10 @@ void DeferredRenderer::UpdateAnimations(float deltaSeconds)
         return;
     }
 
-    // The grass wind clock advances with the simulation delta so it is frame-rate independent.
+    // The grass wind and water wave clocks advance with the simulation delta so they are
+    // frame-rate independent.
     m_grassTimeSeconds += std::max(deltaSeconds, 0.0f);
+    m_waterTimeSeconds += std::max(deltaSeconds, 0.0f);
 
     bool anyChanged = false;
     for (SceneObjectInstance& instance : m_objectInstances)
@@ -2624,19 +2646,35 @@ void DeferredRenderer::ClearGrass()
 
 void DeferredRenderer::RebuildWater(const TerrainHeightfield& heightfield)
 {
-    if (!m_waterSettings.enabled || heightfield.Empty())
+    if (heightfield.Empty() || m_device == nullptr)
     {
         ClearWater();
         return;
     }
-    // Phase 0 only retains the heightfield so the surface level and footprint are available; the
-    // shading pass builds the GPU resources from it.
+
+    // The heightfield is kept even while water is disabled so the settings/UI can toggle the
+    // surface without regenerating the terrain; `IsWaterActive` gates the pass on the enable flag.
     m_waterHeightfield = heightfield;
+
+    // Upload the heights for the surface pass: coverage and water depth come from the heightfield,
+    // which is stable at any distance (unlike a depth-buffer comparison).
+    const std::uint64_t heightBytes = heightfield.heights.size() * sizeof(float);
+    m_waterHeightBuffer.reset();
+    m_waterHeightBuffer =
+        m_device->CreateBuffer(rhi::BufferDesc{heightBytes, rhi::BufferUsage::Storage, true});
+    if (m_waterHeightBuffer != nullptr)
+    {
+        m_waterHeightBuffer->Write(heightfield.heights.data(), heightBytes);
+    }
+    // Descriptor sets reference the new buffer; recreate them lazily next frame.
+    m_waterSets.clear();
 }
 
 void DeferredRenderer::ClearWater()
 {
     m_waterHeightfield.reset();
+    m_waterHeightBuffer.reset();
+    m_waterSets.clear();
 }
 
 bool DeferredRenderer::IsWaterActive() const
@@ -4270,6 +4308,17 @@ void DeferredRenderer::UpdateGiUniform(
         static_cast<float>(m_environmentMapSamplerIndex),
         m_environmentMapBound ? 1.0f : 0.0f,
         0.0f};
+    m_giUniform.waterLevelBounds = m_waterUniform.levelBounds;
+    m_giUniform.waterFootprint = glm::vec4{
+        m_waterUniform.footprintMax.x,
+        m_waterUniform.footprintMax.y,
+        m_waterUniform.caustics.x,
+        m_waterUniform.caustics.y};
+    m_giUniform.waterCaustics = glm::vec4{
+        m_waterUniform.caustics.z,
+        m_waterUniform.caustics.w,
+        m_waterUniform.waves2.z,
+        0.0f};
     if (!m_giLights.empty() && frameIndex < m_giLightBuffers.size() &&
         m_giLightBuffers[frameIndex] != nullptr)
     {
@@ -4598,6 +4647,9 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
     const std::uint32_t frameIndex = m_device->GetFrameIndex();
     MRE_ASSERT(frameIndex < m_sceneSets.size(), "Frame index out of range");
 
+    // Water uniforms feed the GI/lighting passes (caustics on underwater receivers) and the water
+    // surface pass, so they are refreshed before any uniform is uploaded.
+    UpdateWaterUniform(frameIndex);
     UpdateUniforms(frameIndex, view);
     UpdateTerrainLod(view.position);
     UpdateObjectData(frameIndex);
@@ -5082,6 +5134,13 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
 
     commandList.EndRendering();
 
+    // Water surface: fullscreen compute over the lit HDR (before subsurface / composite).
+    if (IsWaterActive())
+    {
+        CreateWaterDescriptorSets();
+        RecordWaterPass(commandList, frameIndex);
+    }
+
     // The composite always needs its descriptor set, even when no material uses subsurface
     // scattering (it then passes the lighting target through).
     CreateSssDescriptorSets();
@@ -5110,7 +5169,7 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
             strength,
             static_cast<float>(m_sssSettings.debugView),
             passthrough ? 1.0f : 0.0f,
-            0.0f};
+            IsWaterActive() ? 1.0f : 0.0f};
         commandList.BindPipeline(*m_compositePipeline);
         commandList.BindDescriptorSet(0, *m_compositeSet);
         commandList.SetPushConstants(
@@ -5948,6 +6007,9 @@ bool DeferredRenderer::LoadShaders(rhi::Device& device, const std::filesystem::p
     m_sssBlurShader = device.CreateShader(
         rhi::ShaderStage::Compute,
         shaderDirectory / "sss_blur.comp.spv");
+    m_waterShader = device.CreateShader(
+        rhi::ShaderStage::Compute,
+        shaderDirectory / "water.comp.spv");
     m_compositeShader = device.CreateShader(
         rhi::ShaderStage::Fragment,
         shaderDirectory / "composite.frag.spv");
@@ -6008,7 +6070,8 @@ bool DeferredRenderer::LoadShaders(rhi::Device& device, const std::filesystem::p
         m_debugLineVertexShader == nullptr || m_debugLineFragmentShader == nullptr ||
         m_cloudShader == nullptr || m_cloudUpsampleShader == nullptr ||
         m_cloudReprojectShader == nullptr || m_cloudGodRayShader == nullptr ||
-        m_sssBlurShader == nullptr || m_compositeShader == nullptr)
+        m_sssBlurShader == nullptr || m_compositeShader == nullptr ||
+        m_waterShader == nullptr)
     {
         MRE_CRITICAL("Failed to load the deferred shaders from '{}'", PathToUtf8(shaderDirectory));
         return false;
@@ -6200,6 +6263,18 @@ bool DeferredRenderer::CreatePipelines(rhi::Device& device)
         sssBlurPipelineDesc.pushConstantSize = sizeof(SssBlurPushConstants);
         sssBlurPipelineDesc.pushConstantStages = rhi::ShaderStageMask::Compute;
         m_sssBlurPipeline = device.CreatePipeline(sssBlurPipelineDesc);
+    }
+
+    if (m_waterShader != nullptr)
+    {
+        const std::array<const rhi::Shader*, 1> waterStages{m_waterShader.get()};
+        m_waterSetLayout =
+            device.CreateDescriptorSetLayout(rhi::MergeShaderReflectionBindings(waterStages, 0));
+
+        rhi::PipelineDesc waterPipelineDesc{};
+        waterPipelineDesc.computeShader = m_waterShader.get();
+        waterPipelineDesc.descriptorSetLayouts = {m_waterSetLayout.get(), m_bindlessSetLayout.get()};
+        m_waterPipeline = device.CreatePipeline(waterPipelineDesc);
     }
 
     if (m_compositeShader != nullptr)
@@ -6481,6 +6556,9 @@ void DeferredRenderer::CreateLightingSets(rhi::Device& device)
     const std::uint32_t framesInFlight = device.GetFramesInFlight();
     m_lightingSets.clear();
     m_lightingSets.reserve(framesInFlight);
+    // The water sets bind the cloud shadow maps, cloud shadow uniforms and per-frame sun shadow
+    // mask textures, so a resource rebuild recreates them too.
+    m_waterSets.clear();
 
     for (std::uint32_t frame = 0; frame < framesInFlight; ++frame)
     {
@@ -6554,6 +6632,10 @@ void DeferredRenderer::CreateLightingSets(rhi::Device& device)
                 m_cloudShadowUniformBuffers[frame] != nullptr,
             "Cloud shadow uniforms must exist before creating the lighting sets");
         lightingSet->BindBuffer(27, *m_cloudShadowUniformBuffers[frame]);
+        MRE_ASSERT(
+            frame < m_waterUniformBuffers.size() && m_waterUniformBuffers[frame] != nullptr,
+            "Water uniforms must exist before creating the lighting sets");
+        lightingSet->BindBuffer(28, *m_waterUniformBuffers[frame]);
         m_lightingSets.push_back(std::move(lightingSet));
     }
 }
@@ -7380,6 +7462,13 @@ void DeferredRenderer::RecordRtShadowPass(rhi::CommandList& commandList, std::ui
             *m_rtSunShadowMasks[frameIndex][writeParity],
             0u);
     }
+    if (frameIndex < m_waterSets.size() && m_waterSets[frameIndex] != nullptr)
+    {
+        m_waterSets[frameIndex]->BindTexture(
+            13,
+            *m_rtSunShadowMasks[frameIndex][writeParity],
+            0u);
+    }
 }
 
 bool DeferredRenderer::IsProbeGiActive() const
@@ -7526,6 +7615,12 @@ void DeferredRenderer::CreateSssDescriptorSets()
         m_compositeSet->BindTexture(1, *m_sssSource, 0u);
         m_compositeSet->BindTexture(2, *m_sssBlurTargets[1], 0u);
         m_compositeSet->BindSampler(3, *m_sssSampler);
+        // Water layer; the composite push constant gates its coverage so an uninitialised texture
+        // (water disabled) is never sampled.
+        if (m_waterColor != nullptr)
+        {
+            m_compositeSet->BindTexture(4, *m_waterColor, 0u);
+        }
     }
 }
 
@@ -7612,6 +7707,186 @@ void DeferredRenderer::RecordSssPasses(rhi::CommandList& commandList, const Fram
 bool DeferredRenderer::IsSssActive() const
 {
     return m_sssSettings.enabled && m_hasSssMaterials && m_sssBlurPipeline != nullptr;
+}
+
+bool DeferredRenderer::CreateWaterResources(rhi::Device& device)
+{
+    m_waterColor.reset();
+    m_waterSampler.reset();
+    m_waterUniformBuffers.clear();
+    m_waterSets.clear();
+
+    const std::uint32_t width = m_gbuffer.GetWidth();
+    const std::uint32_t height = m_gbuffer.GetHeight();
+    if (width == 0 || height == 0)
+    {
+        return false;
+    }
+
+    m_waterColor = device.CreateTexture(rhi::TextureDesc{
+        width,
+        height,
+        rhi::Format::R16G16B16A16Sfloat,
+        rhi::TextureUsage::Storage});
+    m_waterSampler = device.CreateSampler(rhi::SamplerDesc{});
+
+    const std::uint32_t framesInFlight = device.GetFramesInFlight();
+    m_waterUniformBuffers.reserve(framesInFlight);
+    for (std::uint32_t frame = 0; frame < framesInFlight; ++frame)
+    {
+        m_waterUniformBuffers.push_back(
+            device.CreateBuffer(rhi::BufferDesc{sizeof(WaterUniform), rhi::BufferUsage::Uniform, true}));
+    }
+
+    if (m_waterColor == nullptr || m_waterSampler == nullptr)
+    {
+        MRE_CRITICAL("Failed to create the water surface resources");
+        return false;
+    }
+    return true;
+}
+
+// The water sets bind the lit HDR colour target, which only becomes shader readable after the
+// first lighting pass ends, so they are created lazily like the SSS sets.
+void DeferredRenderer::CreateWaterDescriptorSets()
+{
+    if (m_device == nullptr || m_waterPipeline == nullptr || m_waterSetLayout == nullptr ||
+        m_waterColor == nullptr || m_waterSampler == nullptr || m_waterHeightBuffer == nullptr)
+    {
+        return;
+    }
+    if (!m_waterSets.empty())
+    {
+        return;
+    }
+
+    const std::uint32_t framesInFlight = m_device->GetFramesInFlight();
+    m_waterSets.reserve(framesInFlight);
+    for (std::uint32_t frame = 0; frame < framesInFlight; ++frame)
+    {
+        if (frame >= m_uniformBuffers.size() || frame >= m_waterUniformBuffers.size() ||
+            m_uniformBuffers[frame] == nullptr || m_waterUniformBuffers[frame] == nullptr)
+        {
+            return;
+        }
+        std::unique_ptr<rhi::DescriptorSet> set = m_device->CreateDescriptorSet(*m_waterSetLayout);
+        set->BindBuffer(0, *m_uniformBuffers[frame]);
+        set->BindBuffer(1, *m_waterUniformBuffers[frame]);
+        set->BindTexture(2, *m_lightingColor, 0u);
+        set->BindSampler(3, *m_waterSampler);
+        set->BindTexture(4, m_gbuffer.GetDepth(), 0u);
+        set->BindStorageImage(5, *m_waterColor);
+        if (m_waterHeightBuffer != nullptr)
+        {
+            set->BindStorageBuffer(6, *m_waterHeightBuffer);
+        }
+        MRE_ASSERT(
+            frame < m_cloudShadowUniformBuffers.size() &&
+                m_cloudShadowUniformBuffers[frame] != nullptr,
+            "Cloud shadow uniforms must exist before creating the water sets");
+        set->BindBuffer(7, *m_shadowUniformBuffers[frame]);
+        set->BindTexture(8, *m_shadowMap, 0u);
+        set->BindSampler(9, *m_shadowSampler);
+        set->BindBuffer(10, *m_cloudShadowUniformBuffers[frame]);
+        const bool cloudShadowReady =
+            frame < m_cloudShadowMaps.size() && m_cloudShadowMaps[frame] != nullptr;
+        set->BindTexture(11, cloudShadowReady ? *m_cloudShadowMaps[frame] : *m_whiteTexture, 0u);
+        set->BindSampler(12, *m_cloudClampSampler);
+        const rhi::Texture* sunMask = CurrentRtSunShadowMask(frame);
+        set->BindTexture(13, sunMask != nullptr ? *sunMask : *m_whiteTexture, 0u);
+        m_waterSets.push_back(std::move(set));
+    }
+}
+
+void DeferredRenderer::UpdateWaterUniform(std::uint32_t frameIndex)
+{
+    if (frameIndex >= m_waterUniformBuffers.size() || m_waterUniformBuffers[frameIndex] == nullptr)
+    {
+        return;
+    }
+
+    constexpr float kDegreesToRadians = 0.017453292519943295f;
+    float level = m_waterSettings.levelMeters;
+    glm::vec2 minXz{0.0f};
+    glm::vec2 maxXz{1.0f};
+    if (m_waterHeightfield.has_value())
+    {
+        level = TerrainWaterLevel(*m_waterHeightfield, m_waterSettings);
+        TerrainWaterBounds(*m_waterHeightfield, minXz, maxXz);
+    }
+
+    m_waterUniform.levelBounds =
+        glm::vec4{level, minXz.x, minXz.y, IsWaterActive() ? 1.0f : 0.0f};
+    m_waterUniform.footprintMax = glm::vec4{maxXz.x, maxXz.y, 0.0f, 0.0f};
+    m_waterUniform.absorption =
+        glm::vec4{m_waterSettings.absorptionColor, m_waterSettings.scatteringDensity};
+    m_waterUniform.scattering = glm::vec4{m_waterSettings.scatteringColor, 0.0f};
+    m_waterUniform.waves = glm::vec4{
+        m_waterSettings.windDirectionDegrees * kDegreesToRadians,
+        m_waterSettings.waveScale,
+        m_waterSettings.waveAmplitude,
+        m_waterSettings.waveChoppiness};
+    m_waterUniform.waves2 = glm::vec4{
+        m_waterSettings.detailNormalStrength,
+        m_waterSettings.windSpeed,
+        m_waterTimeSeconds,
+        0.0f};
+    m_waterUniform.fresnelRefraction = glm::vec4{
+        m_waterSettings.roughness,
+        m_waterSettings.reflectionStrength,
+        m_waterSettings.refractionStrength,
+        m_waterSettings.ior};
+    m_waterUniform.foam = glm::vec4{
+        m_waterSettings.foamThresholdMeters,
+        m_waterSettings.foamIntensity,
+        m_waterSettings.foamEnabled ? 1.0f : 0.0f,
+        0.0f};
+    m_waterUniform.caustics = glm::vec4{
+        m_waterSettings.causticsEnabled ? 1.0f : 0.0f,
+        m_waterSettings.causticStrength,
+        m_waterSettings.causticScale,
+        m_waterSettings.causticSpeed};
+    m_waterUniform.debug = glm::vec4{static_cast<float>(m_waterSettings.debugView), 0.0f, 0.0f, 0.0f};
+    if (m_waterHeightfield.has_value())
+    {
+        const TerrainSettings& terrain = m_waterHeightfield->settings;
+        m_waterUniform.terrainParams = glm::vec4{
+            terrain.sizeMeters,
+            terrain.sizeMeters * 0.5f,
+            static_cast<float>(m_waterHeightfield->resolution),
+            0.0f};
+    }
+    else
+    {
+        m_waterUniform.terrainParams = glm::vec4{0.0f};
+    }
+    m_waterUniform.shadingParams = glm::vec4{
+        std::clamp(m_waterSettings.surfaceOpacity, 0.0f, 1.0f),
+        std::max(m_waterSettings.underwaterFogDensity, 0.0f),
+        0.0f,
+        0.0f};
+
+    m_waterUniformBuffers[frameIndex]->Write(&m_waterUniform, sizeof(WaterUniform));
+}
+
+void DeferredRenderer::RecordWaterPass(rhi::CommandList& commandList, std::uint32_t frameIndex)
+{
+    if (!IsWaterActive() || m_waterPipeline == nullptr || frameIndex >= m_waterSets.size() ||
+        m_waterSets[frameIndex] == nullptr)
+    {
+        return;
+    }
+
+    commandList.BeginGpuZone("Water");
+    commandList.BindPipeline(*m_waterPipeline);
+    commandList.BindDescriptorSet(0, *m_waterSets[frameIndex]);
+    commandList.BindDescriptorSet(1, *m_bindlessSet);
+    commandList.Dispatch(
+        (m_gbuffer.GetWidth() + 7u) / 8u,
+        (m_gbuffer.GetHeight() + 7u) / 8u,
+        1);
+    commandList.ShaderMemoryBarrier(rhi::ShaderStageMask::Compute, rhi::ShaderStageMask::Fragment);
+    commandList.EndGpuZone();
 }
 
 bool DeferredRenderer::IsPerPixelGiActive() const
