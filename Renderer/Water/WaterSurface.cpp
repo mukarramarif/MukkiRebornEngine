@@ -85,15 +85,57 @@ void TerrainWaterBounds(
     outMax = glm::vec2{halfSize, halfSize};
 }
 
-float EvaluateWaterWaveHeight(const glm::vec2& positionXz, float time, const WaterSettings& settings)
+namespace
+{
+
+// Shared wave fields for the CPU mirrors: height, gradient, raw Gerstner jacobian and the breaking
+// factor (see WaterWaveSample in Renderer/Shaders/water.slang).
+struct WaterWaveState
+{
+    float height = 0.0f;
+    glm::vec2 gradient{0.0f};
+    float rawJacobian = 1.0f;
+};
+
+WaterWaveState EvaluateWaterWaveState(
+    const glm::vec2& positionXz,
+    float time,
+    const WaterSettings& settings)
 {
     const std::array<WaterWave, 7> waves = BuildWaves(settings);
-    float height = 0.0f;
+    const float choppiness = std::clamp(settings.waveChoppiness, 0.0f, 1.0f);
+    WaterWaveState state{};
     for (const WaterWave& wave : waves)
     {
-        height += wave.amplitude * std::sin(WavePhase(wave, positionXz, time));
+        const float phase = WavePhase(wave, positionXz, time);
+        const float waveNumber = kTwoPi * wave.frequency;
+        const float weight = wave.amplitude * waveNumber * std::cos(phase);
+        state.height += wave.amplitude * std::sin(phase);
+        state.gradient.x += weight * wave.direction.x;
+        state.gradient.y += weight * wave.direction.y;
+        // Gerstner-style crest sharpening compresses the surface near crests, steepening the
+        // normal there (same term as the shader's WaterWaveSample jacobian).
+        state.rawJacobian -= choppiness * wave.amplitude * waveNumber * std::sin(phase) * 1.5f;
     }
-    return height;
+    return state;
+}
+
+float BreakingFactor(const WaterWaveState& state, const WaterSettings& settings)
+{
+    const float compression =
+        std::clamp((1.0f - state.rawJacobian - 0.22f) / 0.30f, 0.0f, 1.0f);
+    const float crest = std::clamp(
+        (state.height / std::max(settings.waveAmplitude, 1e-3f) - 0.35f) / 0.75f,
+        0.0f,
+        1.0f);
+    return compression * crest;
+}
+
+} // namespace
+
+float EvaluateWaterWaveHeight(const glm::vec2& positionXz, float time, const WaterSettings& settings)
+{
+    return EvaluateWaterWaveState(positionXz, time, settings).height;
 }
 
 glm::vec3 EvaluateWaterWaveNormal(
@@ -101,27 +143,18 @@ glm::vec3 EvaluateWaterWaveNormal(
     float time,
     const WaterSettings& settings)
 {
-    const std::array<WaterWave, 7> waves = BuildWaves(settings);
-    const float choppiness = std::clamp(settings.waveChoppiness, 0.0f, 1.0f);
-    float dx = 0.0f;
-    float dz = 0.0f;
-    float jacobian = 1.0f;
-    for (const WaterWave& wave : waves)
-    {
-        const float phase = WavePhase(wave, positionXz, time);
-        const float waveNumber = kTwoPi * wave.frequency;
-        const float weight = wave.amplitude * waveNumber * std::cos(phase);
-        dx += weight * wave.direction.x;
-        dz += weight * wave.direction.y;
-        // Gerstner-style crest sharpening compresses the surface near crests, steepening the
-        // normal there (same term as the shader's WaterWaveSample jacobian).
-        jacobian -= choppiness * wave.amplitude * waveNumber * std::sin(phase) * 1.5f;
-    }
-    jacobian = std::max(jacobian, 0.3f);
+    const WaterWaveState state = EvaluateWaterWaveState(positionXz, time, settings);
+    const float jacobian = std::max(state.rawJacobian, 0.3f);
 
     // Height h(x, z): the tangent plane is (1, 0, dh/dx) x (0, 1, dh/dz), so a Y-up normal is
     // (-dh/dx, 1, -dh/dz) normalised; the jacobian scales the vertical term for choppy crests.
-    return glm::normalize(glm::vec3{-dx, jacobian, -dz});
+    return glm::normalize(glm::vec3{-state.gradient.x, jacobian, -state.gradient.y});
+}
+
+float EvaluateWaterWaveBreaking(const glm::vec2& positionXz, float time, const WaterSettings& settings)
+{
+    const WaterWaveState state = EvaluateWaterWaveState(positionXz, time, settings);
+    return BreakingFactor(state, settings);
 }
 
 glm::vec3 RefractDirection(const glm::vec3& incident, const glm::vec3& normal, float eta)

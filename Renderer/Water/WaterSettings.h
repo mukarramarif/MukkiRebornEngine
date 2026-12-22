@@ -51,7 +51,8 @@ struct WaterSettings
     float ior = 1.333f;
     float surfaceOpacity = 0.72f;
 
-    // Shoreline foam.
+    // Breaking-wave foam. Foam only forms where a wave crest crashes (see WaterWaveBreaking in
+    // water.slang); `foamThresholdMeters` is the shallow shoreline band where broken foam collects.
     bool foamEnabled = true;
     float foamThresholdMeters = 0.35f;
     float foamIntensity = 0.6f;

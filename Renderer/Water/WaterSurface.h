@@ -40,6 +40,13 @@ struct TerrainHeightfield;
     float time,
     const WaterSettings& settings);
 
+// 0 while the surface is rolling, rising toward 1 where a crest is compressing/breaking (the
+// shader gates foam on this factor so foam only forms on crashing waves).
+[[nodiscard]] float EvaluateWaterWaveBreaking(
+    const glm::vec2& positionXz,
+    float time,
+    const WaterSettings& settings);
+
 // Snell's law refraction. `eta` is the ratio n1 / n2 of the incident to the transmitted medium
 // (e.g. 1.0f / 1.333f entering water). Both inputs are expected to be normalised; the incident
 // vector points in the direction of travel. Returns the reflected direction on total internal

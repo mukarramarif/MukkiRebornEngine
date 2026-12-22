@@ -30,7 +30,8 @@ void WaterWaveSample(
     WaterUniform u,
     out float height,
     out float2 gradient,
-    out float jacobian)
+    out float jacobian,
+    out float breaking)
 {
     const float spread[7] = { 0.0, 0.34, -0.42, 0.61, -0.68, 0.19, -0.27 };
     const float frequencyScale[7] = { 1.0, 1.63, 2.31, 3.14, 4.07, 5.23, 6.41 };
@@ -44,7 +45,7 @@ void WaterWaveSample(
 
     height = 0.0;
     gradient = float2(0.0, 0.0);
-    jacobian = 1.0;
+    float rawJacobian = 1.0;
     [unroll]
     for (int wave = 0; wave < 7; ++wave)
     {
@@ -64,9 +65,15 @@ void WaterWaveSample(
         gradient += direction * (weight * waveNumber * cosine);
         // Gerstner-style crest sharpening: horizontal particle displacement compresses the surface
         // near crests, which steepens the normal there without moving the mean water level.
-        jacobian -= choppiness * weight * waveNumber * sine * 1.5;
+        rawJacobian -= choppiness * weight * waveNumber * sine * 1.5;
     }
-    jacobian = max(jacobian, 0.3);
+
+    // Breaking factor: a crest is crashing when the horizontal compression is strong while the
+    // crest itself is tall. Calm/rolling waves stay at zero, so foam only forms once a wave breaks.
+    const float compression = saturate((1.0 - rawJacobian - 0.22) / 0.30);
+    const float crest = saturate((height / max(amplitude, 1e-3) - 0.35) / 0.75);
+    breaking = saturate(compression * crest);
+    jacobian = max(rawJacobian, 0.3);
 }
 
 float WaterWaveHeight(float2 position, float time, WaterUniform u)
@@ -74,7 +81,8 @@ float WaterWaveHeight(float2 position, float time, WaterUniform u)
     float height;
     float2 gradient;
     float jacobian;
-    WaterWaveSample(position, time, u, height, gradient, jacobian);
+    float breaking;
+    WaterWaveSample(position, time, u, height, gradient, jacobian, breaking);
     return height;
 }
 
@@ -85,8 +93,20 @@ float3 WaterWaveNormal(float2 position, float time, WaterUniform u)
     float height;
     float2 gradient;
     float jacobian;
-    WaterWaveSample(position, time, u, height, gradient, jacobian);
+    float breaking;
+    WaterWaveSample(position, time, u, height, gradient, jacobian, breaking);
     return normalize(float3(-gradient.x, jacobian, -gradient.y));
+}
+
+// 0 when the surface is merely rolling, rising toward 1 where a crest is compressing/breaking.
+float WaterWaveBreaking(float2 position, float time, WaterUniform u)
+{
+    float height;
+    float2 gradient;
+    float jacobian;
+    float breaking;
+    WaterWaveSample(position, time, u, height, gradient, jacobian, breaking);
+    return breaking;
 }
 
 // Snell's law. `eta` is n1 / n2 (1.0 / ior entering water); returns the reflected direction on

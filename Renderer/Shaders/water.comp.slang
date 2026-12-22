@@ -511,23 +511,29 @@ float3 EvaluateWaterColor(
         color += gScene.sunColor.rgb * specular;
     }
 
-    // Shoreline foam in shallow water and sparse whitecaps on the steepest wave crests.
+    // Wave foam only forms once a crest crashes: `WaterWaveBreaking` is zero for rolling waves
+    // and rises where Gerstner compression collapses the crest. Sampling the same point at
+    // slightly earlier times lets the foam linger and dissolve after the broken crest moves on.
     if (gWater.foam.z > 0.5)
     {
-        const float foamWidth = max(gWater.foam.x, 1e-4);
-        const float foamDepth = 1.0 - smoothstep(0.0, foamWidth, max(verticalDepth, 0.0));
-        const float foamNoise = ValueNoise(waterPosition.xz * 2.5 + gWater.waves2.z * 0.4);
-        const float foam = saturate(foamDepth * (0.5 + foamNoise));
-        color = lerp(color, float3(0.82, 0.90, 0.98), foam * gWater.foam.y);
+        const float time = gWater.waves2.z;
+        float breaker = WaterWaveBreaking(waterPosition.xz, time, gWater);
+        breaker = max(breaker, 0.55 * WaterWaveBreaking(waterPosition.xz, time - 0.45, gWater));
+        breaker = max(breaker, 0.28 * WaterWaveBreaking(waterPosition.xz, time - 0.95, gWater));
 
-        const float amplitude = max(gWater.waves.z, 1e-3);
-        const float waveHeight = WaterWaveHeight(waterPosition.xz, gWater.waves2.z, gWater);
-        const float crest = saturate((waveHeight / amplitude - 0.75) / 0.45);
-        const float capNoise =
-            ValueNoise(waterPosition.xz * 0.65 + float2(gWater.waves2.z * 0.35, -gWater.waves2.z * 0.27));
-        const float whitecap =
-            saturate(crest * (0.35 + 0.65 * capNoise) - 0.35) * gWater.foam.y * detailFade;
-        color = lerp(color, float3(0.82, 0.90, 0.98), whitecap);
+        const float2 wind = float2(cos(gWater.waves.x), sin(gWater.waves.x));
+        const float2 crossWind = float2(-wind.y, wind.x);
+        const float foamNoise = ValueNoise(waterPosition.xz * 1.7 + wind * (time * 0.55)) * 0.6 +
+                                ValueNoise(waterPosition.xz * 4.3 - crossWind * (time * 0.85)) * 0.4;
+        const float breakup = saturate(foamNoise * 1.5 - 0.2);
+        // Broken foam collects in the shallow shoreline band (`foamThresholdMeters`), but only
+        // where a wave is actually breaking; there is no static foam ring.
+        const float foamWidth = max(gWater.foam.x, 1e-4);
+        const float shoreBand = 1.0 - smoothstep(0.0, foamWidth, max(verticalDepth, 0.0));
+        const float foam =
+            saturate(breaker * 1.3 * (0.5 + 0.5 * breakup) * (0.85 + 0.35 * shoreBand));
+        const float foamAmount = saturate(foam * gWater.foam.y) * detailFade;
+        color = lerp(color, float3(0.82, 0.90, 0.98), foamAmount);
     }
 
     return color;

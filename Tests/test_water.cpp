@@ -4,6 +4,7 @@
 #include "Scene/SceneJson.h"
 #include "Terrain/TerrainTypes.h"
 
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <string>
@@ -129,6 +130,40 @@ TEST(WaterSurface, ChoppinessSteepensCrests)
         }
     }
     EXPECT_GT(maxDifference, 1e-3f);
+}
+
+TEST(WaterSurface, BreakingIsZeroOnCalmWater)
+{
+    mukki::WaterSettings settings = MakeSettings();
+    settings.waveChoppiness = 0.0f;
+    for (int z = -4; z <= 4; ++z)
+    {
+        for (int x = -4; x <= 4; ++x)
+        {
+            const glm::vec2 position{static_cast<float>(x) * 2.3f, static_cast<float>(z) * 1.9f};
+            EXPECT_FLOAT_EQ(mukki::EvaluateWaterWaveBreaking(position, 1.3f, settings), 0.0f);
+        }
+    }
+}
+
+TEST(WaterSurface, ChoppyWavesBreakOnTallCrests)
+{
+    mukki::WaterSettings settings = MakeSettings();
+    settings.waveChoppiness = 0.8f;
+    settings.waveAmplitude = 0.5f;
+    float maxBreaking = 0.0f;
+    for (int step = 0; step < 200; ++step)
+    {
+        const float x = static_cast<float>(step) * 0.73f;
+        const float z = static_cast<float>(step) * -0.41f;
+        const float t = static_cast<float>(step) * 0.11f;
+        const float breaking =
+            mukki::EvaluateWaterWaveBreaking(glm::vec2{x, z}, t, settings);
+        EXPECT_GE(breaking, 0.0f);
+        EXPECT_LE(breaking, 1.0f);
+        maxBreaking = std::max(maxBreaking, breaking);
+    }
+    EXPECT_GT(maxBreaking, 0.1f);
 }
 
 TEST(WaterSurface, RefractionBendsTowardTheNormal)

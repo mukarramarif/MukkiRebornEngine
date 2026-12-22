@@ -2861,9 +2861,13 @@ private:
         changed |= ImGui::SliderFloat("Choppiness", &water.waveChoppiness, 0.0f, 1.0f, "%.2f");
         changed |= ImGui::SliderFloat("Detail normals", &water.detailNormalStrength, 0.0f, 1.0f, "%.2f");
 
-        ImGui::SeparatorText("Shoreline foam");
+        ImGui::SeparatorText("Breaking wave foam");
         changed |= ImGui::Checkbox("Foam", &water.foamEnabled);
-        changed |= ImGui::SliderFloat("Foam threshold (m)", &water.foamThresholdMeters, 0.0f, 5.0f, "%.2f");
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("Foam only forms once a wave crest crashes (Gerstner crest compression).");
+        }
+        changed |= ImGui::SliderFloat("Shore foam band (m)", &water.foamThresholdMeters, 0.0f, 5.0f, "%.2f");
         changed |= ImGui::SliderFloat("Foam intensity", &water.foamIntensity, 0.0f, 1.0f, "%.2f");
 
         ImGui::SeparatorText("Caustics");
