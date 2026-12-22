@@ -3,7 +3,7 @@
 #include <filesystem>
 #include <future>
 
-#include "Assets/GltfLoader.h"
+#include "Assets/ModelLoader.h"
 
 namespace mukki
 {

@@ -3,12 +3,6 @@
   "version-string": "0.1.0",
   "description": "Vendor-agnostic game engine with a Vulkan RHI and a deferred renderer",
   "builtin-baseline": "1f5e0348089e8a9b187f57d42866ebc871e815da",
-  "overrides": [
-    {
-      "name": "tinygltf",
-      "version": "2.9.3"
-    }
-  ],
   "features": {
     "tracy": {
       "description": "Tracy profiler instrumentation (on-demand)",
@@ -24,6 +18,7 @@
     }
   },
   "dependencies": [
+    "assimp",
     "meshoptimizer",
     "miniaudio",
     {
@@ -35,7 +30,6 @@
     "gtest",
     "nlohmann-json",
     "spirv-reflect",
-    "tinygltf",
     "vulkan",
     "vulkan-memory-allocator",
     {

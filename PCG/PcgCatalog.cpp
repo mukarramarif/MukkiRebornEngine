@@ -1,6 +1,6 @@
 #include "PcgCatalog.h"
 
-#include "Assets/GltfLoader.h"
+#include "Assets/ModelLoader.h"
 #include "Utilities/Log.h"
 #include "Utilities/PathUtils.h"
 
@@ -437,7 +437,7 @@ bool ImportPcgCatalog(
 
         GltfModel model{};
         const GltfLoadOptions loadOptions{.skipImageDecode = true};
-        if (!LoadGltfModel(gltfPath, model, loadOptions))
+        if (!LoadModel(gltfPath, model, loadOptions))
         {
             MRE_WARN("Failed to load PCG asset '{}' from '{}'", id, PathToUtf8(gltfPath));
             ++skipped;
@@ -597,7 +597,7 @@ bool ImportPcgCatalog(
 
         GltfModel model{};
         const GltfLoadOptions loadOptions{.skipImageDecode = true};
-        if (!LoadGltfModel(gltfPath, model, loadOptions))
+        if (!LoadModel(gltfPath, model, loadOptions))
         {
             MRE_WARN("Failed to load PCG asset '{}' from '{}'", id, PathToUtf8(gltfPath));
             ++skipped;

@@ -218,7 +218,7 @@ bool BuildDecorationModels(
         }
 
         GltfModel source{};
-        if (!LoadGltfModel(catalog.root / asset->source, source))
+        if (!LoadModel(catalog.root / asset->source, source))
         {
             error = "failed to load the groundcover asset '" + asset->id + "'";
             return false;

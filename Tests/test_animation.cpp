@@ -183,7 +183,7 @@ TEST(Animation, RiggedSimpleTimeZeroMatchesTheRestPose)
     }
 
     mukki::GltfModel model{};
-    ASSERT_TRUE(mukki::LoadGltfModel(modelPath, model));
+    ASSERT_TRUE(mukki::LoadModel(modelPath, model));
     auto animationData = mukki::ExtractAnimationData(model);
     ASSERT_NE(animationData, nullptr);
     ASSERT_FALSE(animationData->animations.empty());
@@ -233,7 +233,7 @@ TEST(Animation, FoxSkinDeformsOverTime)
     }
 
     mukki::GltfModel model{};
-    ASSERT_TRUE(mukki::LoadGltfModel(modelPath, model));
+    ASSERT_TRUE(mukki::LoadModel(modelPath, model));
 
     // The Fox primitive is skinned and its vertices carry joint/weight attributes.
     ASSERT_FALSE(model.primitives.empty());
@@ -354,7 +354,7 @@ TEST(Animation, MorphCubeDeformsAlongItsWeights)
     }
 
     mukki::GltfModel model{};
-    ASSERT_TRUE(mukki::LoadGltfModel(modelPath, model));
+    ASSERT_TRUE(mukki::LoadModel(modelPath, model));
     auto animationData = mukki::ExtractAnimationData(model);
     ASSERT_NE(animationData, nullptr);
     ASSERT_EQ(animationData->animations.size(), 1u);

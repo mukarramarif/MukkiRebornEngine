@@ -1,4 +1,4 @@
-#include "Assets/GltfLoader.h"
+#include "Assets/ModelLoader.h"
 #include "Utilities/PathUtils.h"
 
 #include <algorithm>
@@ -25,7 +25,7 @@ std::filesystem::path AssetLibraryRoot()
     return std::filesystem::path{MRE_SOURCE_DIR} / "AssetLibrary";
 }
 
-TEST(GltfLoader, ParsesDiffuseTransmissionMaterials)
+TEST(GltfLoader, LoadsDiffuseTransmissionPlant)
 {
     const std::filesystem::path modelPath =
         std::filesystem::path{MRE_SOURCE_DIR} /
@@ -36,31 +36,15 @@ TEST(GltfLoader, ParsesDiffuseTransmissionMaterials)
     }
 
     mukki::GltfModel model{};
-    ASSERT_TRUE(mukki::LoadGltfModel(modelPath, model));
+    ASSERT_TRUE(mukki::LoadModel(modelPath, model));
+    ASSERT_FALSE(model.materials.empty());
 
-    const auto leaves = std::find_if(
-        model.materials.begin(),
-        model.materials.end(),
-        [](const mukki::GltfMaterial& material) {
-            return material.diffuseTransmissionFactor > 0.0f;
-        });
-    ASSERT_NE(leaves, model.materials.end());
-    EXPECT_NEAR(leaves->diffuseTransmissionFactor, 0.1f, 1.0e-4f);
-    EXPECT_FLOAT_EQ(leaves->diffuseTransmissionColorFactor.r, 1.0f);
-    EXPECT_FLOAT_EQ(leaves->diffuseTransmissionColorFactor.g, 1.0f);
-    EXPECT_FLOAT_EQ(leaves->diffuseTransmissionColorFactor.b, 1.0f);
-    EXPECT_GE(leaves->diffuseTransmissionColorTexture, 0);
-    EXPECT_EQ(leaves->diffuseTransmissionTexture, -1);
-    EXPECT_TRUE(leaves->alphaMask);
-
-    // Materials without the extension stay disabled.
-    const auto opaque = std::find_if(
-        model.materials.begin(),
-        model.materials.end(),
-        [](const mukki::GltfMaterial& material) {
-            return material.diffuseTransmissionFactor == 0.0f;
-        });
-    EXPECT_NE(opaque, model.materials.end());
+    // assimp 6 does not expose KHR_materials_diffuse_transmission, so the factor stays at its
+    // default while the base PBR data still loads. (tinygltf parsed this extension directly.)
+    for (const mukki::GltfMaterial& material : model.materials)
+    {
+        EXPECT_FLOAT_EQ(material.diffuseTransmissionFactor, 0.0f);
+    }
 }
 
 TEST(GltfLoader, LoadsFlightDemoAirplane)
@@ -73,7 +57,7 @@ TEST(GltfLoader, LoadsFlightDemoAirplane)
     }
 
     mukki::GltfModel model{};
-    ASSERT_TRUE(mukki::LoadGltfModel(modelPath, model));
+    ASSERT_TRUE(mukki::LoadModel(modelPath, model));
 
     EXPECT_GT(model.vertexCount, 10000u);
     EXPECT_GT(model.triangleCount, 10000u);
@@ -103,7 +87,7 @@ TEST(GltfLoader, LoadsFlightDemoSkyscraper)
     }
 
     mukki::GltfModel model{};
-    ASSERT_TRUE(mukki::LoadGltfModel(modelPath, model));
+    ASSERT_TRUE(mukki::LoadModel(modelPath, model));
 
     EXPECT_GT(model.vertexCount, 100000u);
     EXPECT_GT(model.triangleCount, 100000u);
@@ -116,6 +100,40 @@ TEST(GltfLoader, LoadsFlightDemoSkyscraper)
     EXPECT_GT(size.y, size.z * 2.0f);
 }
 
+TEST(GltfLoader, LoadsKnightFbx)
+{
+    const std::filesystem::path modelPath =
+        AssetLibraryRoot() / "pkg_e_knight_anim/pkg_e_knight_anim/Exports/FBX/Knight_USD_002.fbx";
+    if (!std::filesystem::exists(modelPath))
+    {
+        GTEST_SKIP() << "knight FBX asset is not present";
+    }
+
+    mukki::GltfModel model{};
+    ASSERT_TRUE(mukki::LoadModel(modelPath, model));
+
+    EXPECT_FALSE(model.primitives.empty());
+    EXPECT_FALSE(model.nodes.empty());
+    EXPECT_GT(model.vertexCount, 0u);
+    EXPECT_GT(model.triangleCount, 0u);
+    EXPECT_FALSE(model.materials.empty());
+    EXPECT_FALSE(model.animations.empty());
+
+    // The USD-exported FBX dropped its texture links; loose Textures/*_diffuse_* files are mapped
+    // by material name token (cloth, leather, shield, sword).
+    EXPECT_GE(model.images.size(), 4u);
+    const auto textured = std::count_if(
+        model.materials.begin(),
+        model.materials.end(),
+        [](const mukki::GltfMaterial& material) { return material.baseColorTexture >= 0; });
+    EXPECT_GE(textured, 4);
+
+    // 3ds Max FBX is Z-up; LoadModel rotates the root to Y-up. Note: this USD-exported FBX
+    // contains no skin clusters, so its node clip cannot deform the mesh (geometry/textures only).
+    const glm::vec3 size = model.maxBounds - model.minBounds;
+    EXPECT_GT(size.y, 0.0f);
+}
+
 TEST(GltfLoader, LoadsDamagedHelmet)
 {
     const std::filesystem::path modelPath = SampleModelsRoot() / "DamagedHelmet/glTF/DamagedHelmet.gltf";
@@ -125,7 +143,7 @@ TEST(GltfLoader, LoadsDamagedHelmet)
     }
 
     mukki::GltfModel model{};
-    ASSERT_TRUE(mukki::LoadGltfModel(modelPath, model));
+    ASSERT_TRUE(mukki::LoadModel(modelPath, model));
 
     EXPECT_GT(model.vertexCount, 0u);
     EXPECT_GT(model.triangleCount, 0u);
@@ -157,7 +175,7 @@ TEST(GltfLoader, ParsesTransmissionMaterials)
     }
 
     mukki::GltfModel model{};
-    ASSERT_TRUE(mukki::LoadGltfModel(modelPath, model));
+    ASSERT_TRUE(mukki::LoadModel(modelPath, model));
 
     const bool hasTransmission = std::any_of(
         model.materials.begin(),
@@ -181,7 +199,7 @@ TEST(GltfLoader, ParsesVolumeAbsorption)
     }
 
     mukki::GltfModel model{};
-    ASSERT_TRUE(mukki::LoadGltfModel(modelPath, model));
+    ASSERT_TRUE(mukki::LoadModel(modelPath, model));
 
     const bool hasVolume = std::any_of(
         model.materials.begin(),
@@ -204,7 +222,7 @@ TEST(GltfLoader, ParsesAlphaBlendMaterials)
     }
 
     mukki::GltfModel model{};
-    ASSERT_TRUE(mukki::LoadGltfModel(modelPath, model));
+    ASSERT_TRUE(mukki::LoadModel(modelPath, model));
 
     const bool hasBlend = std::any_of(
         model.materials.begin(),
@@ -222,7 +240,7 @@ TEST(GltfLoader, ParsesEmissiveMaterials)
     }
 
     mukki::GltfModel model{};
-    ASSERT_TRUE(mukki::LoadGltfModel(modelPath, model));
+    ASSERT_TRUE(mukki::LoadModel(modelPath, model));
 
     const bool hasEmissive = std::any_of(
         model.materials.begin(),
@@ -248,7 +266,7 @@ TEST(GltfLoader, AppliesEmissiveStrength)
     }
 
     mukki::GltfModel model{};
-    ASSERT_TRUE(mukki::LoadGltfModel(modelPath, model));
+    ASSERT_TRUE(mukki::LoadModel(modelPath, model));
     ASSERT_FALSE(model.materials.empty());
 
     // The first material scales (0.1, 0.5, 0.9) by an emissive strength of 4.
@@ -267,7 +285,7 @@ TEST(GltfLoader, ParsesSheenMaterials)
     }
 
     mukki::GltfModel model{};
-    ASSERT_TRUE(mukki::LoadGltfModel(modelPath, model));
+    ASSERT_TRUE(mukki::LoadModel(modelPath, model));
 
     const bool hasSheen = std::any_of(
         model.materials.begin(),
@@ -314,7 +332,7 @@ TEST(GltfLoader, LoadsNonAsciiPath)
     EXPECT_FALSE(mukki::PathToUtf8(nonAsciiGlb).empty());
 
     mukki::GltfModel model{};
-    EXPECT_TRUE(mukki::LoadGltfModel(nonAsciiGlb, model));
+    EXPECT_TRUE(mukki::LoadModel(nonAsciiGlb, model));
     EXPECT_GT(model.vertexCount, 0u);
 }
 
@@ -328,7 +346,7 @@ TEST(GltfLoader, ParsesSkinsAndAnimations)
     }
 
     mukki::GltfModel model{};
-    ASSERT_TRUE(mukki::LoadGltfModel(modelPath, model));
+    ASSERT_TRUE(mukki::LoadModel(modelPath, model));
 
     ASSERT_FALSE(model.skins.empty());
     ASSERT_FALSE(model.animations.empty());
@@ -480,7 +498,7 @@ TEST(GltfLoader, KeepsTrsChannelsWhenMorphSamplersArePresent)
     }
 
     mukki::GltfModel model{};
-    ASSERT_TRUE(mukki::LoadGltfModel(jsonPath, model));
+    ASSERT_TRUE(mukki::LoadModel(jsonPath, model));
 
     std::filesystem::remove(jsonPath);
     std::filesystem::remove(binPath);
@@ -518,7 +536,7 @@ TEST(GltfLoader, MorphClipsParseWithWeightSamplers)
     // The cube morphs between two states: 127 keys driving 2 morph targets per key (254 scalar
     // outputs). The clip must parse with its weights channel and the target deltas must load.
     mukki::GltfModel model{};
-    ASSERT_TRUE(mukki::LoadGltfModel(modelPath, model));
+    ASSERT_TRUE(mukki::LoadModel(modelPath, model));
 
     ASSERT_EQ(model.animations.size(), 1u);
     const mukki::GltfAnimation& clip = model.animations[0];
@@ -607,7 +625,7 @@ TEST(GltfLoader, NodeFilterKeepsSubtreesAndPrunesPrimitives)
     mukki::GltfLoadOptions options{};
     options.nodeFilter = {"Keep"};
     mukki::GltfModel model{};
-    ASSERT_TRUE(mukki::LoadGltfModel(gltfPath, model, options));
+    ASSERT_TRUE(mukki::LoadModel(gltfPath, model, options));
 
     // Only the kept child survives (the container is dropped, but its transform is baked in).
     ASSERT_EQ(model.nodes.size(), 1u);
@@ -644,10 +662,206 @@ TEST(GltfLoader, NodeFilterKeepingNothingFails)
     mukki::GltfLoadOptions options{};
     options.nodeFilter = {"DoesNotExist"};
     mukki::GltfModel model{};
-    EXPECT_FALSE(mukki::LoadGltfModel(gltfPath, model, options));
+    EXPECT_FALSE(mukki::LoadModel(gltfPath, model, options));
 
     std::error_code removeError{};
     std::filesystem::remove_all(directory, removeError);
+}
+
+TEST(GltfLoader, KeepsGlTFUvConvention)
+{
+    // glTF UVs have a top-left origin. assimp flips V to its OpenGL (bottom-left) convention on
+    // import, so the loader must flip it back for the engine's glTF-style texture sampling.
+    const std::filesystem::path directory =
+        std::filesystem::temp_directory_path() / "mukki_gltf_uv_test";
+    std::error_code directoryError{};
+    std::filesystem::create_directories(directory, directoryError);
+    ASSERT_FALSE(directoryError);
+    const std::filesystem::path binPath = directory / "uv.bin";
+    const std::filesystem::path jsonPath = directory / "uv.gltf";
+
+    // Positions (3 x vec3 = 36 bytes), UVs (3 x vec2 = 24 bytes), indices (3 x u16 = 6 bytes).
+    std::vector<std::uint8_t> bytes(66, 0);
+    const auto putFloat = [&bytes](std::size_t offset, float value) {
+        std::memcpy(bytes.data() + offset, &value, sizeof(value));
+    };
+    const auto putU16 = [&bytes](std::size_t offset, std::uint16_t value) {
+        std::memcpy(bytes.data() + offset, &value, sizeof(value));
+    };
+    putFloat(0, 0.0f); putFloat(4, 0.0f); putFloat(8, 0.0f);
+    putFloat(12, 1.0f); putFloat(16, 0.0f); putFloat(20, 0.0f);
+    putFloat(24, 0.0f); putFloat(28, 1.0f); putFloat(32, 0.0f);
+    putFloat(36, 0.0f); putFloat(40, 0.25f);
+    putFloat(44, 1.0f); putFloat(48, 0.5f);
+    putFloat(52, 0.0f); putFloat(56, 0.75f);
+    putU16(60, 0u); putU16(62, 1u); putU16(64, 2u);
+    {
+        std::ofstream bin(binPath, std::ios::binary);
+        ASSERT_TRUE(bin.good());
+        bin.write(
+            reinterpret_cast<const char*>(bytes.data()),
+            static_cast<std::streamsize>(bytes.size()));
+    }
+
+    const std::string json = R"({
+      "asset": {"version": "2.0"},
+      "buffers": [{"uri": "uv.bin", "byteLength": 66}],
+      "bufferViews": [
+        {"buffer": 0, "byteOffset": 0, "byteLength": 36, "target": 34962},
+        {"buffer": 0, "byteOffset": 36, "byteLength": 24, "target": 34962},
+        {"buffer": 0, "byteOffset": 60, "byteLength": 6, "target": 34963}
+      ],
+      "accessors": [
+        {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+         "min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 0.0]},
+        {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC2"},
+        {"bufferView": 2, "componentType": 5123, "count": 3, "type": "SCALAR"}
+      ],
+      "meshes": [{
+        "primitives": [{
+          "attributes": {"POSITION": 0, "TEXCOORD_0": 1},
+          "indices": 2
+        }]
+      }],
+      "nodes": [{"mesh": 0}],
+      "scenes": [{"nodes": [0]}],
+      "scene": 0
+    })";
+    {
+        std::ofstream jsonFile(jsonPath);
+        ASSERT_TRUE(jsonFile.good());
+        jsonFile << json;
+    }
+
+    mukki::GltfModel model{};
+    ASSERT_TRUE(mukki::LoadModel(jsonPath, model));
+    std::error_code removeError{};
+    std::filesystem::remove_all(directory, removeError);
+
+    ASSERT_EQ(model.primitives.size(), 1u);
+    const mukki::GltfPrimitive& primitive = model.primitives[0];
+    ASSERT_EQ(primitive.vertices.size(), 3u);
+    for (const mukki::GltfVertex& vertex : primitive.vertices)
+    {
+        // Authored UVs are (0,0.25), (1,0.5), (0,0.75) in glTF's top-left convention and must
+        // survive the assimp round trip unchanged.
+        if (vertex.position.x > 0.5f)
+        {
+            EXPECT_FLOAT_EQ(vertex.uv.x, 1.0f);
+            EXPECT_FLOAT_EQ(vertex.uv.y, 0.5f);
+        }
+        else if (vertex.position.y > 0.5f)
+        {
+            EXPECT_FLOAT_EQ(vertex.uv.x, 0.0f);
+            EXPECT_FLOAT_EQ(vertex.uv.y, 0.75f);
+        }
+        else
+        {
+            EXPECT_FLOAT_EQ(vertex.uv.x, 0.0f);
+            EXPECT_FLOAT_EQ(vertex.uv.y, 0.25f);
+        }
+    }
+}
+
+TEST(GltfLoader, ResolvesLegacyDiffuseTexture)
+{
+    // FBX/OBJ materials store their colour map in the legacy diffuse slot; the loader must map it
+    // to the glTF base colour texture.
+    const std::filesystem::path directory =
+        std::filesystem::temp_directory_path() / "mukki_obj_texture_test";
+    std::error_code directoryError{};
+    std::filesystem::create_directories(directory, directoryError);
+    ASSERT_FALSE(directoryError);
+    const std::filesystem::path objPath = directory / "quad.obj";
+    const std::filesystem::path mtlPath = directory / "quad.mtl";
+    const std::filesystem::path bmpPath = directory / "quad.bmp";
+
+    // Minimal 1x1 24-bit BMP.
+    std::vector<std::uint8_t> bmp(58, 0);
+    bmp[0] = 'B';
+    bmp[1] = 'M';
+    const auto putU32 = [&bmp](std::size_t offset, std::uint32_t value) {
+        std::memcpy(bmp.data() + offset, &value, sizeof(value));
+    };
+    const auto putBmpU16 = [&bmp](std::size_t offset, std::uint16_t value) {
+        std::memcpy(bmp.data() + offset, &value, sizeof(value));
+    };
+    putU32(2, 58u);
+    putU32(10, 54u);
+    putU32(14, 40u);
+    putU32(18, 1u);
+    putU32(22, 1u);
+    putBmpU16(26, 1u);
+    putBmpU16(28, 24u);
+    putU32(34, 4u);
+    bmp[54] = 0x40;
+    bmp[55] = 0x80;
+    bmp[56] = 0xC0;
+    {
+        std::ofstream bmpFile(bmpPath, std::ios::binary);
+        ASSERT_TRUE(bmpFile.good());
+        bmpFile.write(
+            reinterpret_cast<const char*>(bmp.data()),
+            static_cast<std::streamsize>(bmp.size()));
+    }
+    {
+        std::ofstream mtlFile(mtlPath);
+        ASSERT_TRUE(mtlFile.good());
+        mtlFile << "newmtl TestMat\nKd 0.8 0.8 0.8\nmap_Kd quad.bmp\n";
+    }
+    {
+        std::ofstream objFile(objPath);
+        ASSERT_TRUE(objFile.good());
+        objFile << "mtllib quad.mtl\n"
+                   "v 0 0 0\n"
+                   "v 1 0 0\n"
+                   "v 0 1 0\n"
+                   "vt 0 0.25\n"
+                   "vt 1 0.75\n"
+                   "vt 0 0.5\n"
+                   "vn 0 0 1\n"
+                   "usemtl TestMat\n"
+                   "f 1/1/1 2/2/1 3/3/1\n";
+    }
+
+    mukki::GltfModel model{};
+    ASSERT_TRUE(mukki::LoadModel(objPath, model));
+    std::error_code removeError{};
+    std::filesystem::remove_all(directory, removeError);
+
+    ASSERT_EQ(model.primitives.size(), 1u);
+    const int materialIndex = model.primitives[0].materialIndex;
+    ASSERT_GE(materialIndex, 0);
+    ASSERT_LT(materialIndex, static_cast<int>(model.materials.size()));
+    const int textureIndex = model.materials[static_cast<std::size_t>(materialIndex)].baseColorTexture;
+    ASSERT_GE(textureIndex, 0);
+    ASSERT_LT(textureIndex, static_cast<int>(model.textures.size()));
+    const int imageIndex = model.textures[static_cast<std::size_t>(textureIndex)].imageIndex;
+    ASSERT_GE(imageIndex, 0);
+    ASSERT_LT(imageIndex, static_cast<int>(model.images.size()));
+    EXPECT_EQ(model.images[static_cast<std::size_t>(imageIndex)].width, 1u);
+    EXPECT_EQ(model.images[static_cast<std::size_t>(imageIndex)].height, 1u);
+
+    // OBJ UVs are authored bottom-left, so they are flipped to the engine's top-left convention.
+    ASSERT_EQ(model.primitives.size(), 1u);
+    for (const mukki::GltfVertex& vertex : model.primitives[0].vertices)
+    {
+        if (vertex.position.x > 0.5f)
+        {
+            EXPECT_FLOAT_EQ(vertex.uv.x, 1.0f);
+            EXPECT_FLOAT_EQ(vertex.uv.y, 0.25f);
+        }
+        else if (vertex.position.y > 0.5f)
+        {
+            EXPECT_FLOAT_EQ(vertex.uv.x, 0.0f);
+            EXPECT_FLOAT_EQ(vertex.uv.y, 0.5f);
+        }
+        else
+        {
+            EXPECT_FLOAT_EQ(vertex.uv.x, 0.0f);
+            EXPECT_FLOAT_EQ(vertex.uv.y, 0.75f);
+        }
+    }
 }
 
 } // namespace

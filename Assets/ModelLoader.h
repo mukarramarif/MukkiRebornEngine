@@ -218,7 +218,7 @@ struct GltfLoadOptions
     std::vector<std::string> nodeFilter{};
 };
 
-[[nodiscard]] bool LoadGltfModel(
+[[nodiscard]] bool LoadModel(
     const std::filesystem::path& path,
     GltfModel& model,
     const GltfLoadOptions& options = {});

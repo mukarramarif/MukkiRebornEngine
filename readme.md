@@ -35,8 +35,8 @@ echo 'export VCPKG_ROOT=$HOME/vcpkg' >> ~/.bashrc
 
 Dependencies are declared in `vcpkg.json` and installed automatically in manifest mode on the first
 configure into `build/<preset>/vcpkg_installed`. That first configure can take several minutes while
-vcpkg builds the dependencies. `tinygltf` is pinned to 2.9.3 because the 3.0.0 port hash no longer
-matches GitHub's regenerated tarball.
+vcpkg builds the dependencies. Model import uses `assimp`; its transitive dependency `kubazip` has a
+stale GitHub tarball hash, so `overlay-ports/kubazip` pins the corrected hash.
 
 Sample assets live in two submodules (about 1.7 GB and 12 MB, cloned shallow):
 
@@ -667,7 +667,7 @@ in-memory edits to `<exe>\scenes\<name>.mres`, and `Save JSON` dumps them back t
 ## Layout
 
 - `Application/` - windowing, input, keybinds, camera, ImGui styles
-- `Assets/` - asset loading (glTF via tinygltf, KTX2 planned)
+- `Assets/` - asset loading (glTF/FBX via assimp, KTX2 planned)
 - `Core/` - engine core (version, time)
 - `Physics/` - Box3D rigid body world (single threaded, fixed-step accumulator)
 - `Renderer/RHI/` - vendor-agnostic render hardware interface (device, command lists, resources)
@@ -681,7 +681,7 @@ in-memory edits to `<exe>\scenes\<name>.mres`, and `Save JSON` dumps them back t
 - `Scene/` - scene description, JSON authoring (nlohmann/json) and `MRES` bytecode
 - `Tools/` - command line tools (`mukki_scene_compiler`)
 - `ThirdParty/` - submodules (glTF sample models, glTF sample assets)
-- `overlay-ports/` - local vcpkg ports (tinygltf, box3d)
+- `overlay-ports/` - local vcpkg ports (box3d, kubazip)
 - `Utilities/` - logging, asserts, future containers and allocators
 - `Tests/` - GoogleTest unit tests
 - `Sandbox/` - sandbox executable and `Scenes/demo.scene.json`

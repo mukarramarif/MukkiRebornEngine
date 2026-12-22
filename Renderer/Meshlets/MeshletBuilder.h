@@ -6,7 +6,7 @@
 
 #include <glm/vec3.hpp>
 
-#include "Assets/GltfLoader.h"
+#include "Assets/ModelLoader.h"
 
 namespace mukki
 {

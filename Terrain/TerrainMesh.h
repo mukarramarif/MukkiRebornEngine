@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <vector>
 
-#include "Assets/GltfLoader.h"
+#include "Assets/ModelLoader.h"
 #include "Terrain/TerrainTypes.h"
 
 namespace mukki

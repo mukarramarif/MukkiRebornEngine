@@ -83,13 +83,13 @@ std::filesystem::path WriteTestGltf(const std::filesystem::path& directory)
         stream.write(reinterpret_cast<const char*>(bin.data()), static_cast<std::streamsize>(bin.size()));
     }
 
-    const auto vec3View = [](std::size_t offset) {
+    const auto vec3View = [](std::size_t offset, std::size_t count) {
         return std::string{"{\"buffer\":0,\"byteOffset\":"} + std::to_string(offset) +
-               ",\"byteLength\":36}";
+               ",\"byteLength\":" + std::to_string(count * 12u) + "}";
     };
-    const auto vec2View = [](std::size_t offset) {
+    const auto vec2View = [](std::size_t offset, std::size_t count) {
         return std::string{"{\"buffer\":0,\"byteOffset\":"} + std::to_string(offset) +
-               ",\"byteLength\":16}";
+               ",\"byteLength\":" + std::to_string(count * 8u) + "}";
     };
     const auto indexView = [](std::size_t offset, std::size_t count) {
         return std::string{"{\"buffer\":0,\"byteOffset\":"} + std::to_string(offset) +
@@ -114,9 +114,9 @@ std::filesystem::path WriteTestGltf(const std::filesystem::path& directory)
         "\"materials\":[{\"alphaMode\":\"BLEND\","
         "\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.1,0.5,0.1,1.0]}}]," +
         "\"bufferViews\":[" +
-        vec3View(trianglePositionOffset) + "," + vec3View(triangleNormalOffset) + "," +
-        vec2View(triangleUvOffset) + "," + vec3View(quadPositionOffset) + "," +
-        vec3View(quadNormalOffset) + "," + vec2View(quadUvOffset) + "," +
+        vec3View(trianglePositionOffset, 3) + "," + vec3View(triangleNormalOffset, 3) + "," +
+        vec2View(triangleUvOffset, 3) + "," + vec3View(quadPositionOffset, 4) + "," +
+        vec3View(quadNormalOffset, 4) + "," + vec2View(quadUvOffset, 4) + "," +
         indexView(triangleIndexOffset, 3) + "," + indexView(quadIndexOffset, 6) + "]," +
         "\"accessors\":[" + accessor(0, 5126, "VEC3", 3) + "," + accessor(1, 5126, "VEC3", 3) +
         "," + accessor(2, 5126, "VEC2", 3) + "," + accessor(6, 5125, "SCALAR", 3) + "," +

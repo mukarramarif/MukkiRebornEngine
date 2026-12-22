@@ -29,6 +29,7 @@ find_package(imgui CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(unofficial-spirv-reflect CONFIG REQUIRED)
 find_package(meshoptimizer CONFIG REQUIRED)
+find_package(assimp CONFIG REQUIRED)
 find_package(Threads REQUIRED)
 
 find_path(MRE_MINIAUDIO_INCLUDE_DIR NAMES miniaudio.h)
@@ -55,7 +56,6 @@ function(mre_copy_tracy_runtime target)
     )
 endfunction()
 
-find_path(MRE_TINYGLTF_INCLUDE_DIR NAMES tiny_gltf.h REQUIRED)
 find_path(MRE_STB_INCLUDE_DIR NAMES stb_image.h REQUIRED)
 
 find_program(MRE_SLANGC_EXECUTABLE
@@ -129,7 +129,7 @@ add_library(mukki_engine STATIC
     Application/UI/UiStyles.cpp
     Application/Window.cpp
     Assets/AsyncGltfLoader.cpp
-    Assets/GltfLoader.cpp
+    Assets/ModelLoader.cpp
     Assets/HdrLoader.cpp
     Core/Engine.cpp
     Core/JobSystem.cpp
@@ -189,7 +189,6 @@ add_library(mukki::engine ALIAS mukki_engine)
 
 target_include_directories(mukki_engine PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(mukki_engine SYSTEM PRIVATE
-    "${MRE_TINYGLTF_INCLUDE_DIR}"
     "${MRE_STB_INCLUDE_DIR}"
 )
 target_compile_definitions(mukki_engine PUBLIC
@@ -209,7 +208,7 @@ else()
     target_link_libraries(mukki_engine PRIVATE ${CMAKE_DL_LIBS})
 endif()
 
-target_link_libraries(mukki_engine PRIVATE nlohmann_json::nlohmann_json unofficial::spirv-reflect box3d::box3d meshoptimizer::meshoptimizer)
+target_link_libraries(mukki_engine PRIVATE nlohmann_json::nlohmann_json unofficial::spirv-reflect box3d::box3d meshoptimizer::meshoptimizer assimp::assimp)
 target_link_libraries(mukki_engine
     PUBLIC
         Vulkan::Vulkan

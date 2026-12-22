@@ -28,7 +28,7 @@ void AsyncGltfLoader::Load(const std::filesystem::path& path)
     {
         GltfLoadResult result{};
         result.path = path;
-        result.success = LoadGltfModel(path, result.model);
+        result.success = LoadModel(path, result.model);
 
         std::promise<GltfLoadResult> promise{};
         promise.set_value(std::move(result));
@@ -40,7 +40,7 @@ void AsyncGltfLoader::Load(const std::filesystem::path& path)
     m_future = m_jobSystem->Submit([path]() {
         GltfLoadResult result{};
         result.path = path;
-        result.success = LoadGltfModel(path, result.model);
+        result.success = LoadModel(path, result.model);
         return result;
     });
 }

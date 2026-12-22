@@ -1,6 +1,6 @@
 #include "Renderer/Deferred/DeferredRenderer.h"
 
-#include "Assets/GltfLoader.h"
+#include "Assets/ModelLoader.h"
 #include "Assets/HdrLoader.h"
 #include "Core/JobSystem.h"
 #include "PCG/PcgParser.h"
@@ -733,7 +733,7 @@ bool DeferredRenderer::LoadModel(const std::filesystem::path& path)
     MRE_ASSERT(m_device != nullptr, "DeferredRenderer requires a device");
 
     GltfModel model{};
-    if (!LoadGltfModel(path, model))
+    if (!mukki::LoadModel(path, model))
     {
         return false;
     }
@@ -1885,7 +1885,7 @@ std::optional<std::size_t> DeferredRenderer::LoadModelResources(
     GltfModel model{};
     GltfLoadOptions loadOptions{};
     loadOptions.nodeFilter = std::move(nodeFilter);
-    if (!LoadGltfModel(path, model, loadOptions))
+    if (!mukki::LoadModel(path, model, loadOptions))
     {
         return std::nullopt;
     }

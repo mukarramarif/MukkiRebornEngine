@@ -8,7 +8,7 @@
 
 #include <glm/mat4x4.hpp>
 
-#include "Assets/GltfLoader.h"
+#include "Assets/ModelLoader.h"
 #include "PCG/PcgCatalog.h"
 #include "PCG/PcgRewriter.h"
 
