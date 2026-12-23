@@ -3,6 +3,100 @@
     {
       "alphaMode": "opaque",
       "biomes": [
+        "forest",
+        "grassland"
+      ],
+      "bounds": {
+        "max": [
+          2.1269466876983643,
+          0.7267211079597473,
+          0.5553070902824402
+        ],
+        "min": [
+          -1.9244168996810913,
+          -0.3283522427082062,
+          -0.500821590423584
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "dead_tree_trunk_02",
+      "lodDistances": [],
+      "name": "Dead Tree Trunk 02",
+      "role": "prop",
+      "source": "dead_tree_trunk_02/gltf/1k/dead_tree_trunk_02_extracted/dead_tree_trunk_02_tier_1.gltf",
+      "variants": [
+        {
+          "id": "default",
+          "lodNodes": [
+            "dead_tree_trunk_02"
+          ],
+          "nodeFilter": [
+            "dead_tree_trunk_02"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "opaque",
+      "biomes": [
+        "forest",
+        "rock"
+      ],
+      "bounds": {
+        "max": [
+          2.2817535400390625,
+          1.283473253250122,
+          0.39897364377975464
+        ],
+        "min": [
+          -0.36030644178390503,
+          -0.015484155155718327,
+          -0.3713758885860443
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "pine_sapling_small",
+      "lodDistances": [],
+      "name": "Pine Sapling Small",
+      "role": "landmark",
+      "source": "pine_sapling_small/gltf/1k/pine_sapling_small_extracted/pine_sapling_small_tier_1.gltf",
+      "variants": [
+        {
+          "id": "VarB",
+          "lodNodes": [
+            "pine_sapling_small_VarB"
+          ],
+          "nodeFilter": [
+            "pine_sapling_small_VarB"
+          ]
+        },
+        {
+          "id": "VarA",
+          "lodNodes": [
+            "pine_sapling_small_VarA"
+          ],
+          "nodeFilter": [
+            "pine_sapling_small_VarA"
+          ]
+        },
+        {
+          "id": "VarC",
+          "lodNodes": [
+            "pine_sapling_small_VarC"
+          ],
+          "nodeFilter": [
+            "pine_sapling_small_VarC"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "opaque",
+      "biomes": [
         "grassland",
         "forest",
         "rock",
@@ -34,7 +128,85 @@
           "lodNodes": [
             "plFhY_LOD0_TIER2_000"
           ],
-          "nodeFilter": []
+          "nodeFilter": [
+            "plFhY_LOD0_TIER2_000"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "opaque",
+      "biomes": [
+        "grassland",
+        "rock"
+      ],
+      "bounds": {
+        "max": [
+          0.6341953873634338,
+          2.6736388206481934,
+          0.5023961067199707
+        ],
+        "min": [
+          -0.5470402836799622,
+          -0.04178193211555481,
+          -0.46610933542251587
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "quiver_tree_01",
+      "lodDistances": [],
+      "name": "Quiver Tree 01",
+      "role": "landmark",
+      "source": "quiver_tree_01/gltf/1k/quiver_tree_01_extracted/quiver_tree_01_tier_1.gltf",
+      "variants": [
+        {
+          "id": "default",
+          "lodNodes": [
+            "quiver_tree_01"
+          ],
+          "nodeFilter": [
+            "quiver_tree_01"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "opaque",
+      "biomes": [
+        "grassland",
+        "rock"
+      ],
+      "bounds": {
+        "max": [
+          0.3877491354942322,
+          1.4195584058761597,
+          0.44877010583877563
+        ],
+        "min": [
+          -0.48388946056365967,
+          -0.049302227795124054,
+          -0.4320497214794159
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "quiver_tree_02",
+      "lodDistances": [],
+      "name": "Quiver Tree 02",
+      "role": "landmark",
+      "source": "quiver_tree_02/gltf/1k/quiver_tree_02_extracted/quiver_tree_02_tier_1.gltf",
+      "variants": [
+        {
+          "id": "default",
+          "lodNodes": [
+            "quiver_tree_02"
+          ],
+          "nodeFilter": [
+            "quiver_tree_02"
+          ]
         }
       ]
     },
@@ -125,7 +297,9 @@
           "lodNodes": [
             "tkwwacofa_LOD0_TIER2_000"
           ],
-          "nodeFilter": []
+          "nodeFilter": [
+            "tkwwacofa_LOD0_TIER2_000"
+          ]
         }
       ]
     },
@@ -232,7 +406,9 @@
           "lodNodes": [
             "uhqffeyfa_LOD0_TIER2_000"
           ],
-          "nodeFilter": []
+          "nodeFilter": [
+            "uhqffeyfa_LOD0_TIER2_000"
+          ]
         }
       ]
     },
@@ -269,7 +445,9 @@
           "lodNodes": [
             "vctkci0fa_LOD0_TIER2_000"
           ],
-          "nodeFilter": []
+          "nodeFilter": [
+            "vctkci0fa_LOD0_TIER2_000"
+          ]
         }
       ]
     },
@@ -306,7 +484,9 @@
           "lodNodes": [
             "vdspdazqa_LOD0_TIER2_000"
           ],
-          "nodeFilter": []
+          "nodeFilter": [
+            "vdspdazqa_LOD0_TIER2_000"
+          ]
         }
       ]
     },
@@ -343,7 +523,9 @@
           "lodNodes": [
             "xgxhcjxqx_LOD0_TIER2_000"
           ],
-          "nodeFilter": []
+          "nodeFilter": [
+            "xgxhcjxqx_LOD0_TIER2_000"
+          ]
         }
       ]
     }

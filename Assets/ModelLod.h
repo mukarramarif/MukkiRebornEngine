@@ -13,9 +13,14 @@ namespace mukki
 // primitive) and compacted to only the vertices the simplification kept. `source` is expected to be
 // a merged static model (one primitive per material) so the LOD shares the base model's material
 // indices; the output leaves materials/images/textures empty and marks the primitives raster-only
-// (`rayTracing = false`) so only LOD 0 enters the ray tracing scene. Returns false when the source
-// has no geometry or nothing survived simplification.
-[[nodiscard]] bool BuildModelLod(const GltfModel& source, float ratio, GltfModel& out);
+// (`rayTracing = false`) so only LOD 0 enters the ray tracing scene. `targetError` bounds the
+// tolerated shape error (relative to the mesh extent); higher values simplify more aggressively.
+// Returns false when the source has no geometry or nothing survived simplification.
+[[nodiscard]] bool BuildModelLod(
+    const GltfModel& source,
+    float ratio,
+    GltfModel& out,
+    float targetError = 0.02f);
 
 // Picks the active static LOD for a camera distance. `distancesMeters[i]` is the distance at which
 // LOD i+1 becomes active; the LOD count is `distancesMeters.size() + 1`. `hysteresis` biases the

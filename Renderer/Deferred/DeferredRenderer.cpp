@@ -937,9 +937,11 @@ void DeferredRenderer::ApplyDecorations(PcgDecorationModels& models)
     // primitive); landmarks also get simplified static LODs selected per instance by distance.
     ModelLodRequest propRequest{};
     propRequest.mergePrimitives = true;
+    propRequest.maxBaseTriangles = 8000u;
     ModelLodRequest landmarkRequest{};
     landmarkRequest.mergePrimitives = true;
     landmarkRequest.minTriangles = 512;
+    landmarkRequest.maxBaseTriangles = 16000u;
     landmarkRequest.ratios = {0.45f, 0.18f, 0.08f};
     landmarkRequest.distancesMeters = {180.0f, 600.0f, 1400.0f};
 
@@ -2008,8 +2010,9 @@ std::optional<std::size_t> DeferredRenderer::LoadModelResources(
         key += '\x1f' + name;
     }
     const bool hasLods = lodRequest != nullptr && !lodRequest->ratios.empty();
+    const bool hasBaseCap = lodRequest != nullptr && lodRequest->maxBaseTriangles > 0u;
     const bool mergePrimitives =
-        (lodRequest != nullptr && lodRequest->mergePrimitives) || hasLods;
+        (lodRequest != nullptr && lodRequest->mergePrimitives) || hasLods || hasBaseCap;
     if (mergePrimitives)
     {
         key += "\x1emerge";
@@ -2027,6 +2030,10 @@ std::optional<std::size_t> DeferredRenderer::LoadModelResources(
             key += ',' + std::to_string(distance);
         }
     }
+    if (hasBaseCap)
+    {
+        key += std::string{"\x1e"} + "cap" + std::to_string(lodRequest->maxBaseTriangles);
+    }
 
     if (const auto existing = m_modelCache.find(key); existing != m_modelCache.end())
     {
@@ -2042,6 +2049,31 @@ std::optional<std::size_t> DeferredRenderer::LoadModelResources(
         return std::nullopt;
     }
 
+    // Heavy source assets (high-resolution tree scans) are simplified once at load so the base
+    // geometry itself is affordable across hundreds of instances. Materials/textures stay intact.
+    if (hasBaseCap && model.skins.empty() && model.animations.empty() &&
+        model.triangleCount > lodRequest->maxBaseTriangles)
+    {
+        const float ratio = static_cast<float>(lodRequest->maxBaseTriangles) /
+                            static_cast<float>(model.triangleCount);
+        GltfModel simplified{};
+        if (BuildModelLod(model, ratio, simplified, 0.08f))
+        {
+            model.primitives = std::move(simplified.primitives);
+            model.meshPrimitives = std::move(simplified.meshPrimitives);
+            model.nodes = std::move(simplified.nodes);
+            model.rootNodes = std::move(simplified.rootNodes);
+            model.minBounds = simplified.minBounds;
+            model.maxBounds = simplified.maxBounds;
+            model.vertexCount = simplified.vertexCount;
+            model.triangleCount = simplified.triangleCount;
+            for (GltfPrimitive& primitive : model.primitives)
+            {
+                primitive.rayTracing = true; // LOD 0 stays in the traced scene
+            }
+        }
+    }
+
     // Static LODs for heavy props/landmarks: the merged model is simplified with meshoptimizer
     // once per asset and cached with it.
     std::vector<ModelLodUpload> lodUploads{};
@@ -2050,15 +2082,35 @@ std::optional<std::size_t> DeferredRenderer::LoadModelResources(
     {
         const std::size_t lodCount =
             std::min(lodRequest->ratios.size(), lodRequest->distancesMeters.size());
+        // The tolerated shape error grows with each LOD: foliage cards and thin trunks otherwise
+        // hit the error bound long before the triangle ratio is reached and every LOD stays fat.
+        constexpr float kLodErrors[] = {0.04f, 0.10f, 0.25f};
         for (std::size_t lod = 0; lod < lodCount && lod + 1u < kMaxStaticLods; ++lod)
         {
             ModelLodUpload upload{};
-            if (BuildModelLod(model, lodRequest->ratios[lod], upload.model))
+            const float targetError = kLodErrors[std::min<std::size_t>(lod, 2u)];
+            if (BuildModelLod(
+                    model,
+                    lodRequest->ratios[lod],
+                    upload.model,
+                    targetError))
             {
                 upload.distanceMeters = lodRequest->distancesMeters[lod];
                 lodUploads.push_back(std::move(upload));
             }
         }
+    }
+
+    if (hasLods || hasBaseCap)
+    {
+        std::string summary = std::to_string(model.triangleCount) + " tris";
+        for (std::size_t lod = 0; lod < lodUploads.size(); ++lod)
+        {
+            summary += ", LOD" + std::to_string(lod + 1u) + " " +
+                       std::to_string(lodUploads[lod].model.triangleCount) + " tris @" +
+                       std::to_string(static_cast<int>(lodUploads[lod].distanceMeters)) + "m";
+        }
+        MRE_INFO("Model '{}' static prep: {}", PathToUtf8(path.filename()), summary);
     }
 
     const std::optional<std::size_t> modelIndex = UploadModel(path, model, fitMode, lodUploads);

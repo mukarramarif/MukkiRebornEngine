@@ -10,7 +10,7 @@
 namespace mukki
 {
 
-bool BuildModelLod(const GltfModel& source, float ratio, GltfModel& out)
+bool BuildModelLod(const GltfModel& source, float ratio, GltfModel& out, float targetError)
 {
     out = GltfModel{};
     out.minBounds = glm::vec3{std::numeric_limits<float>::max()};
@@ -48,7 +48,7 @@ bool BuildModelLod(const GltfModel& source, float ratio, GltfModel& out)
                 primitive.vertices.size(),
                 sizeof(GltfVertex),
                 targetIndices,
-                0.02f,
+                std::max(targetError, 0.0f),
                 0u);
         }
 

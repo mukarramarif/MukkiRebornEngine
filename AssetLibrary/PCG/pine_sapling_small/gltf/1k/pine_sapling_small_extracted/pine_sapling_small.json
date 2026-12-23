@@ -1,0 +1,14 @@
+{
+  "id": "pine_sapling_small",
+  "name": "Pine Sapling Small",
+  "categories": [
+    "nature",
+    "trees"
+  ],
+  "semanticTags": {
+    "environment": [
+      "taiga biome"
+    ],
+    "maxSize": 12.0
+  }
+}

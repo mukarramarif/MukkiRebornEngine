@@ -128,8 +128,9 @@ TEST(PcgCatalog, ImportsTheAssetLibrary)
     PcgCatalog catalog{};
     std::string error{};
     ASSERT_TRUE(ImportPcgCatalog(assetRoot, catalog, error)) << error;
-    // 7 metadata-driven Poly Haven assets plus the two plain scene.gltf exports (tree, tree2).
-    ASSERT_EQ(catalog.assets.size(), 9u);
+    // 11 metadata-driven Poly Haven assets (the original 7 plus the added tree pack) plus the two
+    // plain scene.gltf exports (tree, tree2).
+    ASSERT_EQ(catalog.assets.size(), 13u);
 
     const PcgAsset* treeRibbon = FindPcgAsset(catalog, "tree");
     ASSERT_NE(treeRibbon, nullptr);
@@ -161,6 +162,28 @@ TEST(PcgCatalog, ImportsTheAssetLibrary)
     }
     EXPECT_GT(grass->Size().x, 0.0f);
     EXPECT_GT(grass->Size().y, 0.0f);
+
+    // Poly Haven tree pack: multi-variant exports keep each variant's subtree through nodeFilter
+    // (the loader's split `_meshN` children belong to the same variant).
+    const PcgAsset* pine = FindPcgAsset(catalog, "pine_sapling_small");
+    ASSERT_NE(pine, nullptr);
+    EXPECT_EQ(pine->role, "landmark");
+    ASSERT_EQ(pine->variants.size(), 3u);
+    for (const PcgAssetVariant& variant : pine->variants)
+    {
+        ASSERT_EQ(variant.lodNodes.size(), 1u) << variant.id;
+        ASSERT_EQ(variant.nodeFilter.size(), 1u) << variant.id;
+        EXPECT_EQ(variant.nodeFilter[0], variant.lodNodes[0]) << variant.id;
+    }
+    const PcgAsset* quiver = FindPcgAsset(catalog, "quiver_tree_01");
+    ASSERT_NE(quiver, nullptr);
+    EXPECT_EQ(quiver->role, "landmark");
+    ASSERT_EQ(quiver->variants.size(), 1u);
+    ASSERT_EQ(quiver->variants[0].nodeFilter.size(), 1u);
+    EXPECT_EQ(quiver->variants[0].nodeFilter[0], "quiver_tree_01");
+    const PcgAsset* deadTrunk = FindPcgAsset(catalog, "dead_tree_trunk_02");
+    ASSERT_NE(deadTrunk, nullptr);
+    EXPECT_EQ(deadTrunk->role, "prop");
 
     for (const PcgAsset& asset : catalog.assets)
     {

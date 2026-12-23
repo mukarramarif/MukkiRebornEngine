@@ -80,6 +80,10 @@ struct ModelLodRequest
     std::vector<float> ratios{};
     std::vector<float> distancesMeters{};
     std::uint64_t minTriangles = 2000;
+    // Simplifies the merged base geometry before upload when the source is heavier than this
+    // (0 = no cap). High-resolution scans (Poly Haven trees are 300k-400k triangles) are reduced
+    // once at load so LOD 0 itself is renderable across a dense forest.
+    std::uint32_t maxBaseTriangles = 0;
 };
 
 struct SceneUniform

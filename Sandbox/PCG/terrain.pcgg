@@ -20,7 +20,19 @@ rule ForestVegetation : patch {
     # instance scale brings it down to ~16-32 m.
     t: scatter(host, spacing = 8 m .. 13 m, jitter = 0.5)
     forest: asset(tree2, source = t, scale = 0.05 .. 0.10, yaw = random, sink = 0.4 m,
-                  limit = 2400, collision = false)
+                  limit = 1500, collision = false)
+
+    # Conifers (pine_sapling_small, three 1.3 m sapling variants scaled to ~5-10 m) mixed
+    # into the maples so the forest reads as mixed woodland from the air.
+    p: scatter(host, spacing = 9 m .. 14 m, jitter = 0.5)
+    pines: asset(pine_sapling_small, source = p, variant = { VarA: 1, VarB: 1, VarC: 1 },
+                 scale = 4.0 .. 8.0, yaw = random, align = 0.15, sink = 0.15 m,
+                 limit = 700, collision = false)
+
+    # Fallen dead trunks (dead_tree_trunk_02) scattered sparsely through the forest floor.
+    d: scatter(host, spacing = 26 m .. 44 m, jitter = 0.5)
+    logs: asset(dead_tree_trunk_02, source = d, scale = 0.7 .. 1.5, yaw = random, align = 0.7,
+                sink = 0.15 m, limit = 200, collision = false)
 
     # Groundcover grass clumps merged into world-space batches per cell.
     g: scatter(host, spacing = 1.8 m .. 3.2 m)
@@ -34,6 +46,8 @@ rule ForestVegetation : patch {
                   limit = 2, castShadows = false, gi = false)
 
     edge t -spawns-> forest
+    edge p -spawns-> pines
+    edge d -spawns-> logs
     edge g -spawns-> clumps
     edge r -spawns-> ribbon
   }
@@ -51,7 +65,16 @@ rule MeadowVegetation : patch {
   replace {
     t: scatter(host, spacing = 18 m .. 32 m, jitter = 0.6)
     tree: asset(tree2, source = t, scale = 0.05 .. 0.09, yaw = random, sink = 0.4 m,
-                limit = 500, collision = false)
+                limit = 400, collision = false)
+
+    # Dry-zone quiver trees (quiver_tree_01 tall, quiver_tree_02 small) dotted over the
+    # meadow edges so the grassland has silhouette variety beyond the maples.
+    q: scatter(host, spacing = 22 m .. 36 m, jitter = 0.5)
+    quiver: asset(quiver_tree_01, source = q, scale = 1.8 .. 3.2, yaw = random, align = 0.3,
+                  sink = 0.08 m, limit = 120, collision = false)
+    s: scatter(host, spacing = 16 m .. 28 m, jitter = 0.5)
+    shrub: asset(quiver_tree_02, source = s, scale = 2.0 .. 4.0, yaw = random, align = 0.3,
+                 sink = 0.05 m, limit = 120, collision = false)
 
     g: scatter(host, spacing = 2.0 m .. 3.6 m)
     clumps: asset(rbdoo, source = g, variant = { VarA: 1, VarB: 1, VarC: 1 },
@@ -59,6 +82,8 @@ rule MeadowVegetation : patch {
                   limit = 60000, castShadows = false, gi = false, collision = false)
 
     edge t -spawns-> tree
+    edge q -spawns-> quiver
+    edge s -spawns-> shrub
     edge g -spawns-> clumps
   }
 }

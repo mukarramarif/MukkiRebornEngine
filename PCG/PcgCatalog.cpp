@@ -51,6 +51,11 @@ void AppendBiomesForEnvironment(const std::string& environment, std::vector<std:
         appendUnique("rock");
         appendUnique("snow");
     }
+    else if (environment == "desert biome")
+    {
+        appendUnique("grassland");
+        appendUnique("rock");
+    }
     else if (environment == "rural")
     {
         appendUnique("grassland");
@@ -84,6 +89,27 @@ bool ParseNodeName(
             lod = static_cast<std::uint32_t>(std::stoul(base.substr(digitStart, digitEnd - digitStart)));
         }
         base.resize(lodPos);
+    }
+
+    // The model loader splits multi-primitive mesh nodes into "<name>" plus "<name>_meshN"
+    // children; both belong to the same variant/LOD group, and the node filter keeps the main
+    // node's subtree so the split geometry travels with it.
+    const std::size_t meshPos = base.rfind("_mesh");
+    if (meshPos != std::string::npos && meshPos + 5u < base.size())
+    {
+        bool digits = true;
+        for (std::size_t index = meshPos + 5u; index < base.size(); ++index)
+        {
+            if (!std::isdigit(static_cast<unsigned char>(base[index])))
+            {
+                digits = false;
+                break;
+            }
+        }
+        if (digits)
+        {
+            base.resize(meshPos);
+        }
     }
 
     const std::size_t varPos = base.find("_Var");
@@ -476,7 +502,11 @@ bool ImportPcgCatalog(
             {
                 lodNodes.resize(lod + 1u);
             }
-            lodNodes[lod] = node.name;
+            // Prefer the main node over its split "_meshN" children (shorter name wins).
+            if (lodNodes[lod].empty() || node.name.size() < lodNodes[lod].size())
+            {
+                lodNodes[lod] = node.name;
+            }
         }
 
         for (PcgAssetVariant& variant : variants)
@@ -539,6 +569,24 @@ bool ImportPcgCatalog(
         const float maxSizeMeters = semanticTags.value("maxSize", 0.0f);
         const Json categories = metadata.value("categories", Json::array());
         const bool isPlant = [&categories, &id]() {
+            bool tree = id.find("tree") != std::string::npos || id.find("pine") != std::string::npos ||
+                        id.find("fir") != std::string::npos;
+            for (const Json& category : categories)
+            {
+                if (!category.is_string())
+                {
+                    continue;
+                }
+                const std::string text = category.get<std::string>();
+                if (text.find("tree") != std::string::npos)
+                {
+                    tree = true;
+                }
+            }
+            if (tree)
+            {
+                return false; // trees are landmarks/props even when tagged as plants
+            }
             for (const Json& category : categories)
             {
                 if (!category.is_string())
@@ -554,6 +602,18 @@ bool ImportPcgCatalog(
             return id.find("grass") != std::string::npos;
         }();
         asset.role = isPlant ? "groundcover" : (maxSizeMeters >= 8.0f ? "landmark" : "prop");
+        // Props/landmarks load one variant at a time: keep the variant's LOD 0 subtree when the
+        // source glTF packs several variants into one file (Poly Haven tree packs).
+        if (asset.role != "groundcover")
+        {
+            for (PcgAssetVariant& variant : variants)
+            {
+                if (variant.nodeFilter.empty() && !variant.lodNodes.empty())
+                {
+                    variant.nodeFilter.push_back(variant.lodNodes.front());
+                }
+            }
+        }
         asset.collision = asset.role != "groundcover";
         asset.castShadows = asset.role != "groundcover";
         asset.gi = asset.role != "groundcover";

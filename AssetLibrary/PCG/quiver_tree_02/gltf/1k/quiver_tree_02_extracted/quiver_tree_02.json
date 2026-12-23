@@ -1,0 +1,14 @@
+{
+  "id": "quiver_tree_02",
+  "name": "Quiver Tree 02",
+  "categories": [
+    "nature",
+    "trees"
+  ],
+  "semanticTags": {
+    "environment": [
+      "desert biome"
+    ],
+    "maxSize": 10.0
+  }
+}
