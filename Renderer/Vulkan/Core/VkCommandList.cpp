@@ -420,6 +420,10 @@ void VkCommandList::EndRendering()
 
     m_commandBuffer.endRendering();
 
+    // Compute passes (GI, reflections, water, SSS) read these attachments right after the scope
+    // ends, so the barrier must cover compute as well as fragment shader reads.
+    const vk::PipelineStageFlags2 shaderReadStages =
+        vk::PipelineStageFlagBits2::eFragmentShader | vk::PipelineStageFlagBits2::eComputeShader;
     for (const VkTexture* texture : m_renderingColorTextures)
     {
         const vk::ImageMemoryBarrier2 barrier = MakeImageBarrier(
@@ -429,7 +433,7 @@ void VkCommandList::EndRendering()
             vk::ImageAspectFlagBits::eColor,
             vk::PipelineStageFlagBits2::eColorAttachmentOutput,
             vk::AccessFlagBits2::eColorAttachmentWrite,
-            vk::PipelineStageFlagBits2::eFragmentShader,
+            shaderReadStages,
             vk::AccessFlagBits2::eShaderSampledRead,
             texture->GetArrayLayers());
         m_commandBuffer.pipelineBarrier2(vk::DependencyInfo{}.setImageMemoryBarriers(barrier));
@@ -445,7 +449,7 @@ void VkCommandList::EndRendering()
             vk::ImageAspectFlagBits::eDepth,
             vk::PipelineStageFlagBits2::eEarlyFragmentTests | vk::PipelineStageFlagBits2::eLateFragmentTests,
             vk::AccessFlagBits2::eDepthStencilAttachmentWrite,
-            vk::PipelineStageFlagBits2::eFragmentShader,
+            shaderReadStages,
             vk::AccessFlagBits2::eShaderSampledRead,
             m_renderingDepthTexture->GetArrayLayers());
         m_commandBuffer.pipelineBarrier2(vk::DependencyInfo{}.setImageMemoryBarriers(barrier));

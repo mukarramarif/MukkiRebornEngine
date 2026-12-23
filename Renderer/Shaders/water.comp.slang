@@ -225,6 +225,7 @@ bool TraceScreenSpaceReflection(
     float3 origin,
     float3 direction,
     float maxDistance,
+    float rejectBelowY,
     out float3 outColor,
     out float outConfidence)
 {
@@ -273,6 +274,15 @@ bool TraceScreenSpaceReflection(
 
         const float4 sceneClip = mul(gScene.inverseViewProjection, float4(ndc, depth, 1.0));
         const float3 scenePosition = sceneClip.xyz / max(sceneClip.w, 1e-6);
+        // Underwater geometry (the submerged lake bed) is not a valid reflection target for a
+        // surface above the water plane: the G-buffer has no water surface, so the march would
+        // otherwise report false hits on the bed and smear its colour/lighting into the water.
+        if (scenePosition.y < rejectBelowY)
+        {
+            previousT = t;
+            previousDelta = -1.0;
+            continue;
+        }
         const float sceneDepth = -mul(gScene.view, float4(scenePosition, 1.0)).z;
         const float rayDepth = -mul(gScene.view, float4(P, 1.0)).z;
         const float delta = rayDepth - sceneDepth;
@@ -312,6 +322,21 @@ bool TraceScreenSpaceReflection(
                 hitClip.xy / max(hitClip.w, 1e-4) * 0.5 + 0.5,
                 float2(0.0),
                 float2(1.0));
+            const int2 hitPixel = clamp(
+                int2(float2(hitUv) * screenSize),
+                int2(0, 0),
+                screenMax);
+            const float hitDepth = gDepth.Load(int3(hitPixel, 0)).r;
+            const float4 hitWorldClip = mul(
+                gScene.inverseViewProjection,
+                float4(hitUv * 2.0 - 1.0, hitDepth, 1.0));
+            const float3 hitWorld = hitWorldClip.xyz / max(hitWorldClip.w, 1e-6);
+            if (hitWorld.y < rejectBelowY)
+            {
+                previousT = t;
+                previousDelta = -1.0;
+                continue;
+            }
             const float2 edge = min(hitUv, 1.0 - hitUv);
             const float edgeFade = saturate(min(edge.x, edge.y) * 10.0);
             const float distanceFade = saturate(1.0 - hi / maxDistance);
@@ -590,6 +615,7 @@ float3 EvaluateWaterColor(
             waterPosition + normal * 0.05,
             reflectionDirection,
             600.0,
+            gWater.levelBounds.x - 0.02,
             ssrColor,
             ssrConfidence))
     {
@@ -599,17 +625,35 @@ float3 EvaluateWaterColor(
         reflection = lerp(reflection, ssrColor, ssrConfidence);
     }
 
-    // Refraction: small screen-space offset from the surface normal, scaled by the local depth.
-    // Reject offset samples that land on foreground geometry above the water.
+    // Refraction: a small screen-space offset from the wave normal, scaled by the local depth and
+    // faded with the pixel footprint. The offset is deliberately bounded to a few percent of the
+    // screen: scaling it by the full water depth (tens of metres) pushed samples far outside the
+    // local surface and pulled sky, clouds and distant hills into the water as blocky artifacts.
+    const float refractionDepthScale = saturate(verticalDepth / 4.0);
+    const float refractionFade = detailFade * saturate(1.0 - cameraDistance / 900.0);
     const float2 offset =
-        normal.xz * (refractionStrength * 0.08 * min(max(verticalDepth, 0.0), 25.0));
+        normal.xz * (refractionStrength * 0.025 * refractionDepthScale * refractionFade);
     float2 refractedUv = clamp(uv + offset, float2(0.001, 0.001), float2(0.999, 0.999));
     const int2 refractedPixel = clamp(
         int2(refractedUv * gScene.screenSize.xy),
         int2(0, 0),
         int2(gScene.screenSize.xy) - 1);
     const float refractedDepth = gDepth.Load(int3(refractedPixel, 0)).r;
-    if (refractedDepth < sceneDepth - 0.0002)
+    bool refractedValid = refractedDepth > 0.0 && refractedDepth < 1.0;
+    if (refractedValid)
+    {
+        const float2 refractedNdc =
+            (float2(refractedPixel) + 0.5) / gScene.screenSize.xy * 2.0 - 1.0;
+        const float4 refractedClip =
+            mul(gScene.inverseViewProjection, float4(refractedNdc, refractedDepth, 1.0));
+        const float3 refractedWorld = refractedClip.xyz / max(refractedClip.w, 1e-6);
+        // The G-buffer below the water surface only holds the lake bed: reject samples that land
+        // on sky, hills, trees or any surface above the water plane, and foreground geometry that
+        // sits closer than the water bed.
+        refractedValid = refractedWorld.y < gWater.levelBounds.x - 0.02 &&
+                         refractedDepth >= sceneDepth - 0.002;
+    }
+    if (!refractedValid)
     {
         refractedUv = uv;
     }
@@ -721,6 +765,7 @@ float3 ShadeUnderwaterSurface(float3 ray, float3 surfacePosition, float surfaceD
                 surfacePosition - normal * 0.05,
                 reflectedDirection,
                 150.0,
+                -1.0e9,
                 ssrColor,
                 ssrConfidence))
         {
