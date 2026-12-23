@@ -472,11 +472,19 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   every shadow view and `gi == false` keeps it out of the TLAS (no GI/reflection/RT-shadow
   contribution), so the 200k grass tufts no longer pay shadow or trace cost (the merged
   groundcover instance aggregates the flags with an OR). The renderer's `kMaxObjectData` is 32768
-  and `rhi::kMaxBindlessBuffers` 16384 to fit the dense batches plus tree props. Follow-ups:
-  per-cell distance LOD selection (`TerrainLodForDistance`), static prop colliders.
-  `Sandbox/Scenes/terrain.scene.json` runs the demo grammar with ~212k instances (200k grass
-  tufts in 2.5k merged batches, rocks, snow, mounds, 40 sugar maples and two forest-ribbon
-  landmarks); `BuildDecorationModels` and the scene decoration result release easily rebuilt
+  and `rhi::kMaxBindlessBuffers` 16384 to fit the dense batches plus tree props. Static props are
+  uploaded with `GltfLoadOptions::mergeStaticPrimitives` (baked node transforms, one primitive per
+  material; the sugar maple drops from 110 draw items to 1) and landmarks additionally request
+  static LODs (`ModelLodRequest` in `LoadModelResources`): `Assets/ModelLod.cpp` simplifies the
+  merged model three times with meshoptimizer (`BuildModelLod`; LOD primitive `rayTracing = false`
+  so only LOD 0 joins the TLAS), `UploadModel` shares LOD 0's materials for the extra draw item
+  lists (`ModelResources::lodDrawItems`/`lodDistances`), and `AddModelInstance` adds hidden copies
+  per instance that `UpdateStaticLods` toggles by camera distance through `StaticLodForDistance`
+  (hysteresis; LOD copies render through the same meshlet/mesh-shader and frustum/shadow culling
+  as LOD 0). Follow-ups: per-cell groundcover LOD selection, static prop colliders.
+  `Sandbox/Scenes/terrain.scene.json` runs the demo grammar with ~135k instances (120k grass
+  tufts in ~2.4k merged batches, rocks, snow, mounds, ~2.9k sugar maples with LODs and two
+  forest-ribbon landmarks); `BuildDecorationModels` and the scene decoration result release easily rebuilt
   data (the instance list) after batching and `LoadScene` catches `std::bad_alloc` so a dense
   run degrades to no decorations instead of crashing.
 - Image based lighting: `Renderer/Lighting/Environment.h/.cpp` defines a parametric gradient sky

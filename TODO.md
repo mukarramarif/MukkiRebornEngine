@@ -39,16 +39,16 @@ the remaining phases are:
 Goal: a map that reads as densely vegetated while holding a 30 ms frame budget, with per-instance
 LODs driven through mesh shaders (meshlets) and CPU/GPU culling.
 
-- [ ] **Tree LOD pipeline.** Generate simplified static LOD levels (meshoptimizer
+- [x] **Tree LOD pipeline.** Generate simplified static LOD levels (meshoptimizer
       `meshopt_simplify`) for prop/landmark assets at load and switch them per instance by camera
       distance (hysteresis), keeping LOD0 as the only TLAS member.
-- [ ] **Draw item reduction for props.** Merge static node primitives by material (baked node
+- [x] **Draw item reduction for props.** Merge static node primitives by material (baked node
       transforms) before upload so multi-node exports (e.g. the sugar maple) stop costing one draw
       item per node primitive.
-- [ ] **Dense forest grammar.** Scatter the sugar maple and forest ribbon over all eligible forest
+- [x] **Dense forest grammar.** Scatter the sugar maple and forest ribbon over all eligible forest
       patches with high limits, and add a baseline groundcover-grass rule using the catalog clump
       asset so merged groundcover batches are populated.
-- [ ] **Grass density and tiers.** Stream tighter, denser grass patches around the camera with a
+- [x] **Grass density and tiers.** Stream tighter, denser grass patches around the camera with a
       sharper distance LOD curve (full near, thinned and widened mid/far), keeping patch culling
       (frustum + distance + biome/slope) and the per-tier mesh dispatch inside the frame budget.
 - [ ] **Per-cell groundcover LOD.** Pick the catalog LOD node per groundcover cell by camera

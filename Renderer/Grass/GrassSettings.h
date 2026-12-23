@@ -16,19 +16,21 @@ namespace mukki
 struct GrassSettings
 {
     bool enabled = true;
-    float patchSpacingMeters = 4.0f;   // world grid step between patch centres
-    float patchRadiusMeters = 3.0f;    // blade scatter radius inside one patch
+    // 2 m patches with 32 blades each give ~8 blades/m^2 in the full-detail near field; the cull
+    // pass streams the whole grid around the camera and thins the blade count with distance.
+    float patchSpacingMeters = 2.0f;   // world grid step between patch centres
+    float patchRadiusMeters = 1.0f;    // blade scatter radius inside one patch
     float bladeHeightMeters = 0.65f;   // mean blade height (varied per patch)
-    float bladeWidthMeters = 0.035f;   // half width of a fully detailed blade
+    float bladeWidthMeters = 0.03f;    // half width of a fully detailed blade
     // Patches farther than this from the camera are culled. The grid always covers this radius
     // around the camera, so grass follows the viewer without a fixed coverage area.
-    float endDistanceMeters = 130.0f;
+    float endDistanceMeters = 150.0f;
     // Fraction of endDistance where the per-patch blade count starts thinning toward 2 blades.
-    float lodStartFraction = 0.35f;
+    float lodStartFraction = 0.3f;
     // Blades are grouped into this many tufts per patch. `clumpRadiusScale` sets the tuft radius
     // relative to the patch radius, so smaller values cluster the blades together more tightly.
-    std::uint32_t clumpsPerPatch = 3u;
-    float clumpRadiusScale = 0.35f;
+    std::uint32_t clumpsPerPatch = 4u;
+    float clumpRadiusScale = 0.38f;
     float windStrength = 0.18f;
     float windSpeed = 1.0f;
     float windDirectionRadians = 0.6f;
