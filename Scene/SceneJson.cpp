@@ -667,6 +667,7 @@ bool ReadWater(const Json& node, SceneWater& water, std::string& error)
             [&] { return ReadFloat(*it, "waveAmplitude", settings.waveAmplitude, error); },
             [&] { return ReadFloat(*it, "waveChoppiness", settings.waveChoppiness, error); },
             [&] { return ReadFloat(*it, "detailNormalStrength", settings.detailNormalStrength, error); },
+            [&] { return ReadBool(*it, "spectralWavesEnabled", settings.spectralWavesEnabled, error); },
             [&] { return ReadFloat(*it, "roughness", settings.roughness, error); },
             [&] { return ReadFloat(*it, "reflectionStrength", settings.reflectionStrength, error); },
             [&] { return ReadFloat(*it, "refractionStrength", settings.refractionStrength, error); },
@@ -1186,6 +1187,7 @@ std::string SceneJson::Serialize(const SceneDescription& scene)
         waterNode["waveAmplitude"] = water.waveAmplitude;
         waterNode["waveChoppiness"] = water.waveChoppiness;
         waterNode["detailNormalStrength"] = water.detailNormalStrength;
+        waterNode["spectralWavesEnabled"] = water.spectralWavesEnabled;
         waterNode["roughness"] = water.roughness;
         waterNode["reflectionStrength"] = water.reflectionStrength;
         waterNode["refractionStrength"] = water.refractionStrength;

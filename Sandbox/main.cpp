@@ -2854,6 +2854,12 @@ private:
         }
 
         ImGui::SeparatorText("Waves");
+        changed |= ImGui::Checkbox("Spectral waves (FFT)", &water.spectralWavesEnabled);
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip(
+                "Samples a spectral FFT wind-sea height/slope/foam field for near and mid range waves.");
+        }
         changed |= ImGui::SliderFloat("Wind direction (deg)", &water.windDirectionDegrees, 0.0f, 360.0f, "%.0f");
         changed |= ImGui::SliderFloat("Wind speed", &water.windSpeed, 0.0f, 10.0f, "%.2f");
         changed |= ImGui::SliderFloat("Wave scale", &water.waveScale, 0.01f, 0.5f, "%.3f");

@@ -196,6 +196,7 @@ TEST(WaterScene, JsonRoundTrip)
     scene.water.settings.surfaceOffsetMeters = 2.5f;
     scene.water.settings.surfaceOpacity = 0.4f;
     scene.water.settings.underwaterFogDensity = 1.8f;
+    scene.water.settings.spectralWavesEnabled = false;
 
     const std::string text = mukki::SceneJson::Serialize(scene);
     mukki::SceneDescription parsed{};
@@ -215,6 +216,7 @@ TEST(WaterScene, JsonRoundTrip)
     EXPECT_FLOAT_EQ(water.causticStrength, 1.7f);
     EXPECT_FLOAT_EQ(water.surfaceOpacity, 0.4f);
     EXPECT_FLOAT_EQ(water.underwaterFogDensity, 1.8f);
+    EXPECT_FALSE(water.spectralWavesEnabled);
 }
 
 TEST(WaterScene, BinaryRoundTrip)
@@ -225,6 +227,7 @@ TEST(WaterScene, BinaryRoundTrip)
     scene.water.settings.surfaceOffsetMeters = 3.25f;
     scene.water.settings.surfaceOpacity = 0.55f;
     scene.water.settings.underwaterFogDensity = 2.25f;
+    scene.water.settings.spectralWavesEnabled = false;
 
     const std::vector<std::byte> data = mukki::SceneBinary::Encode(scene);
     mukki::SceneDescription parsed{};
@@ -242,6 +245,7 @@ TEST(WaterScene, BinaryRoundTrip)
     EXPECT_FLOAT_EQ(water.ior, 1.333f);
     EXPECT_FLOAT_EQ(water.surfaceOpacity, 0.55f);
     EXPECT_FLOAT_EQ(water.underwaterFogDensity, 2.25f);
+    EXPECT_FALSE(water.spectralWavesEnabled);
 }
 
 TEST(WaterScene, AbsentWaterBlockDefaultsToDisabled)

@@ -68,6 +68,8 @@ struct CloudShadowUniform
 [[vk::binding(11, 0)]] Texture2D<float> gCloudShadowMap;
 [[vk::binding(12, 0)]] SamplerState gCloudSampler;
 [[vk::binding(13, 0)]] Texture2D<float> gRtSunShadow;
+[[vk::binding(14, 0)]] StructuredBuffer<float2> gOceanHeightFoam;
+[[vk::binding(15, 0)]] StructuredBuffer<float2> gOceanSlopes;
 
 [[vk::binding(0, 1)]] Texture2D gTextures[];
 [[vk::binding(1, 1)]] SamplerState gSamplers[16];
@@ -111,6 +113,49 @@ bool WaterPointIsInsideFootprint(float2 xz)
     return xz.x >= minXz.x && xz.x <= maxXz.x && xz.y >= minXz.y && xz.y <= maxXz.y;
 }
 
+// Wrapped bilinear lookup into the spectral FFT ocean patch. The patch tiles over the world; the
+// returned height is in metres relative to the mean water level, slope is (dh/dx, dh/dz) and foam
+// is the whitecap coverage from the displacement Jacobian. Returns false when the spectral field
+// is disabled.
+bool WaterOceanSample(float2 xz, out float height, out float2 slope, out float foam)
+{
+    height = 0.0;
+    slope = float2(0.0, 0.0);
+    foam = 0.0;
+    const float size = gWater.oceanParams.x;
+    const float resolution = gWater.oceanParams.z;
+    if (gWater.oceanParams.w < 0.5 || size <= 0.0 || resolution < 2.0)
+    {
+        return false;
+    }
+
+    const float2 tile = frac(xz / size + 0.5) * resolution;
+    const int2 base = int2(floor(tile));
+    const float2 t = tile - float2(base);
+    const int res = int(resolution);
+    const int wrappedX = ((base.x % res) + res) % res;
+    const int wrappedZ = ((base.y % res) + res) % res;
+    const uint side = uint(res);
+    const uint x0 = uint(wrappedX);
+    const uint z0 = uint(wrappedZ);
+    const uint x1 = (x0 + 1u) % side;
+    const uint z1 = (z0 + 1u) % side;
+
+    const float2 h00 = gOceanHeightFoam[z0 * side + x0];
+    const float2 h10 = gOceanHeightFoam[z0 * side + x1];
+    const float2 h01 = gOceanHeightFoam[z1 * side + x0];
+    const float2 h11 = gOceanHeightFoam[z1 * side + x1];
+    const float2 s00 = gOceanSlopes[z0 * side + x0];
+    const float2 s10 = gOceanSlopes[z0 * side + x1];
+    const float2 s01 = gOceanSlopes[z1 * side + x0];
+    const float2 s11 = gOceanSlopes[z1 * side + x1];
+    const float2 heightFoam = lerp(lerp(h00, h10, t.x), lerp(h01, h11, t.x), t.y);
+    height = heightFoam.x;
+    foam = saturate(heightFoam.y);
+    slope = lerp(lerp(s00, s10, t.x), lerp(s01, s11, t.x), t.y);
+    return true;
+}
+
 // True when `position` sits inside the water body (below the surface level and above a terrain
 // bed that lies below the water line). Used to detect camera underwater traversal.
 bool WaterPointIsUnderwater(float3 position)
@@ -149,7 +194,17 @@ float WaterSurfaceDistance(float3 origin, float3 ray, out float3 hitPosition)
     {
         const float3 p = origin + ray * t;
         const float waveFade = saturate(1.0 / (1.0 + t * 0.008));
-        const float waveHeight = WaterWaveHeight(p.xz, gWater.waves2.z, gWater) * waveFade;
+        float waveHeight = WaterWaveHeight(p.xz, gWater.waves2.z, gWater) * waveFade;
+        float oceanHeight;
+        float2 oceanSlope;
+        float oceanFoam;
+        if (WaterOceanSample(p.xz, oceanHeight, oceanSlope, oceanFoam))
+        {
+            // The spectral patch supplies the wind sea near/mid range; the analytic wave sum
+            // takes over beyond its usable range so the far field stays stable.
+            const float oceanWeight = 1.0 - smoothstep(100.0, 400.0, t);
+            waveHeight = lerp(waveHeight, oceanHeight, oceanWeight);
+        }
         const float refined = (level + waveHeight - origin.y) / ray.y;
         t = refined > 0.0 ? lerp(t, refined, 0.5) : t;
     }
@@ -446,7 +501,21 @@ float3 EvaluateWaterColor(
     // Distance-filtered normal: fades the high-frequency wave detail and wave tilt as the surface
     // recedes, which keeps reflections and refractions from shimmering at range.
     const float detailFade = saturate(1.0 / (1.0 + cameraDistance * 0.004));
-    const float3 surfaceNormal = WaterDetailNormal(waterPosition, waveNormal, detailFade);
+
+    // Spectral ocean slopes take over from the analytic wave slope near/mid range.
+    float oceanHeight;
+    float2 oceanSlope;
+    float oceanFoam;
+    const bool hasOcean = WaterOceanSample(waterPosition.xz, oceanHeight, oceanSlope, oceanFoam);
+    const float oceanWeight = hasOcean ? (1.0 - smoothstep(100.0, 400.0, cameraDistance)) : 0.0;
+    float2 combinedSlope = -waveNormal.xz / max(waveNormal.y, 0.05);
+    combinedSlope *= (1.0 - 0.65 * oceanWeight);
+    if (hasOcean)
+    {
+        combinedSlope += oceanSlope * oceanWeight;
+    }
+    const float3 baseNormal = normalize(float3(-combinedSlope.x, 1.0, -combinedSlope.y));
+    const float3 surfaceNormal = WaterDetailNormal(waterPosition, baseNormal, detailFade);
     const float3 normal = normalize(lerp(float3(0.0, 1.0, 0.0), surfaceNormal, detailFade));
 
     const float ior = max(gWater.fresnelRefraction.w, 1.0);
@@ -518,7 +587,7 @@ float3 EvaluateWaterColor(
     if (gWater.foam.z > 0.5 && detailFade > 0.02)
     {
         const float time = gWater.waves2.z;
-        float breaker = waveBreaking;
+        float breaker = max(waveBreaking, oceanFoam * oceanWeight);
         // Past-time samples cover the lingering trail of a crest that broke up to ~1 s ago.
         breaker = max(breaker, 0.55 * WaterWaveBreaking(waterPosition.xz, time - 0.45, gWater));
         breaker = max(breaker, 0.28 * WaterWaveBreaking(waterPosition.xz, time - 0.95, gWater));
@@ -549,7 +618,20 @@ float3 ShadeUnderwaterSurface(float3 ray, float3 surfacePosition, float surfaceD
     const float time = gWater.waves2.z;
     const float detailFade = saturate(1.0 / (1.0 + surfaceDistance * 0.004));
     const float3 waveNormal = WaterWaveNormal(surfacePosition.xz, time, gWater);
-    const float3 surfaceNormal = WaterDetailNormal(surfacePosition, waveNormal, detailFade);
+
+    float oceanHeight;
+    float2 oceanSlope;
+    float oceanFoam;
+    const bool hasOcean = WaterOceanSample(surfacePosition.xz, oceanHeight, oceanSlope, oceanFoam);
+    const float oceanWeight = hasOcean ? (1.0 - smoothstep(100.0, 400.0, surfaceDistance)) : 0.0;
+    float2 combinedSlope = -waveNormal.xz / max(waveNormal.y, 0.05);
+    combinedSlope *= (1.0 - 0.65 * oceanWeight);
+    if (hasOcean)
+    {
+        combinedSlope += oceanSlope * oceanWeight;
+    }
+    const float3 baseNormal = normalize(float3(-combinedSlope.x, 1.0, -combinedSlope.y));
+    const float3 surfaceNormal = WaterDetailNormal(surfacePosition, baseNormal, detailFade);
     const float3 normal = normalize(lerp(float3(0.0, 1.0, 0.0), surfaceNormal, detailFade));
 
     const float ior = max(gWater.fresnelRefraction.w, 1.0);

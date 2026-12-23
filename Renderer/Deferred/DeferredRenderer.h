@@ -35,6 +35,9 @@
 #include "Renderer/Lighting/ShadowCascade.h"
 #include "Renderer/RHI/CommandList.h"
 #include "Renderer/RHI/Resources.h"
+#include <glm/vec2.hpp>
+
+#include "Renderer/Water/OceanSimulation.h"
 #include "Renderer/Water/WaterSettings.h"
 #include "Terrain/TerrainMesh.h"
 #include "Terrain/TerrainTypes.h"
@@ -1171,6 +1174,15 @@ private:
     std::unique_ptr<rhi::Buffer> m_waterHeightBuffer{};
     WaterUniform m_waterUniform{};
     float m_waterTimeSeconds = 0.0f;
+    // Spectral FFT ocean feeding the water pass: height/foam and slope fields per frame in flight.
+    OceanSimulation m_oceanSimulation{};
+    OceanSettings m_oceanSettings{};
+    bool m_oceanSettingsValid = false;
+    OceanFrameData m_oceanFrameData{};
+    std::vector<glm::vec2> m_oceanHeightFoamData{};
+    std::vector<glm::vec2> m_oceanSlopeData{};
+    std::vector<std::unique_ptr<rhi::Buffer>> m_oceanHeightFoamBuffers{};
+    std::vector<std::unique_ptr<rhi::Buffer>> m_oceanSlopeBuffers{};
     std::vector<std::unique_ptr<rhi::Buffer>> m_grassVisibleBuffers{};
     std::vector<std::unique_ptr<rhi::Buffer>> m_grassIndirectBuffers{};
     std::vector<std::unique_ptr<rhi::DescriptorSet>> m_grassSets{};

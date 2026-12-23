@@ -156,6 +156,7 @@ add_library(mukki_engine STATIC
     Renderer/Lighting/Subsurface.cpp
     Renderer/Meshlets/MeshletBuilder.cpp
     Renderer/RHI/Resources.cpp
+    Renderer/Water/OceanSimulation.cpp
     Renderer/Water/WaterSurface.cpp
     Scene/SceneBinary.cpp
     Scene/SceneDescription.cpp

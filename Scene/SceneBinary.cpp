@@ -394,6 +394,7 @@ std::vector<std::byte> SceneBinary::Encode(const SceneDescription& scene)
         writer.U32(water.debugView);
         writer.F32(water.surfaceOpacity);
         writer.F32(water.underwaterFogDensity);
+        writer.U32(water.spectralWavesEnabled ? 1u : 0u);
     }
 
     return writer.Take();
@@ -418,7 +419,7 @@ bool SceneBinary::Decode(std::span<const std::byte> data, SceneDescription& scen
     }
     if (version != kVersion && version != kLegacyVersion && version != 5u && version != 6u &&
         version != 7u && version != 8u && version != 9u && version != 10u && version != 11u &&
-        version != 12u && version != 13u && version != 14u)
+        version != 12u && version != 13u && version != 14u && version != 15u)
     {
         error = "unsupported scene binary version " + std::to_string(version);
         return false;
@@ -434,6 +435,7 @@ bool SceneBinary::Decode(std::span<const std::byte> data, SceneDescription& scen
     const bool hasAudio = version >= 13;
     const bool hasWater = version >= 14;
     const bool hasWaterVolume = version >= 15;
+    const bool hasSpectralWaves = version >= 16;
 
     SceneDescription result{};
 
@@ -812,6 +814,16 @@ bool SceneBinary::Decode(std::span<const std::byte> data, SceneDescription& scen
                     error = "scene binary is truncated while reading the water volume settings";
                     return false;
                 }
+            }
+            if (hasSpectralWaves)
+            {
+                std::uint32_t spectralWaves = 1;
+                if (!reader.U32(spectralWaves))
+                {
+                    error = "scene binary is truncated while reading the spectral wave setting";
+                    return false;
+                }
+                water.spectralWavesEnabled = spectralWaves != 0;
             }
             water.useTerrainWaterLevel = useTerrainWaterLevel != 0;
             water.foamEnabled = foamEnabled != 0;

@@ -674,6 +674,9 @@ void DeferredRenderer::Shutdown()
     m_waterUniformBuffers.clear();
     m_waterSets.clear();
     m_waterTimeSeconds = 0.0f;
+    m_oceanHeightFoamBuffers.clear();
+    m_oceanSlopeBuffers.clear();
+    m_oceanSettingsValid = false;
     m_bindlessSamplers.clear();
     m_samplerCache.clear();
     m_gbufferSampler.reset();
@@ -7714,6 +7717,9 @@ bool DeferredRenderer::CreateWaterResources(rhi::Device& device)
     m_waterColor.reset();
     m_waterSampler.reset();
     m_waterUniformBuffers.clear();
+    m_oceanHeightFoamBuffers.clear();
+    m_oceanSlopeBuffers.clear();
+    m_oceanSettingsValid = false;
     m_waterSets.clear();
 
     const std::uint32_t width = m_gbuffer.GetWidth();
@@ -7732,16 +7738,35 @@ bool DeferredRenderer::CreateWaterResources(rhi::Device& device)
 
     const std::uint32_t framesInFlight = device.GetFramesInFlight();
     m_waterUniformBuffers.reserve(framesInFlight);
+    m_oceanHeightFoamBuffers.reserve(framesInFlight);
+    m_oceanSlopeBuffers.reserve(framesInFlight);
+    const std::uint64_t oceanBytes =
+        static_cast<std::uint64_t>(OceanSimulation::kResolution) * OceanSimulation::kResolution *
+        sizeof(glm::vec2);
     for (std::uint32_t frame = 0; frame < framesInFlight; ++frame)
     {
         m_waterUniformBuffers.push_back(
             device.CreateBuffer(rhi::BufferDesc{sizeof(WaterUniform), rhi::BufferUsage::Uniform, true}));
+        m_oceanHeightFoamBuffers.push_back(
+            device.CreateBuffer(rhi::BufferDesc{oceanBytes, rhi::BufferUsage::Storage, true}));
+        m_oceanSlopeBuffers.push_back(
+            device.CreateBuffer(rhi::BufferDesc{oceanBytes, rhi::BufferUsage::Storage, true}));
     }
 
-    if (m_waterColor == nullptr || m_waterSampler == nullptr)
+    if (m_waterColor == nullptr || m_waterSampler == nullptr ||
+        m_oceanHeightFoamBuffers.size() != framesInFlight ||
+        m_oceanSlopeBuffers.size() != framesInFlight)
     {
         MRE_CRITICAL("Failed to create the water surface resources");
         return false;
+    }
+    for (std::uint32_t frame = 0; frame < framesInFlight; ++frame)
+    {
+        if (m_oceanHeightFoamBuffers[frame] == nullptr || m_oceanSlopeBuffers[frame] == nullptr)
+        {
+            MRE_CRITICAL("Failed to create the spectral ocean buffers");
+            return false;
+        }
     }
     return true;
 }
@@ -7794,6 +7819,13 @@ void DeferredRenderer::CreateWaterDescriptorSets()
         set->BindSampler(12, *m_cloudClampSampler);
         const rhi::Texture* sunMask = CurrentRtSunShadowMask(frame);
         set->BindTexture(13, sunMask != nullptr ? *sunMask : *m_whiteTexture, 0u);
+        MRE_ASSERT(
+            frame < m_oceanHeightFoamBuffers.size() && frame < m_oceanSlopeBuffers.size() &&
+                m_oceanHeightFoamBuffers[frame] != nullptr &&
+                m_oceanSlopeBuffers[frame] != nullptr,
+            "Spectral ocean buffers must exist before creating the water sets");
+        set->BindStorageBuffer(14, *m_oceanHeightFoamBuffers[frame]);
+        set->BindStorageBuffer(15, *m_oceanSlopeBuffers[frame]);
         m_waterSets.push_back(std::move(set));
     }
 }
@@ -7865,6 +7897,71 @@ void DeferredRenderer::UpdateWaterUniform(std::uint32_t frameIndex)
         std::max(m_waterSettings.underwaterFogDensity, 0.0f),
         0.0f,
         0.0f};
+
+    // Spectral FFT ocean: derive the patch size from the wind-driven dominant wavelength so the
+    // 128^2 grid resolves the wind sea, then tile the patch over the water in the shader.
+    m_waterUniform.oceanParams = glm::vec4{0.0f};
+    if (m_waterSettings.spectralWavesEnabled && IsWaterActive())
+    {
+        const float windSpeed = std::clamp(m_waterSettings.windSpeed, 0.5f, 30.0f);
+        const float dominantWavelength = std::clamp(0.906f * windSpeed * windSpeed, 2.0f, 80.0f);
+        OceanSettings oceanSettings{};
+        oceanSettings.windSpeedMetersPerSecond = windSpeed;
+        oceanSettings.windDirectionRadians =
+            m_waterSettings.windDirectionDegrees * kDegreesToRadians;
+        oceanSettings.amplitudeScale = m_waterSettings.waveAmplitude;
+        oceanSettings.choppiness =
+            std::clamp(0.35f + 1.25f * m_waterSettings.waveChoppiness, 0.0f, 1.8f);
+        oceanSettings.patchSizeMeters = std::clamp(dominantWavelength * 8.0f, 32.0f, 512.0f);
+        oceanSettings.resolution = OceanSimulation::kResolution;
+        oceanSettings.seed = 0x9E3779B9u;
+        oceanSettings.swellAmplitude = m_waterSettings.waveAmplitude * 0.34f;
+        oceanSettings.swellWavelengthMeters = std::clamp(dominantWavelength * 2.0f, 6.0f, 160.0f);
+
+        const bool settingsChanged =
+            !m_oceanSettingsValid ||
+            m_oceanSettings.windSpeedMetersPerSecond != oceanSettings.windSpeedMetersPerSecond ||
+            m_oceanSettings.windDirectionRadians != oceanSettings.windDirectionRadians ||
+            m_oceanSettings.amplitudeScale != oceanSettings.amplitudeScale ||
+            m_oceanSettings.choppiness != oceanSettings.choppiness ||
+            m_oceanSettings.patchSizeMeters != oceanSettings.patchSizeMeters ||
+            m_oceanSettings.resolution != oceanSettings.resolution ||
+            m_oceanSettings.seed != oceanSettings.seed ||
+            m_oceanSettings.swellAmplitude != oceanSettings.swellAmplitude ||
+            m_oceanSettings.swellWavelengthMeters != oceanSettings.swellWavelengthMeters;
+        if (settingsChanged)
+        {
+            m_oceanSimulation.Initialize(oceanSettings);
+            m_oceanSettings = oceanSettings;
+            m_oceanSettingsValid = true;
+        }
+        m_oceanSimulation.Update(m_waterTimeSeconds, m_oceanFrameData);
+
+        const std::size_t texels = m_oceanFrameData.heights.size();
+        m_oceanHeightFoamData.resize(texels);
+        m_oceanSlopeData.resize(texels);
+        for (std::size_t index = 0; index < texels; ++index)
+        {
+            m_oceanHeightFoamData[index] =
+                glm::vec2{m_oceanFrameData.heights[index], m_oceanFrameData.foam[index]};
+            m_oceanSlopeData[index] =
+                glm::vec2{m_oceanFrameData.slopesX[index], m_oceanFrameData.slopesZ[index]};
+        }
+        if (frameIndex < m_oceanHeightFoamBuffers.size() &&
+            frameIndex < m_oceanSlopeBuffers.size() &&
+            m_oceanHeightFoamBuffers[frameIndex] != nullptr &&
+            m_oceanSlopeBuffers[frameIndex] != nullptr)
+        {
+            const std::uint64_t bytes = texels * sizeof(glm::vec2);
+            m_oceanHeightFoamBuffers[frameIndex]->Write(m_oceanHeightFoamData.data(), bytes);
+            m_oceanSlopeBuffers[frameIndex]->Write(m_oceanSlopeData.data(), bytes);
+        }
+        m_waterUniform.oceanParams = glm::vec4{
+            oceanSettings.patchSizeMeters,
+            oceanSettings.patchSizeMeters * 0.5f,
+            static_cast<float>(oceanSettings.resolution),
+            1.0f};
+    }
 
     m_waterUniformBuffers[frameIndex]->Write(&m_waterUniform, sizeof(WaterUniform));
 }

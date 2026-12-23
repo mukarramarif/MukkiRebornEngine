@@ -41,6 +41,9 @@ struct WaterSettings
     float waveAmplitude = 0.35f;
     float waveChoppiness = 0.35f;
     float detailNormalStrength = 0.4f;
+    // Use the GPU-fed spectral FFT ocean for wave heights, slopes and Jacobian foam instead of
+    // the analytic sine/fbm wave sum (which still supplies far-field swell and micro detail).
+    bool spectralWavesEnabled = true;
 
     // Reflection / refraction. `surfaceOpacity` is the alpha of the water surface layer (0 = fully
     // transparent, 1 = opaque); lowering it lets the lit scene underneath stay visible through
@@ -82,6 +85,7 @@ struct WaterUniform
     glm::vec4 debug{0.0f};             // x: debug view, y/w: unused
     glm::vec4 terrainParams{0.0f};     // x: heightfield size (m), y: half size, z: resolution, w: unused
     glm::vec4 shadingParams{0.0f};     // x: surface opacity, y: underwater fog density, z/w: unused
+    glm::vec4 oceanParams{0.0f};       // x: patch size (m), y: half size, z: resolution, w: enabled
 };
 
 static_assert(sizeof(WaterUniform) % 16 == 0, "WaterUniform must stay 16-byte aligned");

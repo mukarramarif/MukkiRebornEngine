@@ -17,6 +17,7 @@ struct WaterUniform
     float4 debug;              // x: debug view (0 off, 1 normals, 2 thickness), y/w: unused
     float4 terrainParams;      // x: heightfield size (m), y: half size, z: resolution, w: unused
     float4 shadingParams;      // x: surface opacity, y: underwater fog density, z/w: unused
+    float4 oceanParams;        // x: patch size (m), y: half size, z: resolution, w: enabled
 };
 
 static const float kWaveTwoPi = 6.28318530718;
