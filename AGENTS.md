@@ -215,22 +215,27 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   `GetVisibleDrawItemCount`/`GetTotalDrawItemCount` feed the sandbox `Stats` HUD, the `Scenes` window
   has a toggle and `MRE_FRUSTUM_CULL_OFF` disables the pass; `Tests/test_frustum.cpp` covers the math.
 - Procedural grass (GPUOpen "Procedural grass rendering" mesh shader technique): the patch grid
-  streams around the camera. `grass_cull.comp.slang` evaluates a world-aligned square of grid cells
-  sized by `GrassSettings::endDistanceMeters`/`patchSpacingMeters`, samples the heightfield (heights
+  streams around the camera in two tiers. `grass_cull.comp.slang` evaluates a world-aligned square
+  of near grid cells sized by `GrassSettings::endDistanceMeters`/`patchSpacingMeters` plus a coarse
+  far meadow grid sized by `farEndDistanceMeters`/`farPatchSpacingMeters`/`farMaxBladesPerPatch`
+  (`GrassFarGridCellCount`, default 10 m patches out to 1000 m), samples the heightfield (heights
   and biome indices uploaded by `DeferredRenderer`), filters water/slope/biomes, culls by distance
-  and frustum, and writes the visible `GpuGrassPatch` records plus the indirect mesh-task count
-  (`CommandList::MeshTaskIndirectBarrier`). `Renderer/Shaders/grass.slang` holds the shared
-  Bezier-blade helpers, RNG (stable per world cell), push constants, wind and terrain sampling;
+  and frustum, and writes the visible `GpuGrassPatch` records into one shared list (near region
+  first, far region after) plus two indirect mesh-task commands (`CommandList::MeshTaskIndirectBarrier`;
+  `gIndirect[0]` near, `gIndirect[3]` far). `Renderer/Shaders/grass.slang` holds the shared
+  Bezier-blade helpers, RNG (stable per world cell), push constants (`farParams` and per-draw
+  `tierParams` select the patch-list base, blade cap and width scale), wind and terrain sampling;
   `grass.mesh.slang` grows up to 32 blades per patch (8 vertices / 6 triangles each, inside the
   guaranteed 256/256 mesh output limits) grouped into `clumpsPerPatch` tufts tightened by
   `clumpRadiusScale`, thins the blade count with distance while widening the survivors (the
-  defaults use 2 m patches, 150 m cull distance and 4 clumps, ~8 blades/m^2 in the full-detail near
-  field), grounds each
-  blade on the heightfield, evaluates the current and previous wind pose for motion vectors, and
-  `grass.frag.slang` writes all eight G-buffer targets (root-to-tip self shadow, meadow noise,
-  ground-normal blended normal). Grass draws through a secondary command buffer inside the G-buffer
-  scope and appends one extra `GpuObjectData` entry so the deferred lighting fetches neutral
-  material data via `position.w`. `DeferredRenderer::SetGrassSettings`/`RebuildGrass` drive it
+  defaults use 2 m patches, 150 m near cull distance and 4 clumps, ~8 blades/m^2 in the full-detail
+  near field; far patches grow up to 4 four-times-wider blades so the meadow silhouette reads from
+  the air out to 1 km), grounds each blade on the heightfield, evaluates the current and previous
+  wind pose for motion vectors, and `grass.frag.slang` writes all eight G-buffer targets
+  (root-to-tip self shadow, meadow noise, ground-normal blended normal). Grass draws through a
+  secondary command buffer inside the G-buffer scope (two indirect mesh draws, near then far) and
+  appends one extra `GpuObjectData` entry so the deferred lighting fetches neutral material data
+  via `position.w`. `DeferredRenderer::SetGrassSettings`/`RebuildGrass` drive it
   (`LoadScene` builds scene-terrain grass automatically, the sandbox rebuilds standalone
   landscapes); the `Terrain` window exposes the controls and `Tests/test_grass.cpp` covers the grid
   determinism. Grass requires mesh shader support and is skipped otherwise.
@@ -403,8 +408,13 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   authored bounds (<= 5 m prop, else landmark; both tree exports are authored in centimetres so
   they are world-scale landmarks), alphaMode = max over the materials, and biomes `forest` for
   tree ids. Variants may also carry a `nodeFilter` (glTF node subtree names kept when the prop
-  loads; e.g. tree2 keeps `trunk` + `level_1` + `level_2` and drops its overlapping leaf LOD
-  copies and SketchUp ground meshes). `PCG/PcgTerrainGraph` builds
+  loads; e.g. tree2 keeps `stems` + `leaves` and drops only the SketchUp groundcover meshes, so
+  the maples keep their foliage cards; keeping the branch levels instead left them leafless). The
+  plain `tree/` export is the EZTree kit (seven trees/bushes laid out in one scene): its first
+  variant is the default whole-kit forest ribbon and the extra `Large`/`Medium010`/`Medium011`/
+  `Large001`/`Large009`/`Medium002`/`Bush006` variants isolate each tree shape through
+  `plainVariants` in the catalog importer, with the leaf materials converted to alpha MASK so
+  cutout foliage renders through the opaque G-buffer and shadows. `PCG/PcgTerrainGraph` builds
   the adaptive quadtree seed graph from a generated heightfield: regions split on biome entropy,
   height range, slope deviation or a mixed water fraction, bounded by `maxDepth`/`minSizeMeters`;
   leaves carry sampled statistics and boundaries between leaves carry the shared edge segments
@@ -420,7 +430,10 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   errors; guards cover `biome in {set}`, comparisons with `deg|m|m2` units, water bools, ranges
   and `patchA.*`/`patchB.*` fields on boundary hosts. Nodes are terminal `scatter|cluster|asset|skip`
   (asset args: `id`, `source`, `variant` weighted list, `scale`/`yaw`/`align`/`sink`, run-wide
-  `limit`, `gi|castShadows|collision`). `PCG/PcgRewriter::RunPcgDecorations` runs the program over
+  `limit`, `clearance`, `gi|castShadows|collision`). `clearance` is a run-wide spatial hash
+  (`ClearanceGrid` in `PcgRewriter.cpp`) that rejects anchors closer than the clearance radius
+  (or the existing entry's radius) to any previously accepted asset, so separate tree/log/mound
+  nodes never stack on top of each other. `PCG/PcgRewriter::RunPcgDecorations` runs the program over
   the graph: hosts are the leaves (`patch`) and boundary segments (`boundary`, canonicalised so
   `patchA` is the wetter leaf and `patchB` the drier one, so asymmetric water guards match every
   shoreline segment); the first matching rule in declaration order rewrites each host once.
@@ -467,19 +480,21 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   from the variant's lowest LOD node (the grass cross-quad billboards) with the material forced
   to alpha MASK (the catalog grass is authored BLEND). `DeferredRenderer::ApplyDecorations`
   appends them after the scene objects (tracked by `m_firstDecorationInstance` so re-applying
-  truncates the previous set) within the kMaxObjectData draw budget (32768;
-  `kMaxDecorationProps`/`kMaxDecorationBatches`/`kDecorationCellMeters`); `LoadScene` applies
+  truncates the previous set) within the kMaxObjectData draw budget (65536;
+  `kMaxDecorationProps` 22000/`kMaxDecorationBatches`/`kDecorationCellMeters`); `LoadScene` applies
   the scene's embedded grammar and the PCG window applies its re-runs. The grammar's per-instance
   `castShadows`/`gi` flags are applied to the draw items: `castShadows == false` skips the draw in
   every shadow view and `gi == false` keeps it out of the TLAS (no GI/reflection/RT-shadow
   contribution), so the 200k grass tufts no longer pay shadow or trace cost (the merged
-  groundcover instance aggregates the flags with an OR). The renderer's `kMaxObjectData` is 32768
-  and `rhi::kMaxBindlessBuffers` 16384 to fit the dense batches plus tree props. Static props are
+  groundcover instance aggregates the flags with an OR). The renderer's `kMaxObjectData` is 65536
+  and `rhi::kMaxBindlessBuffers` 16384 to fit the dense batches, the LOD copies and the tree/prop
+  variety. Static props are
   uploaded with `GltfLoadOptions::mergeStaticPrimitives` (baked node transforms, one primitive per
-  material; the sugar maple drops from 110 draw items to 1) and landmarks additionally request
+  material; the sugar maple drops from 110 draw items to 2, bark plus leaf cards) and landmarks
+  additionally request
   static LODs (`ModelLodRequest` in `LoadModelResources`): `Assets/ModelLod.cpp` simplifies the
   merged model three times with meshoptimizer (`BuildModelLod`; LOD primitive `rayTracing = false`
-  so only LOD 0 joins the TLAS; per-LOD error budget grows 0.04/0.10/0.25 so foliage cards actually
+  so only LOD 0 joins the TLAS; per-LOD error budget grows 0.06/0.20/0.60 so foliage cards actually
   reduce, and `ModelLodRequest::maxBaseTriangles` pre-simplifies heavy scans once before upload
   (16k for landmarks, 8k for props) while keeping LOD 0 traced), `UploadModel` shares LOD 0's materials for the extra draw item
   lists (`ModelResources::lodDrawItems`/`lodDistances`), and `AddModelInstance` adds hidden copies
@@ -491,12 +506,14 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   and `dead_tree_trunk_02` (prop log). `ImportPcgCatalog` sets each non-groundcover variant's
   `nodeFilter` to its main node (keeping multi-variant packs separate and the loader's `_meshN`
   split children in the same variant), excludes tree-category assets from the groundcover role, and
-  maps `desert biome` to grassland+rock. The terrain grammar is now mixed woodland (maples, pines,
-  dead logs, quiver trees over grassland, plus the groundcover clumps) and the scene carries the
-  sunrise HDR environment and clouds so the flight sky view shows the full stack.
-  `Sandbox/Scenes/terrain.scene.json` runs the demo grammar with ~135k instances (120k grass
-  tufts in ~2.4k merged batches, rocks, snow, mounds, ~3k mixed trees with LODs and two
-  forest-ribbon landmarks); `BuildDecorationModels` and the scene decoration result release easily rebuilt
+  maps `desert biome` to grassland+rock. The terrain grammar is mixed green-biome woodland: mature
+  and young sugar maples, single pines plus tight conifer groves, six EZTree understory variants and
+  bushes, dead logs, quiver trees/shrubs, mossy mounds and boulders, a `GreenBoundary` rule
+  softening forest/meadow and same-biome edges, and groundcover clumps. All asset nodes carry
+  `clearance` so trees/logs/mounds stay apart (the demo keeps ~5.5k trees/bushes with min spacing
+  > 3 m). `Sandbox/Scenes/terrain.scene.json` runs the demo grammar with ~138k instances (120k
+  grass tufts in ~2.4k merged batches, rocks, snow, mounds, ~4.5k mixed trees/understory with LODs
+  and two forest-ribbon landmarks); `BuildDecorationModels` and the scene decoration result release easily rebuilt
   data (the instance list) after batching and `LoadScene` catches `std::bad_alloc` so a dense
   run degrades to no decorations instead of crashing.
 - Image based lighting: `Renderer/Lighting/Environment.h/.cpp` defines a parametric gradient sky
@@ -603,7 +620,13 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   trail); the shallow shoreline band only boosts broken-wave foam. Caustics are applied to
   underwater receivers in `lighting.frag.slang`/`gi_shading.slang` via `WaterCausticPattern`.
   `Sandbox/Scenes/water.scene.json` demos it; the `Water` window exposes the controls (including
-  `Spectral waves (FFT)`) and a `Dive below surface` button.
+  `Spectral waves (FFT)`) and a `Dive below surface` button. SSR rejects hits below the water plane
+  (`rejectBelowY`) and the refraction offset is bounded and validated (must be underwater, behind
+  the water bed depth and not sky) so the submerged lake bed does not smear into the surface.
+  `VkCommandList::EndRendering` targets shader-read stages `eFragmentShader | eComputeShader` for
+  the color/depth attachments because the water, GI, reflection and SSS compute passes read the
+  attachments immediately after a render scope; missing the compute stage produced blocky
+  ray-traced GI/reflection artifacts on water.
 - Profiling: Tracy (on-demand). Use the `MRE_PROFILE_*` macros from `Utilities/Profiling.h` for CPU
   zones and `rhi::CommandList::BeginGpuZone/EndGpuZone` for GPU pass zones. Enabled via the
   `*-tracy` CMake presets (`MRE_ENABLE_TRACY=ON`, `VCPKG_MANIFEST_FEATURES=tracy`); connect with the

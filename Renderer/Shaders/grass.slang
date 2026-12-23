@@ -40,6 +40,10 @@ struct GrassPushConstants
     float4 gridParams;
     // x: clump radius scale, y: seed salt, z/w: unused
     float4 clumpParams;
+    // x: far patch spacing (m), y: far patch radius (m), z: far end distance (m), w: far grid cell count
+    float4 farParams;
+    // Per-draw tier state: x: visible patch list base, y: blade cap, z: blade width scale, w: capacity
+    float4 tierParams;
 };
 
 struct GrassVertex

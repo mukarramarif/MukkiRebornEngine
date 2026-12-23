@@ -471,6 +471,67 @@ private:
     std::unordered_map<std::uint64_t, glm::vec2> m_grid{};
 };
 
+// A spatial hash that rejects anchors closer than their `clearance` radius to any previously
+// accepted anchor across the whole run (all nodes, hosts and rules). Asset nodes with a `clearance`
+// argument register their emitted positions here so independent scatter nodes (e.g. maples, pines
+// and logs) do not stack trees on top of each other.
+class ClearanceGrid
+{
+public:
+    explicit ClearanceGrid(float cell) : m_cell(std::max(cell, 0.5f)) {}
+
+    bool TryInsert(const glm::vec2& xz, float radius)
+    {
+        const float clearance = std::max(radius, 0.0f);
+        if (clearance <= 0.0f)
+        {
+            return true;
+        }
+        const int cellX = static_cast<int>(std::floor(xz.x / m_cell));
+        const int cellZ = static_cast<int>(std::floor(xz.y / m_cell));
+        const int reach = static_cast<int>(std::ceil(clearance / m_cell));
+        for (int dz = -reach; dz <= reach; ++dz)
+        {
+            for (int dx = -reach; dx <= reach; ++dx)
+            {
+                const auto found = m_grid.find(Key(cellX + dx, cellZ + dz));
+                if (found == m_grid.end())
+                {
+                    continue;
+                }
+                for (const Entry& entry : found->second)
+                {
+                    const float offsetX = xz.x - entry.xz.x;
+                    const float offsetZ = xz.y - entry.xz.y;
+                    const float required = std::max(clearance, entry.radius);
+                    if (offsetX * offsetX + offsetZ * offsetZ < required * required)
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+        m_grid[Key(cellX, cellZ)].push_back(Entry{xz, clearance});
+        return true;
+    }
+
+private:
+    struct Entry
+    {
+        glm::vec2 xz{0.0f};
+        float radius = 0.0f;
+    };
+
+    static std::uint64_t Key(int x, int z)
+    {
+        return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32u) |
+               static_cast<std::uint32_t>(z);
+    }
+
+    float m_cell = 4.0f;
+    std::unordered_map<std::uint64_t, std::vector<Entry>> m_grid{};
+};
+
 // Fills the patch area with anchors on an exact grid centred on the region (no jitter, so the
 // minimum separation is exactly the cell size).
 void GenerateAreaAnchors(
@@ -632,6 +693,9 @@ bool RunPcgDecorations(
 
     // Instances emitted per asset node across the whole run (the grammar's per-asset `limit`).
     std::unordered_map<std::uint64_t, std::uint64_t> assetNodeEmitted{};
+    // Cross-asset anti-overlap: asset nodes with `clearance` reserve their footprints for the whole
+    // run, so separate scatter nodes (maple/pine/log) cannot land on the same spot.
+    ClearanceGrid clearanceGrid{4.0f};
 
     struct WorkNode
     {
@@ -1065,6 +1129,9 @@ bool RunPcgDecorations(
             const PcgArgument* collisionArg = FindArgument(spec, "collision");
             const PcgArgument* shadowArg = FindArgument(spec, "castShadows");
             const PcgArgument* giArg = FindArgument(spec, "gi");
+            const PcgArgument* clearanceArg = FindArgument(spec, "clearance");
+            const float clearance =
+                clearanceArg != nullptr ? std::max(clearanceArg->value.number, 0.0f) : 0.0f;
 
             const float halfExtentX = std::max(std::abs(asset->boundsMin.x), std::abs(asset->boundsMax.x));
             const float halfExtentZ = std::max(std::abs(asset->boundsMin.z), std::abs(asset->boundsMax.z));
@@ -1100,6 +1167,11 @@ bool RunPcgDecorations(
                 if (slopeDegrees > kMaxAnchorSlopeDegrees)
                 {
                     ++stats.rejectedSlope;
+                    continue;
+                }
+                if (clearance > 0.0f && !clearanceGrid.TryInsert(anchor.xz, clearance))
+                {
+                    ++stats.rejectedSpacing;
                     continue;
                 }
 

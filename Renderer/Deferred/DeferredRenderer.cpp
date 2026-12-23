@@ -2084,7 +2084,7 @@ std::optional<std::size_t> DeferredRenderer::LoadModelResources(
             std::min(lodRequest->ratios.size(), lodRequest->distancesMeters.size());
         // The tolerated shape error grows with each LOD: foliage cards and thin trunks otherwise
         // hit the error bound long before the triangle ratio is reached and every LOD stays fat.
-        constexpr float kLodErrors[] = {0.04f, 0.10f, 0.25f};
+        constexpr float kLodErrors[] = {0.06f, 0.20f, 0.60f};
         for (std::size_t lod = 0; lod < lodCount && lod + 1u < kMaxStaticLods; ++lod)
         {
             ModelLodUpload upload{};
@@ -2866,6 +2866,12 @@ void DeferredRenderer::SetGrassSettings(const GrassSettings& settings)
     m_grassSettings.bladeHeightMeters = std::max(m_grassSettings.bladeHeightMeters, 0.01f);
     m_grassSettings.bladeWidthMeters = std::max(m_grassSettings.bladeWidthMeters, 0.0f);
     m_grassSettings.endDistanceMeters = std::max(m_grassSettings.endDistanceMeters, 1.0f);
+    m_grassSettings.farEndDistanceMeters =
+        std::max(m_grassSettings.farEndDistanceMeters, m_grassSettings.endDistanceMeters);
+    m_grassSettings.farPatchSpacingMeters = std::max(m_grassSettings.farPatchSpacingMeters, 1.0f);
+    m_grassSettings.farMaxBladesPerPatch =
+        std::clamp(m_grassSettings.farMaxBladesPerPatch, 1u, kGrassMaxBladesPerPatch);
+    m_grassSettings.farWidthScale = std::max(m_grassSettings.farWidthScale, 0.0f);
     m_grassSettings.lodStartFraction = std::clamp(m_grassSettings.lodStartFraction, 0.0f, 0.95f);
     m_grassSettings.slopeLimitDegrees = std::clamp(m_grassSettings.slopeLimitDegrees, 0.0f, 89.0f);
     m_grassSettings.clumpsPerPatch =
@@ -2940,6 +2946,7 @@ void DeferredRenderer::ReleaseGrassResources()
     m_grassHeightBuffer.reset();
     m_grassBiomeBuffer.reset();
     m_grassGridCellCount = 0;
+    m_grassFarGridCellCount = 0;
     m_grassActive = false;
     m_grassObjectIndex = 0u;
 }
@@ -2960,6 +2967,7 @@ void DeferredRenderer::BuildGrassGeometry()
     }
 
     m_grassGridCellCount = GrassGridCellCount(m_grassSettings);
+    m_grassFarGridCellCount = GrassFarGridCellCount(m_grassSettings);
     if (m_grassGridCellCount == 0)
     {
         return;
@@ -2970,12 +2978,16 @@ void DeferredRenderer::BuildGrassGeometry()
     if (m_grassActive)
     {
         MRE_INFO(
-            "Grass: streaming {} grid cells around the camera ({} m spacing, {:.0f} m cull "
-            "distance, max {} blades/patch, {} clumps)",
+            "Grass: streaming {} near + {} far grid cells around the camera ({} m / {} m "
+            "spacing, {:.0f} m / {:.0f} m cull distance, max {} / {} blades/patch, {} clumps)",
             m_grassGridCellCount,
+            m_grassFarGridCellCount,
             m_grassSettings.patchSpacingMeters,
+            m_grassSettings.farPatchSpacingMeters,
             m_grassSettings.endDistanceMeters,
+            m_grassSettings.farEndDistanceMeters,
             kGrassMaxBladesPerPatch,
+            m_grassSettings.farMaxBladesPerPatch,
             m_grassSettings.clumpsPerPatch);
     }
 }
@@ -3021,8 +3033,9 @@ void DeferredRenderer::CreateGrassResources(rhi::Device& device)
 
     const std::uint32_t framesInFlight = device.GetFramesInFlight();
     const std::uint64_t visibleBytes =
-        static_cast<std::uint64_t>(m_grassGridCellCount) * sizeof(GpuGrassPatch);
-    const std::uint32_t indirectReset[3] = {0u, 1u, 1u};
+        static_cast<std::uint64_t>(m_grassGridCellCount + m_grassFarGridCellCount) *
+        sizeof(GpuGrassPatch);
+    const std::uint32_t indirectReset[6] = {0u, 1u, 1u, 0u, 1u, 1u};
 
     for (std::uint32_t frame = 0; frame < framesInFlight; ++frame)
     {
@@ -3030,7 +3043,7 @@ void DeferredRenderer::CreateGrassResources(rhi::Device& device)
         m_grassVisibleBuffers.push_back(
             device.CreateBuffer(rhi::BufferDesc{visibleBytes, rhi::BufferUsage::Storage}));
         m_grassIndirectBuffers.push_back(device.CreateBuffer(rhi::BufferDesc{
-            3u * sizeof(std::uint32_t),
+            6u * sizeof(std::uint32_t),
             rhi::BufferUsage::Storage,
             true,
             false,
@@ -3070,7 +3083,7 @@ void DeferredRenderer::RecordGrassCullPass(
         return;
     }
 
-    const std::uint32_t gridCellCount = m_grassGridCellCount;
+    const std::uint32_t gridCellCount = m_grassGridCellCount + m_grassFarGridCellCount;
     if (gridCellCount == 0)
     {
         return;
@@ -3108,15 +3121,40 @@ void DeferredRenderer::RecordGrassDraw(
     commandList.BindPipeline(*m_grassPipeline);
     commandList.BindDescriptorSet(0, *m_sceneSets[frameIndex]);
     commandList.BindDescriptorSet(1, *m_grassSets[frameIndex]);
+
+    GrassPushConstants pushConstants = m_grassPushConstants;
+    pushConstants.tierParams = glm::vec4{
+        0.0f,
+        static_cast<float>(kGrassMaxBladesPerPatch),
+        1.0f,
+        static_cast<float>(m_grassGridCellCount)};
     commandList.SetPushConstants(
-        &m_grassPushConstants,
-        sizeof(m_grassPushConstants),
+        &pushConstants,
+        sizeof(pushConstants),
         rhi::ShaderStageMask::FragmentMesh);
     commandList.DrawMeshTasksIndirect(
         *m_grassIndirectBuffers[frameIndex],
         0u,
         1u,
         sizeof(GpuMeshTaskCommand));
+
+    if (m_grassFarGridCellCount > 0u)
+    {
+        pushConstants.tierParams = glm::vec4{
+            static_cast<float>(m_grassGridCellCount),
+            static_cast<float>(m_grassSettings.farMaxBladesPerPatch),
+            m_grassSettings.farWidthScale,
+            static_cast<float>(m_grassFarGridCellCount)};
+        commandList.SetPushConstants(
+            &pushConstants,
+            sizeof(pushConstants),
+            rhi::ShaderStageMask::FragmentMesh);
+        commandList.DrawMeshTasksIndirect(
+            *m_grassIndirectBuffers[frameIndex],
+            sizeof(GpuMeshTaskCommand),
+            1u,
+            sizeof(GpuMeshTaskCommand));
+    }
 }
 
 void DeferredRenderer::RecordGrassSecondary(
@@ -3136,15 +3174,40 @@ void DeferredRenderer::RecordGrassSecondary(
     secondary.BindPipeline(*m_grassPipeline);
     secondary.BindDescriptorSet(0, *m_sceneSets[frameIndex]);
     secondary.BindDescriptorSet(1, *m_grassSets[frameIndex]);
+
+    GrassPushConstants pushConstants = m_grassPushConstants;
+    pushConstants.tierParams = glm::vec4{
+        0.0f,
+        static_cast<float>(kGrassMaxBladesPerPatch),
+        1.0f,
+        static_cast<float>(m_grassGridCellCount)};
     secondary.SetPushConstants(
-        &m_grassPushConstants,
-        sizeof(m_grassPushConstants),
+        &pushConstants,
+        sizeof(pushConstants),
         rhi::ShaderStageMask::FragmentMesh);
     secondary.DrawMeshTasksIndirect(
         *m_grassIndirectBuffers[frameIndex],
         0u,
         1u,
         sizeof(GpuMeshTaskCommand));
+
+    if (m_grassFarGridCellCount > 0u)
+    {
+        pushConstants.tierParams = glm::vec4{
+            static_cast<float>(m_grassGridCellCount),
+            static_cast<float>(m_grassSettings.farMaxBladesPerPatch),
+            m_grassSettings.farWidthScale,
+            static_cast<float>(m_grassFarGridCellCount)};
+        secondary.SetPushConstants(
+            &pushConstants,
+            sizeof(pushConstants),
+            rhi::ShaderStageMask::FragmentMesh);
+        secondary.DrawMeshTasksIndirect(
+            *m_grassIndirectBuffers[frameIndex],
+            sizeof(GpuMeshTaskCommand),
+            1u,
+            sizeof(GpuMeshTaskCommand));
+    }
     secondary.End();
 }
 
@@ -4962,7 +5025,7 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
         m_grassObjectIndex < kMaxObjectData;
     if (grassRenderable)
     {
-        const std::uint32_t indirectReset[3] = {0u, 1u, 1u};
+        const std::uint32_t indirectReset[6] = {0u, 1u, 1u, 0u, 1u, 1u};
         m_grassIndirectBuffers[frameIndex]->Write(indirectReset, sizeof(indirectReset));
         m_grassPushConstants.timeParams = glm::vec4{
             m_grassTimeSeconds,
@@ -5001,6 +5064,11 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
                 static_cast<float>(m_grassSettings.seed & 0xFFFFu),
                 m_grassSettings.bladeHeightMeters,
                 0.0f};
+            m_grassPushConstants.farParams = glm::vec4{
+                m_grassSettings.farPatchSpacingMeters,
+                m_grassSettings.farPatchSpacingMeters * 0.65f,
+                m_grassSettings.farEndDistanceMeters,
+                static_cast<float>(m_grassFarGridCellCount)};
         }
         m_grassPreviousTimeSeconds = m_grassTimeSeconds;
     }

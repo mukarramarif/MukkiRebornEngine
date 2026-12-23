@@ -40,24 +40,31 @@ void meshMain(
     out vertices GrassVertex verts[256],
     out indices uint3 tris[192])
 {
-    // The indirect dispatch is sized by the cull pass; the capacity guard is defensive.
-    if (gid.x >= gPush.patchParams.z)
+    // Near and far meadow tiers share this shader; the draw's push constants select the patch list
+    // slice, base capacity and LOD range.
+    const uint patchBase = uint(gPush.tierParams.x + 0.5);
+    const uint capacity = uint(gPush.tierParams.w + 0.5);
+    const bool farTier = patchBase > 0u;
+    if (gid.x >= capacity)
     {
         SetMeshOutputCounts(0, 0);
         return;
     }
 
-    const GpuGrassPatch patch = gVisiblePatches[gid.x];
+    const GpuGrassPatch patch = gVisiblePatches[patchBase + gid.x];
     const float3 patchPosition = patch.positionHeight.xyz;
     const float3 up = normalize(patch.normalRadius.xyz);
     const float patchRadius = patch.normalRadius.w;
 
     // Blade level of detail: thin the patch out with distance and widen the remaining blades.
-    const float endDistance = max(gPush.timeParams.z, 1.0);
+    // The far tier uses its own larger cull distance and a lower blade cap.
+    const float endDistance = max(farTier ? gPush.farParams.z : gPush.timeParams.z, 1.0);
     const float distance = length(patchPosition - gScene.cameraPosition.xyz);
     const float lodStart = saturate(gPush.windParams.w) * endDistance;
     const float lodT = saturate((distance - lodStart) / max(endDistance - lodStart, 0.001));
-    const float bladeCountF = lerp(float(gPush.patchParams.x), 2.0, pow(lodT, 0.75));
+    const float tierMaxBlades =
+        gPush.tierParams.y > 0.5 ? gPush.tierParams.y : float(gPush.patchParams.x);
+    const float bladeCountF = lerp(tierMaxBlades, 2.0, pow(lodT, 0.75));
     const uint bladeCount = uint(ceil(bladeCountF));
 
     const uint vertexCount = bladeCount * kGrassVerticesPerBlade;
@@ -120,7 +127,9 @@ void meshMain(
         }
         const float height = patch.positionHeight.w * (0.85 + 0.3 * GrassRand(seed, bladeId, 4u));
 
-        float width = gPush.timeParams.w * float(gPush.patchParams.x) / bladeCountF;
+        const float widthScale = gPush.tierParams.z > 0.0 ? gPush.tierParams.z : 1.0;
+        float width =
+            gPush.timeParams.w * float(gPush.patchParams.x) / bladeCountF * widthScale;
         if (bladeId == bladeCount - 1u)
         {
             width *= frac(bladeCountF);

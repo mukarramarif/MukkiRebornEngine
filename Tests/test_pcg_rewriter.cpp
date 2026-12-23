@@ -497,6 +497,49 @@ rule Grass : patch {
     EXPECT_EQ(secondClump, 3u);
 }
 
+TEST(PcgRewriter, ClearanceKeepsAssetsApart)
+{
+    const TerrainHeightfield heightfield = MakeFlatTerrain();
+    const PcgTerrainGraph graph = BuildTerrainGraph(heightfield, PcgQuadtreeSettings{});
+    const PcgCatalog catalog = MakeCatalog();
+
+    constexpr std::string_view program = R"(
+    catalog "c"
+    rule Trees : patch {
+      match { host: patch }
+      replace {
+        a: scatter(host, spacing = 16 m)
+        first: asset(grass_clumps, source = a, limit = 100, clearance = 8 m)
+        b: scatter(host, spacing = 16 m)
+        second: asset(mossy_rock_formation, source = b, limit = 100, clearance = 8 m)
+        edge a -spawns-> first
+        edge b -spawns-> second
+      }
+    }
+    )";
+    PcgAst ast{};
+    ASSERT_TRUE(ParseAndValidate(program, catalog, ast));
+
+    PcgDecorationResult result{};
+    std::string error{};
+    ASSERT_TRUE(RunPcgDecorations(ast, catalog, graph, heightfield, {}, result, error)) << error;
+
+    // Both scatter nodes produce the same grid anchors; clearance keeps the first node and rejects
+    // every second-node anchor that would stack on top of it.
+    EXPECT_GT(result.instances.size(), 0u);
+    EXPECT_GE(result.stats.rules[0].rejectedSpacing, 1u);
+    for (std::size_t a = 0; a < result.instances.size(); ++a)
+    {
+        for (std::size_t b = a + 1u; b < result.instances.size(); ++b)
+        {
+            const glm::vec2 delta =
+                glm::vec2{result.instances[a].position.x, result.instances[a].position.z} -
+                glm::vec2{result.instances[b].position.x, result.instances[b].position.z};
+            EXPECT_GE(glm::dot(delta, delta), 8.0f * 8.0f - 1.0e-3f);
+        }
+    }
+}
+
 TEST(PcgRewriter, IsDeterministic)
 {
     const TerrainHeightfield heightfield = MakeShoreTerrain();

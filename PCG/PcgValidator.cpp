@@ -266,7 +266,8 @@ bool ValidateNode(const PcgRule& rule, const PcgNodeSpec& node, const PcgCatalog
             argument.name == "id" || argument.name == "source" || argument.name == "variant" ||
             argument.name == "scale" || argument.name == "yaw" || argument.name == "align" ||
             argument.name == "sink" || argument.name == "limit" || argument.name == "gi" ||
-            argument.name == "castShadows" || argument.name == "collision";
+            argument.name == "castShadows" || argument.name == "collision" ||
+            argument.name == "clearance";
         if (!known)
         {
             error = nodeError("unknown argument '" + argument.name + "'");
@@ -277,6 +278,12 @@ bool ValidateNode(const PcgRule& rule, const PcgNodeSpec& node, const PcgCatalog
             argument.value.kind != PcgValue::Kind::Bool)
         {
             error = nodeError("'" + argument.name + "' requires true or false");
+            return false;
+        }
+        if (argument.name == "clearance" && argument.value.kind != PcgValue::Kind::Number &&
+            argument.value.kind != PcgValue::Kind::Range)
+        {
+            error = nodeError("'clearance' requires a distance in metres");
             return false;
         }
     }

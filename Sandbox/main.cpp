@@ -3166,7 +3166,10 @@ private:
             grass.enabled = grassEnabled;
             grassStructuralChanged = true;
         }
-        ImGui::Text("Streamed grid cells: %u", m_renderer->GetGrassGridCellCount());
+        ImGui::Text(
+            "Streamed grid cells: %u near + %u far",
+            m_renderer->GetGrassGridCellCount(),
+            m_renderer->GetGrassFarGridCellCount());
         ImGui::TextDisabled("The grid follows the camera; blades are grown per patch in the mesh shader.");
 
         ImGui::SliderFloat("Patch spacing (m)", &grass.patchSpacingMeters, 1.0f, 12.0f, "%.1f");
@@ -3187,6 +3190,16 @@ private:
         ImGui::SliderFloat("Blade width (m)", &grass.bladeWidthMeters, 0.005f, 0.12f, "%.3f");
         ImGui::SliderFloat("Cull distance (m)", &grass.endDistanceMeters, 20.0f, 400.0f, "%.0f");
         grassStructuralChanged |= ImGui::IsItemDeactivatedAfterEdit();
+        ImGui::SliderFloat("Far cull distance (m)", &grass.farEndDistanceMeters, 200.0f, 2000.0f, "%.0f");
+        grassStructuralChanged |= ImGui::IsItemDeactivatedAfterEdit();
+        ImGui::SliderFloat("Far patch spacing (m)", &grass.farPatchSpacingMeters, 4.0f, 32.0f, "%.0f");
+        grassStructuralChanged |= ImGui::IsItemDeactivatedAfterEdit();
+        ImGui::SliderFloat("Far blade width scale", &grass.farWidthScale, 0.5f, 10.0f, "%.1f");
+        int farBlades = static_cast<int>(grass.farMaxBladesPerPatch);
+        if (ImGui::SliderInt("Far blades per patch", &farBlades, 2, 8))
+        {
+            grass.farMaxBladesPerPatch = static_cast<std::uint32_t>(std::max(farBlades, 1));
+        }
         int clumps = static_cast<int>(grass.clumpsPerPatch);
         if (ImGui::SliderInt("Clumps per patch", &clumps, 1, 8))
         {

@@ -25,6 +25,24 @@ TEST(GrassGrid, CellCountCoversTheCullDistance)
     EXPECT_GT(GrassGridCellCount(settings), small);
 }
 
+TEST(GrassGrid, FarCellCountCoversTheFarDistance)
+{
+    GrassSettings settings{};
+    settings.farPatchSpacingMeters = 10.0f;
+    settings.farEndDistanceMeters = 1000.0f;
+
+    // ceil(1000 / 10) = 100 cells of half extent -> 201 x 201 grid.
+    EXPECT_EQ(GrassFarGridCellCount(settings), 201u * 201u);
+
+    settings.farEndDistanceMeters = 500.0f;
+    EXPECT_EQ(GrassFarGridCellCount(settings), 101u * 101u);
+
+    // Degenerate spacing clamps to 0.5 m: ceil(10 / 0.5) = 20 -> 41 x 41 grid.
+    settings.farPatchSpacingMeters = 0.0f;
+    settings.farEndDistanceMeters = 10.0f;
+    EXPECT_EQ(GrassFarGridCellCount(settings), 41u * 41u);
+}
+
 TEST(GrassGrid, ClampsDegenerateSpacing)
 {
     GrassSettings settings{};

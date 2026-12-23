@@ -135,9 +135,18 @@ TEST(PcgCatalog, ImportsTheAssetLibrary)
     const PcgAsset* treeRibbon = FindPcgAsset(catalog, "tree");
     ASSERT_NE(treeRibbon, nullptr);
     EXPECT_EQ(treeRibbon->role, "landmark");
-    EXPECT_EQ(treeRibbon->alphaMode, "blend");
-    ASSERT_EQ(treeRibbon->variants.size(), 1u);
+    // The leaf materials were converted to alpha MASK so cutout foliage renders through the
+    // opaque G-buffer and shadow path.
+    EXPECT_EQ(treeRibbon->alphaMode, "mask");
+    // The first variant keeps the whole forest ribbon; the remaining variants isolate the
+    // EZTree kit's individual trees/bushes for scattering.
+    ASSERT_EQ(treeRibbon->variants.size(), 8u);
+    EXPECT_EQ(treeRibbon->variants[0].id, "default");
     EXPECT_TRUE(treeRibbon->variants[0].nodeFilter.empty());
+    EXPECT_EQ(treeRibbon->variants[1].id, "Large");
+    ASSERT_EQ(treeRibbon->variants[1].nodeFilter.size(), 1u);
+    EXPECT_EQ(treeRibbon->variants[1].nodeFilter[0], "Tree EZTree0.Large");
+    EXPECT_EQ(treeRibbon->variants[4].id, "Bush006");
 
     const PcgAsset* maple = FindPcgAsset(catalog, "tree2");
     ASSERT_NE(maple, nullptr);
@@ -145,10 +154,10 @@ TEST(PcgCatalog, ImportsTheAssetLibrary)
     // landmarks (no 2.5-unit fit); the grammar scales them down to tree size.
     EXPECT_EQ(maple->role, "landmark");
     ASSERT_EQ(maple->variants.size(), 1u);
-    ASSERT_EQ(maple->variants[0].nodeFilter.size(), 3u);
-    EXPECT_EQ(maple->variants[0].nodeFilter[0], "trunk");
-    EXPECT_EQ(maple->variants[0].nodeFilter[1], "level_1");
-    EXPECT_EQ(maple->variants[0].nodeFilter[2], "level_2");
+    // The maple keeps its stems and leaf cards; only the SketchUp groundcover meshes are dropped.
+    ASSERT_EQ(maple->variants[0].nodeFilter.size(), 2u);
+    EXPECT_EQ(maple->variants[0].nodeFilter[0], "stems");
+    EXPECT_EQ(maple->variants[0].nodeFilter[1], "leaves");
 
     const PcgAsset* grass = FindPcgAsset(catalog, "rbdoo");
     ASSERT_NE(grass, nullptr);

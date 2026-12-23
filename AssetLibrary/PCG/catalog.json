@@ -304,7 +304,7 @@
       ]
     },
     {
-      "alphaMode": "blend",
+      "alphaMode": "mask",
       "biomes": [
         "forest"
       ],
@@ -333,6 +333,55 @@
           "id": "default",
           "lodNodes": [],
           "nodeFilter": []
+        },
+        {
+          "id": "Large",
+          "lodNodes": [],
+          "nodeFilter": [
+            "Tree EZTree0.Large"
+          ]
+        },
+        {
+          "id": "Medium010",
+          "lodNodes": [],
+          "nodeFilter": [
+            "Tree EZTree0.Medium010"
+          ]
+        },
+        {
+          "id": "Medium011",
+          "lodNodes": [],
+          "nodeFilter": [
+            "Tree EZTree0.Medium011"
+          ]
+        },
+        {
+          "id": "Bush006",
+          "lodNodes": [],
+          "nodeFilter": [
+            "Tree EZTree1.Bush006"
+          ]
+        },
+        {
+          "id": "Large001",
+          "lodNodes": [],
+          "nodeFilter": [
+            "Tree EZTree1.Large001"
+          ]
+        },
+        {
+          "id": "Large009",
+          "lodNodes": [],
+          "nodeFilter": [
+            "Tree EZTree1.Large009"
+          ]
+        },
+        {
+          "id": "Medium002",
+          "lodNodes": [],
+          "nodeFilter": [
+            "Tree EZTree1.Medium002"
+          ]
         }
       ]
     },
@@ -366,9 +415,8 @@
           "id": "default",
           "lodNodes": [],
           "nodeFilter": [
-            "trunk",
-            "level_1",
-            "level_2"
+            "stems",
+            "leaves"
           ]
         }
       ]

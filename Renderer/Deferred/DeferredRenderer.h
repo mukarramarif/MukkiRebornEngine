@@ -419,6 +419,7 @@ public:
     void RebuildGrass(const TerrainHeightfield& heightfield);
     void ClearGrass();
     [[nodiscard]] std::uint32_t GetGrassGridCellCount() const { return m_grassGridCellCount; }
+    [[nodiscard]] std::uint32_t GetGrassFarGridCellCount() const { return m_grassFarGridCellCount; }
     [[nodiscard]] bool IsGrassActive() const { return m_grassActive; }
 
     // Lit water surface over the generated terrain. Phase 0 wires the settings and scene plumbing
@@ -453,7 +454,7 @@ public:
 
     // Decoration batching budgets shared with the sandbox PCG window (draw items must stay
     // below the kMaxObjectData budget).
-    inline static constexpr std::uint32_t kMaxDecorationProps = 16000;
+    inline static constexpr std::uint32_t kMaxDecorationProps = 22000;
     inline static constexpr std::uint32_t kMaxDecorationBatches = 4000;
     inline static constexpr float kDecorationCellMeters = 256.0f;
 
@@ -598,9 +599,9 @@ private:
 
 
     // Maximum draw items (scene + model instances) uploaded per frame. Chunked terrain plus
-    // dense PCG decorations can reach over ten thousand items, so the buffer budget leaves room
-    // for LOD copies, decoration props and merged groundcover batches.
-    inline static constexpr std::uint32_t kMaxObjectData = 32768;
+    // dense PCG decorations (with LOD copies for landmarks and multi-variant tree kits) exceed
+    // thirty thousand draw items, so the buffer budget leaves room for all of them.
+    inline static constexpr std::uint32_t kMaxObjectData = 65536;
     // Morph weights per draw item; primitives with more targets warn and render un-morphed.
     inline static constexpr std::uint32_t kMaxMorphTargets = 16;
 
@@ -1199,6 +1200,7 @@ private:
     std::unique_ptr<rhi::Buffer> m_grassHeightBuffer{};
     std::unique_ptr<rhi::Buffer> m_grassBiomeBuffer{};
     std::uint32_t m_grassGridCellCount = 0;
+    std::uint32_t m_grassFarGridCellCount = 0;
     std::unique_ptr<rhi::Shader> m_grassCullShader{};
     std::unique_ptr<rhi::Shader> m_grassMeshShader{};
     std::unique_ptr<rhi::Shader> m_grassFragmentShader{};

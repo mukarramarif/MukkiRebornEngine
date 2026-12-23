@@ -49,8 +49,12 @@ LODs driven through mesh shaders (meshlets) and CPU/GPU culling.
       patches with high limits, and add a baseline groundcover-grass rule using the catalog clump
       asset so merged groundcover batches are populated.
 - [x] **Grass density and tiers.** Stream tighter, denser grass patches around the camera with a
-      sharper distance LOD curve (full near, thinned and widened mid/far), keeping patch culling
-      (frustum + distance + biome/slope) and the per-tier mesh dispatch inside the frame budget.
+      sharper distance LOD curve (full near, thinned and widened mid/far) plus a coarse far meadow
+      tier out to 1000 m, keeping patch culling (frustum + distance + biome/slope) and the two
+      indirect mesh dispatches inside the frame budget.
+- [x] **Green biome variety.** Mix mature/young maples, single pines and conifer groves, EZTree
+      understory trees/bushes, quiver shrubs, logs, mossy mounds and boulders across forest and
+      meadow, with clearance spacing and a forest/meadow edge rule so assets don't stack.
 - [ ] **Per-cell groundcover LOD.** Pick the catalog LOD node per groundcover cell by camera
       distance instead of always baking the lowest LOD.
 - [ ] **Static prop colliders.** Optional collision shapes for scattered rocks and trees.

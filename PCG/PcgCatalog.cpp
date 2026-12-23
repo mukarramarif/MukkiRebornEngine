@@ -631,10 +631,32 @@ bool ImportPcgCatalog(
 
     // Plain `<folder>/scene.gltf` exports without Poly Haven metadata (hand-placed assets like
     // tree/ and tree2/). Ids come from the folder names; the role is derived from the authored
-    // bounds. Assets exported with overlapping LOD copies list the node subtrees to keep in
-    // `nodeFilters` (all other nodes are dropped when the variant loads as a prop).
-    static const std::unordered_map<std::string, std::vector<std::string>> nodeFilters = {
-        {"tree2", {"trunk", "level_1", "level_2"}},
+    // bounds. Assets exported with overlapping LOD copies or multi-tree kits list the node
+    // subtrees to keep per variant in `plainVariants` (all other nodes are dropped when the
+    // variant loads). The first variant is the default used when a rule does not pick one.
+    struct PlainVariantSpec
+    {
+        std::string id{};
+        std::vector<std::string> nodeFilter{};
+    };
+    static const std::unordered_map<std::string, std::vector<PlainVariantSpec>> plainVariants = {
+        // tree2 (sugar maple) keeps the stems AND the leaf cards, dropping only the SketchUp
+        // groundcover meshes. Keeping just the branch levels left the trees leafless.
+        {"tree2", {{"default", {"stems", "leaves"}}}},
+        // tree/ is the EZTree kit: seven distinct trees/bushes laid out in one export. The whole
+        // kit stays as the default forest ribbon; the extra variants isolate each tree shape so
+        // ornaments can scatter individual trees.
+        {"tree",
+         {
+             {"default", {}},
+             {"Large", {"Tree EZTree0.Large"}},
+             {"Medium010", {"Tree EZTree0.Medium010"}},
+             {"Medium011", {"Tree EZTree0.Medium011"}},
+             {"Bush006", {"Tree EZTree1.Bush006"}},
+             {"Large001", {"Tree EZTree1.Large001"}},
+             {"Large009", {"Tree EZTree1.Large009"}},
+             {"Medium002", {"Tree EZTree1.Medium002"}},
+         }},
     };
     for (const std::filesystem::directory_entry& entry :
          std::filesystem::directory_iterator{catalog.root})
@@ -709,13 +731,22 @@ bool ImportPcgCatalog(
             asset.biomes.push_back("forest");
         }
 
-        PcgAssetVariant variant{};
-        variant.id = "default";
-        if (const auto filter = nodeFilters.find(id); filter != nodeFilters.end())
+        if (const auto specs = plainVariants.find(id); specs != plainVariants.end())
         {
-            variant.nodeFilter = filter->second;
+            for (const PlainVariantSpec& spec : specs->second)
+            {
+                PcgAssetVariant variant{};
+                variant.id = spec.id;
+                variant.nodeFilter = spec.nodeFilter;
+                asset.variants.push_back(std::move(variant));
+            }
         }
-        asset.variants.push_back(std::move(variant));
+        else
+        {
+            PcgAssetVariant variant{};
+            variant.id = "default";
+            asset.variants.push_back(std::move(variant));
+        }
 
         catalog.assets.push_back(std::move(asset));
         const PcgAsset& imported = catalog.assets.back();
