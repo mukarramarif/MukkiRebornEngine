@@ -22,6 +22,22 @@ struct WaterUniform
 
 static const float kWaveTwoPi = 6.28318530718;
 
+// Approximate world-space pixel footprint on the horizontal water plane from the view distance
+// and grazing angle (about 2 * tan(35 deg) / 720 px). Distant/grazing water gets a large
+// footprint, which the wave and detail filters use to suppress sub-pixel waves.
+float WaterFootprint(float distanceMeters, float3 ray)
+{
+    const float pixelAngle = 0.002;
+    return max(distanceMeters, 0.0) * pixelAngle / max(abs(ray.y), 0.1);
+}
+
+// 1 while a wave of `wavelength` is resolved by the pixel footprint, fading to 0 once the footprint
+// approaches the wavelength so the component would alias (shimmer).
+float WaterWaveFilter(float wavelength, float footprint)
+{
+    return 1.0 - smoothstep(0.12 * wavelength, 0.6 * wavelength, footprint);
+}
+
 // Wave spectrum: seven directional components spread around the wind direction. Long swells get
 // more amplitude, and every component travels at the deep-water gravity dispersion speed
 // sqrt(g * k) so ripples outrun the swell instead of moving as one rigid pattern.
@@ -29,6 +45,7 @@ void WaterWaveSample(
     float2 position,
     float time,
     WaterUniform u,
+    float footprint,
     out float height,
     out float2 gradient,
     out float jacobian,
@@ -58,7 +75,10 @@ void WaterWaveSample(
         // scene's sea state controls how fast the surface evolves.
         const float angularSpeed = sqrt(9.81 * waveNumber) * windSpeed * 0.25;
         const float phase = dot(direction, position) * waveNumber + angularSpeed * time;
-        const float weight = amplitude * amplitudeScale[wave];
+        // Low-pass each component by its wavelength against the pixel footprint so short waves drop
+        // out at distance instead of aliasing into a shimmering normal.
+        const float wavelength = 1.0 / max(frequency, 1e-5);
+        const float weight = amplitude * amplitudeScale[wave] * WaterWaveFilter(wavelength, footprint);
         const float sine = sin(phase);
         const float cosine = cos(phase);
 
@@ -125,43 +145,46 @@ float WaterFbmSwellHeight(float2 position, float time, WaterUniform u)
     return WaterFbm(p) * amplitude * 1.1;
 }
 
-float WaterWaveHeight(float2 position, float time, WaterUniform u)
+float WaterWaveHeight(float2 position, float time, WaterUniform u, float footprint)
 {
     float height;
     float2 gradient;
     float jacobian;
     float breaking;
-    WaterWaveSample(position, time, u, height, gradient, jacobian, breaking);
-    return height + WaterFbmSwellHeight(position, time, u);
+    WaterWaveSample(position, time, u, footprint, height, gradient, jacobian, breaking);
+    const float swellWavelength = 1.0 / max(max(u.waves.y, 1e-4) * 0.6, 1e-5);
+    return height + WaterFbmSwellHeight(position, time, u) * WaterWaveFilter(swellWavelength, footprint);
 }
 
 // Y-up world normal from the analytic partial derivatives of the wave height plus the fbm swell
-// gradient, tilted further by the choppiness compression term.
-float3 WaterWaveNormal(float2 position, float time, WaterUniform u)
+// gradient, tilted further by the choppiness compression term. `footprint` low-passes the wave
+// spectrum in world-space pixel units (see WaterFootprint).
+float3 WaterWaveNormal(float2 position, float time, WaterUniform u, float footprint)
 {
     float height;
     float2 gradient;
     float jacobian;
     float breaking;
-    WaterWaveSample(position, time, u, height, gradient, jacobian, breaking);
+    WaterWaveSample(position, time, u, footprint, height, gradient, jacobian, breaking);
 
     const float eps = 0.6;
     const float base = WaterFbmSwellHeight(position, time, u);
     const float dx = WaterFbmSwellHeight(position + float2(eps, 0.0), time, u);
     const float dz = WaterFbmSwellHeight(position + float2(0.0, eps), time, u);
-    gradient += float2(dx - base, dz - base) / eps;
+    const float swellWavelength = 1.0 / max(max(u.waves.y, 1e-4) * 0.6, 1e-5);
+    gradient += (float2(dx - base, dz - base) / eps) * WaterWaveFilter(swellWavelength, footprint);
 
     return normalize(float3(-gradient.x, jacobian, -gradient.y));
 }
 
 // 0 when the surface is merely rolling, rising toward 1 where a crest is compressing/breaking.
-float WaterWaveBreaking(float2 position, float time, WaterUniform u)
+float WaterWaveBreaking(float2 position, float time, WaterUniform u, float footprint)
 {
     float height;
     float2 gradient;
     float jacobian;
     float breaking;
-    WaterWaveSample(position, time, u, height, gradient, jacobian, breaking);
+    WaterWaveSample(position, time, u, footprint, height, gradient, jacobian, breaking);
     return breaking;
 }
 
