@@ -380,8 +380,24 @@ protected:
         }
 
         ++m_frameCount;
+        if (m_maxFrames > 0 && m_frameCount > kBenchmarkWarmupFrames)
+        {
+            const double frameMs = static_cast<double>(m_frameTimeMs);
+            m_benchmarkSumMs += frameMs;
+            m_benchmarkMaxMs = std::max(m_benchmarkMaxMs, frameMs);
+            ++m_benchmarkSamples;
+        }
         if (m_maxFrames > 0 && m_frameCount >= m_maxFrames)
         {
+            if (m_benchmarkSamples > 0)
+            {
+                MRE_INFO(
+                    "Benchmark: avg {:.2f} ms, max {:.2f} ms over {} frames ({} frame budget)",
+                    m_benchmarkSumMs / static_cast<double>(m_benchmarkSamples),
+                    m_benchmarkMaxMs,
+                    m_benchmarkSamples,
+                    m_benchmarkTargetMs);
+            }
             RequestExit();
         }
     }
@@ -4833,6 +4849,11 @@ private:
     std::vector<std::filesystem::path> m_environmentMaps{};
     std::string m_sceneStatus{};
     float m_frameTimeMs = 0.0f;
+    // Headless benchmark summary logged when `--frames` finishes (skips warmup frames).
+    double m_benchmarkSumMs = 0.0;
+    double m_benchmarkMaxMs = 0.0;
+    int m_benchmarkSamples = 0;
+    int m_benchmarkTargetMs = 30;
     int m_selectedLight = 0;
     int m_selectedObject = 0;
     int m_selectedProbe = -1;
@@ -4844,6 +4865,7 @@ private:
     int m_sceneFileIndex = 0;
     int m_maxFrames = 0;
     int m_frameCount = 0;
+    inline static constexpr int kBenchmarkWarmupFrames = 15;
     bool m_terrainDemo = false;
     bool m_shadowMaskView = false;
     bool m_staticCamera = false;
