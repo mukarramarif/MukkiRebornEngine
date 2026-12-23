@@ -223,7 +223,9 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   Bezier-blade helpers, RNG (stable per world cell), push constants, wind and terrain sampling;
   `grass.mesh.slang` grows up to 32 blades per patch (8 vertices / 6 triangles each, inside the
   guaranteed 256/256 mesh output limits) grouped into `clumpsPerPatch` tufts tightened by
-  `clumpRadiusScale`, thins the blade count with distance while widening the survivors, grounds each
+  `clumpRadiusScale`, thins the blade count with distance while widening the survivors (the
+  defaults use 2 m patches, 150 m cull distance and 4 clumps, ~8 blades/m^2 in the full-detail near
+  field), grounds each
   blade on the heightfield, evaluates the current and previous wind pose for motion vectors, and
   `grass.frag.slang` writes all eight G-buffer targets (root-to-tip self shadow, meadow noise,
   ground-normal blended normal). Grass draws through a secondary command buffer inside the G-buffer
@@ -477,13 +479,23 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   material; the sugar maple drops from 110 draw items to 1) and landmarks additionally request
   static LODs (`ModelLodRequest` in `LoadModelResources`): `Assets/ModelLod.cpp` simplifies the
   merged model three times with meshoptimizer (`BuildModelLod`; LOD primitive `rayTracing = false`
-  so only LOD 0 joins the TLAS), `UploadModel` shares LOD 0's materials for the extra draw item
+  so only LOD 0 joins the TLAS; per-LOD error budget grows 0.04/0.10/0.25 so foliage cards actually
+  reduce, and `ModelLodRequest::maxBaseTriangles` pre-simplifies heavy scans once before upload
+  (16k for landmarks, 8k for props) while keeping LOD 0 traced), `UploadModel` shares LOD 0's materials for the extra draw item
   lists (`ModelResources::lodDrawItems`/`lodDistances`), and `AddModelInstance` adds hidden copies
   per instance that `UpdateStaticLods` toggles by camera distance through `StaticLodForDistance`
   (hysteresis; LOD copies render through the same meshlet/mesh-shader and frustum/shadow culling
   as LOD 0). Follow-ups: per-cell groundcover LOD selection, static prop colliders.
+  Poly Haven tree pack assets added under `AssetLibrary/PCG` (metadata JSON layout):
+  `pine_sapling_small` (3 variants, conifer), `quiver_tree_01`, `quiver_tree_02` (dry-zone trees)
+  and `dead_tree_trunk_02` (prop log). `ImportPcgCatalog` sets each non-groundcover variant's
+  `nodeFilter` to its main node (keeping multi-variant packs separate and the loader's `_meshN`
+  split children in the same variant), excludes tree-category assets from the groundcover role, and
+  maps `desert biome` to grassland+rock. The terrain grammar is now mixed woodland (maples, pines,
+  dead logs, quiver trees over grassland, plus the groundcover clumps) and the scene carries the
+  sunrise HDR environment and clouds so the flight sky view shows the full stack.
   `Sandbox/Scenes/terrain.scene.json` runs the demo grammar with ~135k instances (120k grass
-  tufts in ~2.4k merged batches, rocks, snow, mounds, ~2.9k sugar maples with LODs and two
+  tufts in ~2.4k merged batches, rocks, snow, mounds, ~3k mixed trees with LODs and two
   forest-ribbon landmarks); `BuildDecorationModels` and the scene decoration result release easily rebuilt
   data (the instance list) after batching and `LoadScene` catches `std::bad_alloc` so a dense
   run degrades to no decorations instead of crashing.
@@ -577,7 +589,12 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   displaced surface intersection with distance fades to avoid far-field shimmer; `spectralWavesEnabled`
   (JSON/binary v16) toggles the FFT field, whose patch size follows the wind-speed dominant
   wavelength and tiles in the shader with wrapped bilinear sampling. The CPU mirror has tests in
-  `Tests/test_water.cpp`. Water is a
+  `Tests/test_water.cpp`. Distant shimmer is suppressed by a world-space pixel-footprint filter
+  (`WaterFootprint` / `WaterWaveFilter` in `water.slang`): each analytic wave component, the fbm
+  swell, the FFT ocean slopes (per-texel), both detail-normal layers, foam noise and screen-space
+  reflection confidence fade as their wavelength/texel approaches the footprint, the normal flattens
+  toward up, and the filtered slope variance is baked into roughness so far-field specular stays a
+  broad smooth highlight. Water is a
   volume: above water the refracted scene is attenuated/in-scattered along the surface-to-bed path
   (`WaterVolumeRadiance`), `surfaceOpacity` alpha-blends the translucent top layer, and an
   underwater camera gets full-scene volume fog plus the underside surface (Snell's window, total

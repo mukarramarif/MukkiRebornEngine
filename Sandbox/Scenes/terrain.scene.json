@@ -6,6 +6,31 @@
     "stepHz": 60.0,
     "subSteps": 4
   },
+  "environment": {
+    "map": "../../../AssetLibrary/lakeside_sunrise_2k.hdr",
+    "intensity": 0.85
+  },
+  "clouds": {
+    "enabled": true,
+    "coverage": 0.42,
+    "cloudType": 0.33,
+    "density": 0.022,
+    "detailStrength": 0.35,
+    "layerBottomKm": 1.6,
+    "layerTopKm": 3.6,
+    "altitudeVariationKm": 0.4,
+    "windSpeed": 20.0,
+    "windDirectionRadians": 0.7,
+    "curlStrength": 1.0,
+    "coverageVariation": 0.5,
+    "primarySteps": 64,
+    "lightSteps": 6,
+    "resolutionScale": 0.5,
+    "temporalBlend": 0.88,
+    "godRayIntensity": 0.35,
+    "shadowEnabled": true,
+    "shadowStrength": 0.8
+  },
   "terrain": {
     "enabled": true,
     "seed": 2026,
