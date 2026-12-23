@@ -1,34 +1,65 @@
 # Sandbox/PCG/terrain.pcgg
 # Demo decoration grammar for the generated terrain. Host types are the quadtree
 # leaves (patch) and the shared edges between them (boundary). Rules run after
-# the built-in quadtree subdivision stage.
+# the built-in quadtree subdivision stage. The first matching rule wins per host,
+# so each vegetation rule carries both its trees and its groundcover scatter.
 catalog "AssetLibrary/PCG/catalog.json"
 
-# Sparse sugar maples and the forest-ribbon landmark over flat, dry meadow and
-# forest floor patches. One rule per host type (the first matching rule wins).
-rule MeadowCover : patch {
+# Dense sugar-maple forest with groundcover grass over dry forest floor patches.
+rule ForestVegetation : patch {
   match {
     host: patch
-    guard host.biome in { grassland, forest }
-    guard host.slope <= 25 deg
+    guard host.biome in { forest }
+    guard host.slope <= 28 deg
     guard host.water == false
     guard host.area >= 40 m2
   }
   replace {
-    # Sugar maples: single trees (tree2) scattered sparsely over the meadows and
-    # forest floor. The export is authored in centimetres (325 units tall), so it
-    # loads at world scale and the instance scale brings it down to ~16-29 m.
-    t: cluster(host, radius = 3 m .. 8 m, count = 1 .. 2)
-    tree: asset(tree2, source = t, scale = 0.05 .. 0.09, yaw = random, sink = 0.4 m,
-                limit = 40, collision = false)
+    # Sugar maples (tree2): one tree every ~8-13 m closes the canopy. The export is
+    # authored in centimetres (325 units tall), so it loads at world scale and the
+    # instance scale brings it down to ~16-32 m.
+    t: scatter(host, spacing = 8 m .. 13 m, jitter = 0.5)
+    forest: asset(tree2, source = t, scale = 0.05 .. 0.10, yaw = random, sink = 0.4 m,
+                  limit = 2400, collision = false)
+
+    # Groundcover grass clumps merged into world-space batches per cell.
+    g: scatter(host, spacing = 1.8 m .. 3.2 m)
+    clumps: asset(rbdoo, source = g, variant = { VarA: 1, VarB: 1, VarC: 1 },
+                  scale = 0.9 .. 1.7, yaw = random, align = 0.5, sink = 0.05 m,
+                  limit = 60000, castShadows = false, gi = false, collision = false)
 
     # Dense forest ribbon (tree): a world-scale landmark, two of them per scene.
     r: cluster(host, radius = 1 m .. 2 m, count = 1)
     ribbon: asset(tree, source = r, scale = 0.35 .. 0.55, yaw = random, sink = 2 m,
                   limit = 2, castShadows = false, gi = false)
 
-    edge t -spawns-> tree
+    edge t -spawns-> forest
+    edge g -spawns-> clumps
     edge r -spawns-> ribbon
+  }
+}
+
+# Scattered meadow trees and groundcover grass over flat grassland patches.
+rule MeadowVegetation : patch {
+  match {
+    host: patch
+    guard host.biome in { grassland }
+    guard host.slope <= 25 deg
+    guard host.water == false
+    guard host.area >= 40 m2
+  }
+  replace {
+    t: scatter(host, spacing = 18 m .. 32 m, jitter = 0.6)
+    tree: asset(tree2, source = t, scale = 0.05 .. 0.09, yaw = random, sink = 0.4 m,
+                limit = 500, collision = false)
+
+    g: scatter(host, spacing = 2.0 m .. 3.6 m)
+    clumps: asset(rbdoo, source = g, variant = { VarA: 1, VarB: 1, VarC: 1 },
+                  scale = 0.9 .. 1.7, yaw = random, align = 0.6, sink = 0.05 m,
+                  limit = 60000, castShadows = false, gi = false, collision = false)
+
+    edge t -spawns-> tree
+    edge g -spawns-> clumps
   }
 }
 
