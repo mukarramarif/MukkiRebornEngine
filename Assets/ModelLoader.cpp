@@ -26,6 +26,7 @@
 #include <assimp/postprocess.h>
 #include <assimp/scene.h>
 
+#include <glm/gtc/matrix_inverse.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <glm/gtc/type_ptr.hpp>
@@ -657,6 +658,128 @@ bool FilterModelNodes(GltfModel& model, const std::vector<std::string>& keepName
     return true;
 }
 
+// Bakes every node's world transform into its primitives and merges primitives that share a
+// material. Returns false when no geometry survived; animated/skinned models are left untouched.
+bool MergeStaticPrimitivesByMaterial(GltfModel& model)
+{
+    if (!model.skins.empty() || !model.animations.empty())
+    {
+        return !model.primitives.empty();
+    }
+
+    std::unordered_map<int, GltfPrimitive> mergedByMaterial{};
+    std::vector<int> materialOrder{};
+    for (const GltfNode& node : model.nodes)
+    {
+        if (node.meshIndex < 0 || node.meshIndex >= static_cast<int>(model.meshPrimitives.size()))
+        {
+            continue;
+        }
+        const glm::mat4& transform = node.worldTransform;
+        const glm::mat3 linear{transform};
+        const bool mirrored = glm::determinant(linear) < 0.0f;
+        const glm::mat3 normalMatrix = glm::transpose(glm::inverse(linear));
+        for (const std::uint32_t primitiveIndex :
+             model.meshPrimitives[static_cast<std::size_t>(node.meshIndex)])
+        {
+            if (primitiveIndex >= model.primitives.size())
+            {
+                continue;
+            }
+            const GltfPrimitive& source = model.primitives[primitiveIndex];
+            if (source.vertices.empty() || source.indices.size() < 3u)
+            {
+                continue;
+            }
+
+            auto found = mergedByMaterial.find(source.materialIndex);
+            if (found == mergedByMaterial.end())
+            {
+                materialOrder.push_back(source.materialIndex);
+                GltfPrimitive fresh{};
+                fresh.materialIndex = source.materialIndex;
+                fresh.rasterize = true;
+                fresh.rayTracing = true;
+                found = mergedByMaterial.emplace(source.materialIndex, std::move(fresh)).first;
+            }
+            GltfPrimitive& target = found->second;
+
+            const std::uint32_t vertexBase = static_cast<std::uint32_t>(target.vertices.size());
+            target.vertices.reserve(vertexBase + source.vertices.size());
+            for (const GltfVertex& vertex : source.vertices)
+            {
+                GltfVertex transformed = vertex;
+                transformed.position = glm::vec3{transform * glm::vec4{vertex.position, 1.0f}};
+                transformed.normal = normalMatrix * vertex.normal;
+                transformed.joints[0] = 0u;
+                transformed.joints[1] = 0u;
+                transformed.joints[2] = 0u;
+                transformed.joints[3] = 0u;
+                transformed.weights[0] = 0.0f;
+                transformed.weights[1] = 0.0f;
+                transformed.weights[2] = 0.0f;
+                transformed.weights[3] = 0.0f;
+                target.vertices.push_back(transformed);
+            }
+            const std::size_t indexBase = target.indices.size();
+            target.indices.resize(indexBase + (source.indices.size() / 3u) * 3u);
+            for (std::size_t triangle = 0; triangle + 2u < source.indices.size(); triangle += 3u)
+            {
+                target.indices[indexBase + triangle] = vertexBase + source.indices[triangle];
+                target.indices[indexBase + triangle + 1u] =
+                    vertexBase + source.indices[triangle + (mirrored ? 2u : 1u)];
+                target.indices[indexBase + triangle + 2u] =
+                    vertexBase + source.indices[triangle + (mirrored ? 1u : 2u)];
+            }
+        }
+    }
+
+    if (materialOrder.empty())
+    {
+        return false;
+    }
+
+    std::vector<GltfPrimitive> primitives{};
+    primitives.reserve(materialOrder.size());
+    for (const int materialIndex : materialOrder)
+    {
+        primitives.push_back(std::move(mergedByMaterial[materialIndex]));
+    }
+
+    model.primitives = std::move(primitives);
+    model.meshPrimitives.clear();
+    model.meshPrimitives.emplace_back();
+    model.vertexCount = 0;
+    model.triangleCount = 0;
+    model.minBounds = glm::vec3{std::numeric_limits<float>::max()};
+    model.maxBounds = glm::vec3{std::numeric_limits<float>::lowest()};
+    for (std::uint32_t primitiveIndex = 0; primitiveIndex < model.primitives.size(); ++primitiveIndex)
+    {
+        model.meshPrimitives[0].push_back(primitiveIndex);
+        const GltfPrimitive& primitive = model.primitives[primitiveIndex];
+        model.vertexCount += primitive.vertices.size();
+        model.triangleCount += primitive.indices.size() / 3u;
+        for (const GltfVertex& vertex : primitive.vertices)
+        {
+            model.minBounds = glm::min(model.minBounds, vertex.position);
+            model.maxBounds = glm::max(model.maxBounds, vertex.position);
+        }
+    }
+
+    GltfNode node{};
+    node.name = "merged";
+    node.meshIndex = 0;
+    node.localTransform = glm::mat4{1.0f};
+    node.worldTransform = glm::mat4{1.0f};
+    node.boundsMin = model.minBounds;
+    node.boundsMax = model.maxBounds;
+    model.nodes.clear();
+    model.nodes.push_back(std::move(node));
+    model.rootNodes.clear();
+    model.rootNodes.push_back(0);
+    return true;
+}
+
 } // namespace
 
 glm::mat4 ComposeNodeTransform(
@@ -1205,6 +1328,12 @@ bool LoadModel(
     if (!options.nodeFilter.empty() && !FilterModelNodes(model, options.nodeFilter))
     {
         MRE_ERROR("Model file '{}' node filter kept no geometry", PathToUtf8(path));
+        return false;
+    }
+
+    if (options.mergeStaticPrimitives && !MergeStaticPrimitivesByMaterial(model))
+    {
+        MRE_ERROR("Model file '{}' merge produced no geometry", PathToUtf8(path));
         return false;
     }
 

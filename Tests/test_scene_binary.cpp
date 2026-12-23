@@ -379,6 +379,24 @@ TEST(SceneBinary, DecodesLegacyVersionFiveWithoutSceneSettings)
     EXPECT_FALSE(decoded.hasClouds);
 }
 
+TEST(SceneBinary, RoundTripsLargeDecorationProgram)
+{
+    // The embedded PCG grammar grows with the vegetation rules; it must round-trip past the old 4
+    // KiB string cap.
+    mukki::SceneDescription scene = MakeScene();
+    scene.decorations.programSource.reserve(9000u);
+    while (scene.decorations.programSource.size() < 8192u)
+    {
+        scene.decorations.programSource += "// vegetation rule padding line\n";
+    }
+
+    const std::vector<std::byte> data = mukki::SceneBinary::Encode(scene);
+    mukki::SceneDescription decoded{};
+    std::string error{};
+    ASSERT_TRUE(mukki::SceneBinary::Decode(data, decoded, error)) << error;
+    EXPECT_EQ(decoded.decorations.programSource, scene.decorations.programSource);
+}
+
 TEST(SceneBinary, WriteAndReadFile)
 {
     const std::filesystem::path path = std::filesystem::temp_directory_path() / "mukki_test_scene.mres";

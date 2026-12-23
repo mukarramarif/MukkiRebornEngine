@@ -216,6 +216,11 @@ struct GltfLoadOptions
     // tree exports) and stray ground meshes. World transforms are baked before filtering, so
     // dropped container nodes do not move the kept geometry.
     std::vector<std::string> nodeFilter{};
+    // Bakes node world transforms into the vertices and merges every primitive sharing a material
+    // into one primitive, collapsing the node hierarchy to a single root. Static props (trees with
+    // hundreds of node primitives) then cost one draw item per material instead of one per node.
+    // Models with skins or animations are left unmerged so animation keeps working.
+    bool mergeStaticPrimitives = false;
 };
 
 [[nodiscard]] bool LoadModel(

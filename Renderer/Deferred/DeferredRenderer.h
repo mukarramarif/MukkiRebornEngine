@@ -62,6 +62,26 @@ enum class ModelFitMode : std::uint8_t
     OriginPivot,
 };
 
+// One simplified static LOD uploaded alongside a prop model (LOD 1..n). `model` shares the base
+// model's material indices (its own materials/images/textures are ignored) and its primitives are
+// raster-only, so only LOD 0 enters the ray tracing scene. `distanceMeters` is the camera distance
+// at which this LOD becomes active.
+struct ModelLodUpload
+{
+    GltfModel model{};
+    float distanceMeters = 0.0f;
+};
+
+// How LoadModelResources prepares a static prop model: optional primitive merging (baked node
+// transforms, one primitive per material) and static LODs generated with meshoptimizer.
+struct ModelLodRequest
+{
+    bool mergePrimitives = false;
+    std::vector<float> ratios{};
+    std::vector<float> distancesMeters{};
+    std::uint64_t minTriangles = 2000;
+};
+
 struct SceneUniform
 {
     glm::mat4 viewProjection{1.0f};
@@ -429,7 +449,7 @@ public:
 
     // Decoration batching budgets shared with the sandbox PCG window (draw items must stay
     // below the kMaxObjectData budget).
-    inline static constexpr std::uint32_t kMaxDecorationProps = 13000;
+    inline static constexpr std::uint32_t kMaxDecorationProps = 16000;
     inline static constexpr std::uint32_t kMaxDecorationBatches = 4000;
     inline static constexpr float kDecorationCellMeters = 256.0f;
 
@@ -641,7 +661,26 @@ private:
         // selection distances and the chunk draw item slots are derived from `primitiveIndex`.
         std::vector<TerrainChunk> terrainChunks{};
         TerrainLodSettings terrainLod{};
+        // Static prop LODs (LOD 1..n) as draw item lists sharing the base materials. The runtime
+        // toggles LOD copies per instance by camera distance; `lodDistances` mirrors the upload
+        // order and holds the camera distance at which each LOD becomes active.
+        std::vector<std::vector<DrawItem>> lodDrawItems{};
+        std::vector<float> lodDistances{};
     };
+
+    // Static prop LOD selection state: every LOD of an instance owns its own draw item copies
+    // (only the selected one is visible). Mirrors the terrain chunk LOD scheme.
+    inline static constexpr std::uint32_t kMaxStaticLods = 4;
+    struct StaticLodInstanceState
+    {
+        std::size_t sceneObjectIndex = 0;
+        std::size_t modelIndex = 0;
+        std::array<std::size_t, kMaxStaticLods> firstDrawItem{};
+        std::array<std::size_t, kMaxStaticLods> drawItemCount{};
+        std::uint32_t lodCount = 0;
+        std::uint32_t selectedLod = 0;
+    };
+    std::vector<StaticLodInstanceState> m_staticLodInstances{};
 
     struct SceneObjectInstance
     {
@@ -815,6 +854,7 @@ private:
     void ConfigureTerrainLod(const ModelResources& model, std::size_t firstDrawItem);
     // Picks one visible LOD per terrain chunk from the camera distance (with hysteresis).
     void UpdateTerrainLod(const glm::vec3& cameraPosition);
+    void UpdateStaticLods(const glm::vec3& cameraPosition);
     void BuildAccelerationStructures(rhi::CommandList& commandList, std::uint32_t frameIndex);
     bool CreateGiResources(rhi::Device& device);
     void UpdateGiUniform(
@@ -896,11 +936,13 @@ private:
     [[nodiscard]] std::optional<std::size_t> UploadModel(
         const std::filesystem::path& path,
         GltfModel& model,
-        ModelFitMode fitMode = ModelFitMode::ScaleToFit);
+        ModelFitMode fitMode = ModelFitMode::ScaleToFit,
+        const std::vector<ModelLodUpload>& lods = {});
     [[nodiscard]] std::optional<std::size_t> LoadModelResources(
         const std::filesystem::path& path,
         ModelFitMode fitMode = ModelFitMode::ScaleToFit,
-        std::vector<std::string> nodeFilter = {});
+        std::vector<std::string> nodeFilter = {},
+        const ModelLodRequest* lodRequest = nullptr);
     void AddModelInstance(
         std::size_t modelIndex,
         const glm::mat4& transform,

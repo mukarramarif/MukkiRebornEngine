@@ -653,6 +653,36 @@ TEST(GltfLoader, NodeFilterKeepsSubtreesAndPrunesPrimitives)
     std::filesystem::remove_all(directory, removeError);
 }
 
+TEST(GltfLoader, MergeStaticPrimitivesCollapsesNodes)
+{
+    const std::filesystem::path directory =
+        std::filesystem::temp_directory_path() / "mukki_gltf_merge_test";
+    const std::filesystem::path gltfPath = WriteFilterTestGltf(directory);
+
+    mukki::GltfLoadOptions options{};
+    options.mergeStaticPrimitives = true;
+    mukki::GltfModel model{};
+    ASSERT_TRUE(mukki::LoadModel(gltfPath, model, options));
+
+    // Both triangles share the default material, so they merge into one primitive under one
+    // identity node with the container translation baked into the vertices.
+    ASSERT_EQ(model.primitives.size(), 1u);
+    ASSERT_EQ(model.nodes.size(), 1u);
+    EXPECT_EQ(model.nodes[0].meshIndex, 0);
+    ASSERT_EQ(model.meshPrimitives.size(), 1u);
+    EXPECT_EQ(model.meshPrimitives[0].size(), 1u);
+    EXPECT_EQ(model.vertexCount, 6u);
+    EXPECT_EQ(model.triangleCount, 2u);
+    EXPECT_FLOAT_EQ(model.minBounds.x, 5.0f);
+    // The dropped sibling mesh sits at x = 10..11 in the container's space, so 15..16 world.
+    EXPECT_FLOAT_EQ(model.maxBounds.x, 16.0f);
+    EXPECT_FLOAT_EQ(model.maxBounds.y, 6.0f);
+    EXPECT_FLOAT_EQ(model.maxBounds.z, 8.0f);
+
+    std::error_code removeError{};
+    std::filesystem::remove_all(directory, removeError);
+}
+
 TEST(GltfLoader, NodeFilterKeepingNothingFails)
 {
     const std::filesystem::path directory =

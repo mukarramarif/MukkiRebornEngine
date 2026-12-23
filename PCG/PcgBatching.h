@@ -26,6 +26,9 @@ struct PcgPropInstance
     // Landmarks keep their authored world size (no 2.5-unit fit) so huge assets like the
     // forest ribbon are not shrunk by the prop fit.
     bool keepWorldScale = false;
+    // Landmarks also upload simplified static LODs (generated when the merged model is heavy
+    // enough) and switch them per instance by camera distance.
+    bool enableLods = false;
     // Per-instance shadow/GI visibility from the grammar (skips shadow views and the TLAS).
     bool castShadows = true;
     bool gi = true;

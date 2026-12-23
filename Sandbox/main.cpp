@@ -392,11 +392,15 @@ protected:
             if (m_benchmarkSamples > 0)
             {
                 MRE_INFO(
-                    "Benchmark: avg {:.2f} ms, max {:.2f} ms over {} frames ({} frame budget)",
+                    "Benchmark: avg {:.2f} ms, max {:.2f} ms over {} frames ({} frame budget); "
+                    "draw items {}/{} visible, grass cells {}",
                     m_benchmarkSumMs / static_cast<double>(m_benchmarkSamples),
                     m_benchmarkMaxMs,
                     m_benchmarkSamples,
-                    m_benchmarkTargetMs);
+                    m_benchmarkTargetMs,
+                    m_renderer->GetVisibleDrawItemCount(),
+                    m_renderer->GetTotalDrawItemCount(),
+                    m_renderer->GetGrassGridCellCount());
             }
             RequestExit();
         }

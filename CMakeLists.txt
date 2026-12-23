@@ -130,6 +130,7 @@ add_library(mukki_engine STATIC
     Application/Window.cpp
     Assets/AsyncGltfLoader.cpp
     Assets/ModelLoader.cpp
+    Assets/ModelLod.cpp
     Assets/HdrLoader.cpp
     Core/Engine.cpp
     Core/JobSystem.cpp

@@ -1,6 +1,7 @@
 #include "Renderer/Deferred/DeferredRenderer.h"
 
 #include "Assets/ModelLoader.h"
+#include "Assets/ModelLod.h"
 #include "Assets/HdrLoader.h"
 #include "Core/JobSystem.h"
 #include "PCG/PcgParser.h"
@@ -56,6 +57,7 @@ float MaximumScale(const glm::mat4& transform)
          glm::length(glm::vec3{transform[1]}),
          glm::length(glm::vec3{transform[2]})});
 }
+
 
 constexpr Vertex kPlaneVertices[] = {
     {{-10.0f, 0.0f, -10.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f}},
@@ -912,15 +914,34 @@ void DeferredRenderer::ApplyDecorations(PcgDecorationModels& models)
     if (m_firstDecorationInstance != std::numeric_limits<std::size_t>::max() &&
         m_firstDecorationInstance < m_objectInstances.size())
     {
+        const std::size_t firstDecorationIndex = m_firstDecorationInstance;
         const std::size_t drawItemCount =
-            m_objectInstances[m_firstDecorationInstance].firstDrawItem;
-        m_objectInstances.resize(m_firstDecorationInstance);
+            m_objectInstances[firstDecorationIndex].firstDrawItem;
+        m_objectInstances.resize(firstDecorationIndex);
         m_modelDrawItems.resize(drawItemCount);
         m_modelBaseTransforms.resize(drawItemCount);
+        m_staticLodInstances.erase(
+            std::remove_if(
+                m_staticLodInstances.begin(),
+                m_staticLodInstances.end(),
+                [firstDecorationIndex](const StaticLodInstanceState& state) {
+                    return state.sceneObjectIndex >= firstDecorationIndex;
+                }),
+            m_staticLodInstances.end());
         RebuildJointPaletteLayout();
         ++m_geometryRevision;
     }
     const std::size_t firstDecoration = m_objectInstances.size();
+
+    // Props are merged by material (one draw item per material instead of one per node
+    // primitive); landmarks also get simplified static LODs selected per instance by distance.
+    ModelLodRequest propRequest{};
+    propRequest.mergePrimitives = true;
+    ModelLodRequest landmarkRequest{};
+    landmarkRequest.mergePrimitives = true;
+    landmarkRequest.minTriangles = 512;
+    landmarkRequest.ratios = {0.45f, 0.18f, 0.08f};
+    landmarkRequest.distancesMeters = {180.0f, 600.0f, 1400.0f};
 
     // Props: one instance per prop; the model cache shares geometry and BLASes per asset.
     for (const PcgPropInstance& prop : models.props)
@@ -928,13 +949,19 @@ void DeferredRenderer::ApplyDecorations(PcgDecorationModels& models)
         const std::optional<std::size_t> modelIndex = LoadModelResources(
             prop.modelPath,
             prop.keepWorldScale ? ModelFitMode::OriginPivot : ModelFitMode::ScaleToFit,
-            prop.nodeFilter);
+            prop.nodeFilter,
+            prop.enableLods ? &landmarkRequest : &propRequest);
         if (!modelIndex.has_value())
         {
             MRE_WARN("Decoration prop model '{}' failed to load", PathToUtf8(prop.modelPath));
             continue;
         }
-        const std::size_t drawItems = m_models[*modelIndex]->drawItems.size();
+        const ModelResources& propModel = *m_models[*modelIndex];
+        std::size_t drawItems = propModel.drawItems.size();
+        for (const std::vector<DrawItem>& lodItems : propModel.lodDrawItems)
+        {
+            drawItems += lodItems.size();
+        }
         if (m_sceneDrawItems.size() + m_modelDrawItems.size() + drawItems >= kMaxObjectData)
         {
             MRE_WARN(
@@ -1159,10 +1186,23 @@ bool DeferredRenderer::PollModelLoad()
 std::optional<std::size_t> DeferredRenderer::UploadModel(
     const std::filesystem::path& path,
     GltfModel& model,
-    ModelFitMode fitMode)
+    ModelFitMode fitMode,
+    const std::vector<ModelLodUpload>& lods)
 {
     MRE_PROFILE_ZONE_N("UploadModel");
     MRE_ASSERT(m_device != nullptr, "DeferredRenderer requires a device");
+
+    // LOD models share LOD 0's materials and textures; only their geometry is uploaded.
+    std::vector<const GltfModel*> models{&model};
+    std::vector<float> modelLodDistances{0.0f};
+    for (const ModelLodUpload& lod : lods)
+    {
+        if (!lod.model.primitives.empty())
+        {
+            models.push_back(&lod.model);
+            modelLodDistances.push_back(lod.distanceMeters);
+        }
+    }
 
     auto resources = std::make_unique<ModelResources>();
     resources->name = PathToUtf8(path.filename());
@@ -1354,15 +1394,35 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
 
     const bool rayTracingSupported = m_device->IsRayTracingSupported();
     const bool meshShaderSupported = m_device->IsMeshShaderSupported();
-    resources->vertexBuffers.reserve(model.primitives.size());
-    resources->indexBuffers.reserve(model.primitives.size());
-    resources->accelerationStructures.reserve(model.primitives.size());
-    resources->meshletBuffers.reserve(model.primitives.size());
-    resources->meshletPrimitives.reserve(model.primitives.size());
-    resources->morphBuffers.reserve(model.primitives.size());
-    resources->morphBufferIndices.reserve(model.primitives.size());
-    for (const GltfPrimitive& primitive : model.primitives)
+    struct FlatPrimitive
     {
+        const GltfPrimitive* primitive = nullptr;
+        std::size_t modelIndex = 0;
+    };
+    std::vector<FlatPrimitive> flatPrimitives{};
+    std::vector<std::size_t> modelPrimitiveBase(models.size(), 0);
+    for (std::size_t modelIndex = 0; modelIndex < models.size(); ++modelIndex)
+    {
+        modelPrimitiveBase[modelIndex] = flatPrimitives.size();
+        for (const GltfPrimitive& primitive : models[modelIndex]->primitives)
+        {
+            flatPrimitives.push_back(FlatPrimitive{&primitive, modelIndex});
+        }
+    }
+    const std::size_t flatPrimitiveCount = flatPrimitives.size();
+    resources->vertexBuffers.reserve(flatPrimitiveCount);
+    resources->indexBuffers.reserve(flatPrimitiveCount);
+    resources->accelerationStructures.reserve(flatPrimitiveCount);
+    resources->meshletBuffers.reserve(flatPrimitiveCount);
+    resources->meshletPrimitives.reserve(flatPrimitiveCount);
+    resources->morphBuffers.reserve(flatPrimitiveCount);
+    resources->morphBufferIndices.reserve(flatPrimitiveCount);
+    for (const FlatPrimitive& entry : flatPrimitives)
+    {
+        const GltfPrimitive& primitive = *entry.primitive;
+        // Static LOD primitives stay out of the ray tracing scene: only LOD 0 owns a BLAS and a
+        // bindless index buffer.
+        const bool traceable = entry.modelIndex == 0 && primitive.rayTracing;
         const std::uint64_t vertexBytes = sizeof(GltfVertex) * primitive.vertices.size();
         const std::uint64_t indexBytes = sizeof(std::uint32_t) * primitive.indices.size();
 
@@ -1381,7 +1441,7 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
         resources->vertexBufferIndices.push_back(AllocateBindlessBuffer());
         m_bindlessSet->BindStorageBuffer(2, *resources->vertexBuffers.back(), resources->vertexBufferIndices.back());
         resources->indexBufferIndices.push_back(0u);
-        if (primitive.rayTracing)
+        if (traceable)
         {
             resources->indexBufferIndices.back() = AllocateBindlessBuffer();
             m_bindlessSet->BindStorageBuffer(
@@ -1393,7 +1453,7 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
         // The BLAS array stays aligned with the primitive array (null for raster-only terrain
         // chunks), so draw items can index it directly.
         resources->accelerationStructures.push_back(nullptr);
-        if (rayTracingSupported && primitive.rayTracing)
+        if (rayTracingSupported && traceable)
         {
             const rhi::BottomLevelAccelerationStructureDesc blasDesc{
                 resources->vertexBuffers.back().get(),
@@ -1543,10 +1603,10 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
         float radius = 0.0f;
         bool valid = false;
     };
-    std::vector<PrimitiveBounds> primitiveBounds(model.primitives.size());
-    for (std::size_t primitiveIndex = 0; primitiveIndex < model.primitives.size(); ++primitiveIndex)
+    std::vector<PrimitiveBounds> primitiveBounds(flatPrimitiveCount);
+    for (std::size_t primitiveIndex = 0; primitiveIndex < flatPrimitiveCount; ++primitiveIndex)
     {
-        const GltfPrimitive& primitive = model.primitives[primitiveIndex];
+        const GltfPrimitive& primitive = *flatPrimitives[primitiveIndex].primitive;
         if (primitive.vertices.empty())
         {
             continue;
@@ -1563,17 +1623,11 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
         primitiveBounds[primitiveIndex].valid = true;
     }
 
-    for (std::size_t nodeIndex = 0; nodeIndex < model.nodes.size(); ++nodeIndex)
-    {
-        const GltfNode& node = model.nodes[nodeIndex];
-        if (node.meshIndex < 0 || node.meshIndex >= static_cast<int>(model.meshPrimitives.size()))
-        {
-            continue;
-        }
-
-        for (const std::uint32_t primitiveIndex : model.meshPrimitives[static_cast<std::size_t>(node.meshIndex)])
-        {
-            const GltfPrimitive& primitive = model.primitives[primitiveIndex];
+    const auto makeDrawItem = [&](std::size_t primitiveIndex,
+                                  std::size_t nodeIndex,
+                                  const glm::mat4& nodeWorld,
+                                  bool traceable) -> DrawItem {
+            const GltfPrimitive& primitive = *flatPrimitives[primitiveIndex].primitive;
 
             DrawItem item{};
             item.vertexBuffer = resources->vertexBuffers[primitiveIndex].get();
@@ -1581,10 +1635,10 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
             item.indexCount = static_cast<std::uint32_t>(primitive.indices.size());
             item.firstIndex = 0;
             item.raster = primitive.rasterize;
-            item.rayTracing = primitive.rayTracing;
+            item.rayTracing = traceable && primitive.rayTracing;
             item.nodeIndex = static_cast<int>(nodeIndex);
             item.skinIndex = primitive.skinIndex;
-            item.baseNodeWorld = fit * node.worldTransform;
+            item.baseNodeWorld = fit * nodeWorld;
             item.pushConstants.model = item.baseNodeWorld;
             if (primitiveIndex < resources->accelerationStructures.size())
             {
@@ -1833,7 +1887,55 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
                 item.pushConstants.params = glm::vec4{0.6f, 0.0f, 0.0f, 0.0f};
             }
 
-            resources->drawItems.push_back(item);
+            return item;
+    };
+
+    // LOD 0 keeps the authored node hierarchy; static LOD models carry one identity node per
+    // material (their geometry is already baked into model space).
+    for (std::size_t nodeIndex = 0; nodeIndex < model.nodes.size(); ++nodeIndex)
+    {
+        const GltfNode& node = model.nodes[nodeIndex];
+        if (node.meshIndex < 0 || node.meshIndex >= static_cast<int>(model.meshPrimitives.size()))
+        {
+            continue;
+        }
+        for (const std::uint32_t primitiveIndex :
+             model.meshPrimitives[static_cast<std::size_t>(node.meshIndex)])
+        {
+            resources->drawItems.push_back(makeDrawItem(
+                modelPrimitiveBase[0] + primitiveIndex,
+                nodeIndex,
+                node.worldTransform,
+                true));
+        }
+    }
+    for (std::size_t lodModelIndex = 1; lodModelIndex < models.size(); ++lodModelIndex)
+    {
+        const GltfModel& lodModel = *models[lodModelIndex];
+        std::vector<DrawItem> lodItems{};
+        for (std::size_t nodeIndex = 0; nodeIndex < lodModel.nodes.size(); ++nodeIndex)
+        {
+            const GltfNode& node = lodModel.nodes[nodeIndex];
+            if (node.meshIndex < 0 || node.meshIndex >= static_cast<int>(lodModel.meshPrimitives.size()))
+            {
+                continue;
+            }
+            for (const std::uint32_t primitiveIndex :
+                 lodModel.meshPrimitives[static_cast<std::size_t>(node.meshIndex)])
+            {
+                DrawItem item = makeDrawItem(
+                    modelPrimitiveBase[lodModelIndex] + primitiveIndex,
+                    nodeIndex,
+                    node.worldTransform,
+                    false);
+                item.visible = false; // selected per instance by UpdateStaticLods
+                lodItems.push_back(std::move(item));
+            }
+        }
+        if (!lodItems.empty())
+        {
+            resources->lodDrawItems.push_back(std::move(lodItems));
+            resources->lodDistances.push_back(modelLodDistances[lodModelIndex]);
         }
     }
 
@@ -1878,9 +1980,10 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
     }
 
     MRE_INFO(
-        "Model '{}' uploaded ({} draw items, {} textures, {} meshlets)",
+        "Model '{}' uploaded ({} draw items, {} LODs, {} textures, {} meshlets)",
         m_modelName,
         m_models[modelIndex]->drawItems.size(),
+        m_models[modelIndex]->lodDrawItems.size(),
         textureCount,
         meshletCount);
     return modelIndex;
@@ -1889,18 +1992,40 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
 std::optional<std::size_t> DeferredRenderer::LoadModelResources(
     const std::filesystem::path& path,
     ModelFitMode fitMode,
-    std::vector<std::string> nodeFilter)
+    std::vector<std::string> nodeFilter,
+    const ModelLodRequest* lodRequest)
 {
     std::error_code absoluteError{};
     const std::filesystem::path absolute = std::filesystem::absolute(path, absoluteError);
-    // The cache key covers the fit mode and the node filter: the same source glTF can be
-    // instantiated as a fitted prop and as a world-scale landmark with a filtered subtree.
+    // The cache key covers the fit mode, the node filter and the static merge/LOD request: the
+    // same source glTF can be instantiated as a fitted prop, a world-scale landmark with a
+    // filtered subtree, or with different LOD pyramids.
     std::string key =
         PathToUtf8((absoluteError ? path : absolute).lexically_normal()) + '|' +
         std::to_string(static_cast<int>(fitMode));
     for (const std::string& name : nodeFilter)
     {
         key += '\x1f' + name;
+    }
+    const bool hasLods = lodRequest != nullptr && !lodRequest->ratios.empty();
+    const bool mergePrimitives =
+        (lodRequest != nullptr && lodRequest->mergePrimitives) || hasLods;
+    if (mergePrimitives)
+    {
+        key += "\x1emerge";
+    }
+    if (hasLods)
+    {
+        key += "\x1elod";
+        for (const float ratio : lodRequest->ratios)
+        {
+            key += ':' + std::to_string(ratio);
+        }
+        key += '@' + std::to_string(lodRequest->minTriangles);
+        for (const float distance : lodRequest->distancesMeters)
+        {
+            key += ',' + std::to_string(distance);
+        }
     }
 
     if (const auto existing = m_modelCache.find(key); existing != m_modelCache.end())
@@ -1911,12 +2036,32 @@ std::optional<std::size_t> DeferredRenderer::LoadModelResources(
     GltfModel model{};
     GltfLoadOptions loadOptions{};
     loadOptions.nodeFilter = std::move(nodeFilter);
+    loadOptions.mergeStaticPrimitives = mergePrimitives;
     if (!mukki::LoadModel(path, model, loadOptions))
     {
         return std::nullopt;
     }
 
-    const std::optional<std::size_t> modelIndex = UploadModel(path, model, fitMode);
+    // Static LODs for heavy props/landmarks: the merged model is simplified with meshoptimizer
+    // once per asset and cached with it.
+    std::vector<ModelLodUpload> lodUploads{};
+    if (hasLods && model.skins.empty() && model.animations.empty() &&
+        model.triangleCount >= lodRequest->minTriangles)
+    {
+        const std::size_t lodCount =
+            std::min(lodRequest->ratios.size(), lodRequest->distancesMeters.size());
+        for (std::size_t lod = 0; lod < lodCount && lod + 1u < kMaxStaticLods; ++lod)
+        {
+            ModelLodUpload upload{};
+            if (BuildModelLod(model, lodRequest->ratios[lod], upload.model))
+            {
+                upload.distanceMeters = lodRequest->distancesMeters[lod];
+                lodUploads.push_back(std::move(upload));
+            }
+        }
+    }
+
+    const std::optional<std::size_t> modelIndex = UploadModel(path, model, fitMode, lodUploads);
     if (modelIndex.has_value())
     {
         m_modelCache.emplace(key, *modelIndex);
@@ -1950,6 +2095,12 @@ void DeferredRenderer::AddModelInstance(
         sceneObject.animation->poseValid = true;
     }
 
+    StaticLodInstanceState lodState{};
+    lodState.modelIndex = modelIndex;
+    lodState.firstDrawItem[0] = sceneObject.firstDrawItem;
+    lodState.drawItemCount[0] = model.drawItems.size();
+    lodState.lodCount = 1;
+
     for (const DrawItem& source : model.drawItems)
     {
         DrawItem instance = source;
@@ -1961,10 +2112,38 @@ void DeferredRenderer::AddModelInstance(
         m_modelBaseTransforms.push_back(baseTransform);
     }
 
+    // Static LOD copies: only LOD 0 starts visible; UpdateStaticLods toggles them per instance.
+    for (const std::vector<DrawItem>& lodItems : model.lodDrawItems)
+    {
+        if (lodState.lodCount >= kMaxStaticLods)
+        {
+            break;
+        }
+        lodState.firstDrawItem[lodState.lodCount] = m_modelDrawItems.size();
+        for (const DrawItem& source : lodItems)
+        {
+            DrawItem instance = source;
+            instance.visible = false;
+            instance.castShadows = source.castShadows && castShadows;
+            instance.gi = source.gi && gi;
+            const glm::mat4 baseTransform = transform * source.baseNodeWorld;
+            instance.pushConstants.model = scaleMatrix * baseTransform;
+            m_modelDrawItems.push_back(instance);
+            m_modelBaseTransforms.push_back(baseTransform);
+        }
+        lodState.drawItemCount[lodState.lodCount] = lodItems.size();
+        ++lodState.lodCount;
+    }
+
     sceneObject.drawItemCount = m_modelDrawItems.size() - sceneObject.firstDrawItem;
     if (!model.terrainChunks.empty())
     {
         ConfigureTerrainLod(model, sceneObject.firstDrawItem);
+    }
+    if (lodState.lodCount > 1u)
+    {
+        lodState.sceneObjectIndex = m_objectInstances.size();
+        m_staticLodInstances.push_back(lodState);
     }
     m_objectInstances.push_back(std::move(sceneObject));
     RebuildJointPaletteLayout();
@@ -1987,28 +2166,36 @@ void DeferredRenderer::UpdateSceneObjectTransform(std::size_t objectIndex, const
 
     const glm::mat4 scaleMatrix = glm::scale(glm::mat4{1.0f}, glm::vec3{m_modelScale});
     const AnimationData* animationData = GetAnimationData(sceneObject);
-    for (std::size_t index = 0; index < sceneObject.drawItemCount; ++index)
-    {
-        const DrawItem& source = model.drawItems[index];
-        const std::size_t drawIndex = sceneObject.firstDrawItem + index;
-        glm::mat4 baseTransform = transform * source.baseNodeWorld;
-        if (animationData != nullptr && sceneObject.animation != nullptr)
+    std::size_t index = 0;
+    const auto updateSourceItems = [&](const std::vector<DrawItem>& sourceItems) {
+        for (const DrawItem& source : sourceItems)
         {
-            const PoseData& pose = sceneObject.animation->pose;
-            if (source.skinIndex >= 0)
+            const std::size_t drawIndex = sceneObject.firstDrawItem + index;
+            glm::mat4 baseTransform = transform * source.baseNodeWorld;
+            if (animationData != nullptr && sceneObject.animation != nullptr)
             {
-                // Skinned meshes ignore the mesh node transform (glTF spec).
-                baseTransform = transform;
+                const PoseData& pose = sceneObject.animation->pose;
+                if (source.skinIndex >= 0)
+                {
+                    // Skinned meshes ignore the mesh node transform (glTF spec).
+                    baseTransform = transform;
+                }
+                else if (source.nodeIndex >= 0 &&
+                         source.nodeIndex < static_cast<int>(pose.nodeWorld.size()))
+                {
+                    baseTransform = transform * model.fitMatrix *
+                                    pose.nodeWorld[static_cast<std::size_t>(source.nodeIndex)];
+                }
             }
-            else if (source.nodeIndex >= 0 &&
-                     source.nodeIndex < static_cast<int>(pose.nodeWorld.size()))
-            {
-                baseTransform =
-                    transform * model.fitMatrix * pose.nodeWorld[static_cast<std::size_t>(source.nodeIndex)];
-            }
+            m_modelDrawItems[drawIndex].pushConstants.model = scaleMatrix * baseTransform;
+            m_modelBaseTransforms[drawIndex] = baseTransform;
+            ++index;
         }
-        m_modelDrawItems[drawIndex].pushConstants.model = scaleMatrix * baseTransform;
-        m_modelBaseTransforms[drawIndex] = baseTransform;
+    };
+    updateSourceItems(model.drawItems);
+    for (const std::vector<DrawItem>& lodItems : model.lodDrawItems)
+    {
+        updateSourceItems(lodItems);
     }
     ++m_geometryRevision;
 }
@@ -2590,9 +2777,10 @@ void DeferredRenderer::ClearModelInstances()
     m_modelBaseTransforms.clear();
     m_objectInstances.clear();
     m_firstDecorationInstance = std::numeric_limits<std::size_t>::max();
-    // The chunk state stores draw item indices, so it is only valid while the items exist.
+    // The chunk/LOD state stores draw item indices, so it is only valid while the items exist.
     m_terrainChunks.clear();
     m_terrainLodActive = false;
+    m_staticLodInstances.clear();
     ++m_geometryRevision;
 }
 
@@ -2605,6 +2793,7 @@ void DeferredRenderer::ClearModels()
     m_terrainChunks.clear();
     m_terrainLodSettings = TerrainLodSettings{};
     m_terrainLodActive = false;
+    m_staticLodInstances.clear();
     m_blasDirty = true;
     m_hasSssMaterials = false;
     m_meshletCount = 0;
@@ -4641,6 +4830,61 @@ void DeferredRenderer::UpdateTerrainLod(const glm::vec3& cameraPosition)
     }
 }
 
+void DeferredRenderer::UpdateStaticLods(const glm::vec3& cameraPosition)
+{
+    if (m_staticLodInstances.empty())
+    {
+        return;
+    }
+
+    bool changed = false;
+    for (StaticLodInstanceState& state : m_staticLodInstances)
+    {
+        if (state.sceneObjectIndex >= m_objectInstances.size() ||
+            state.modelIndex >= m_models.size() || state.lodCount <= 1u)
+        {
+            continue;
+        }
+        const ModelResources& model = *m_models[state.modelIndex];
+        const SceneObjectInstance& sceneObject = m_objectInstances[state.sceneObjectIndex];
+        const float distance = std::max(
+            glm::length(cameraPosition - sceneObject.bounds.center) - sceneObject.bounds.radius,
+            0.0f);
+
+        // The active LOD is bounded by the instance's draw item copies and the model's thresholds.
+        const std::size_t thresholdCount = std::min<std::size_t>(
+            model.lodDistances.size(),
+            state.lodCount > 0u ? state.lodCount - 1u : 0u);
+        const std::uint32_t target = StaticLodForDistance(
+            distance,
+            std::span<const float>{model.lodDistances.data(), thresholdCount},
+            state.selectedLod);
+        if (target == state.selectedLod)
+        {
+            continue;
+        }
+
+        for (std::uint32_t lod = 0; lod < state.lodCount; ++lod)
+        {
+            const bool visible = lod == target;
+            const std::size_t first = state.firstDrawItem[lod];
+            const std::size_t count = state.drawItemCount[lod];
+            for (std::size_t index = 0; index < count && first + index < m_modelDrawItems.size(); ++index)
+            {
+                m_modelDrawItems[first + index].visible = visible;
+            }
+        }
+        state.selectedLod = target;
+        changed = true;
+    }
+
+    if (changed)
+    {
+        // Point shadow maps cache geometry by revision; a LOD switch changes the visible mesh.
+        ++m_geometryRevision;
+    }
+}
+
 void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& view)
 {
     MRE_PROFILE_ZONE_N("DeferredRenderer::Render");
@@ -4655,6 +4899,7 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
     UpdateWaterUniform(frameIndex);
     UpdateUniforms(frameIndex, view);
     UpdateTerrainLod(view.position);
+    UpdateStaticLods(view.position);
     UpdateObjectData(frameIndex);
 
     // Grass: rearm the indirect mesh dispatch and the per-frame push constants. UpdateObjectData

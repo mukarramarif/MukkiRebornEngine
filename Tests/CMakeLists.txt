@@ -20,6 +20,7 @@ add_executable(mukki_tests
     test_light_selection.cpp
     test_log.cpp
     test_meshlet_builder.cpp
+    test_model_lod.cpp
     test_ocean.cpp
     test_path_utils.cpp
     test_pcg_catalog.cpp

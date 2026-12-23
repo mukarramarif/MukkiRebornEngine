@@ -11,7 +11,9 @@ namespace mukki
 namespace
 {
 
-constexpr std::uint32_t kMaxStringLength = 4096;
+// Strings cover paths, names and the embedded PCG decoration program source, which grows with
+// the vegetation grammar (well past the old 4 KiB cap).
+constexpr std::uint32_t kMaxStringLength = 65536;
 constexpr std::uint32_t kMaxObjectCount = 100000;
 constexpr std::uint32_t kMaxLightCount = 65536;
 constexpr std::uint32_t kMaxProbeCount = 65536;

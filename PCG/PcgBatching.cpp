@@ -189,6 +189,7 @@ bool BuildDecorationModels(
                 prop.nodeFilter = variant->nodeFilter;
             }
             prop.keepWorldScale = asset->role == "landmark";
+            prop.enableLods = asset->role == "landmark";
             prop.castShadows = instance.castShadows;
             prop.gi = instance.gi;
             out.props.push_back(std::move(prop));
