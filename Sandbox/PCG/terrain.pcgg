@@ -66,6 +66,69 @@ rule ForestVegetation : patch {
     rocks: asset(plFhY, source = r, scale = 0.4 .. 1.0, yaw = random, align = 0.6,
                  sink = 0.15 m, limit = 240, clearance = 3.0 m, collision = true)
 
+    # New tree species from the Poly Haven pack: Searsia shrubs/trees and fir saplings
+    # mixed into the maples, plus bushes and tree stumps.
+    se: scatter(host, spacing = 16 m .. 30 m, jitter = 0.55)
+    searsia: asset(searsia_lucida, source = se,
+                   variant = { a: 2, b: 2, c: 2, d: 2, e: 1, f: 1, g: 2 },
+                   scale = 1.8 .. 3.4, yaw = random, align = 0.15, sink = 0.20 m,
+                   limit = 55, clearance = 4.0 m, collision = false)
+    fs: scatter(host, spacing = 16 m .. 28 m, jitter = 0.55)
+    firs: asset(fir_sapling, source = fs, variant = { a: 1, b: 2, c: 2 },
+                scale = 4.5 .. 9.0, yaw = random, align = 0.15, sink = 0.15 m,
+                limit = 90, clearance = 4.5 m, collision = false)
+    sh: scatter(host, spacing = 14 m .. 24 m, jitter = 0.6)
+    shrubs2: asset(shrub_02, source = sh, variant = { a: 2, b: 2, c: 2, d: 1 },
+                   scale = 1.2 .. 2.2, yaw = random, align = 0.30, sink = 0.12 m,
+                   limit = 110, clearance = 2.4 m, collision = false)
+    st: scatter(host, spacing = 30 m .. 56 m, jitter = 0.5)
+    stumps: asset(tree_stump_01, source = st, scale = 0.7 .. 1.5, yaw = random, align = 0.5,
+                  sink = 0.10 m, limit = 60, clearance = 1.8 m, collision = false)
+    st2: scatter(host, spacing = 30 m .. 56 m, jitter = 0.5)
+    stumps2: asset(tree_stump_02, source = st2, scale = 0.7 .. 1.5, yaw = random, align = 0.5,
+                   sink = 0.10 m, limit = 40, clearance = 1.8 m, collision = false)
+    dt: scatter(host, spacing = 30 m .. 54 m, jitter = 0.5)
+    trunks: asset(dead_tree_trunk, source = dt, scale = 0.7 .. 1.4, yaw = random, align = 0.7,
+                  sink = 0.12 m, limit = 50, clearance = 2.5 m, collision = false)
+
+    # Rock variety: boulders, mossy rock sets and a few larger outcrops/cliffs.
+    nb2: scatter(host, spacing = 26 m .. 46 m, jitter = 0.55)
+    boulders2: asset(namaqualand_boulder_02, source = nb2, scale = 0.8 .. 1.6, yaw = random,
+                     align = 0.6, sink = 0.15 m, limit = 35, clearance = 3.0 m,
+                     collision = true)
+    nb3: scatter(host, spacing = 26 m .. 46 m, jitter = 0.55)
+    boulders3: asset(namaqualand_boulder_03, source = nb3, scale = 0.8 .. 1.6, yaw = random,
+                     align = 0.6, sink = 0.15 m, limit = 35, clearance = 3.2 m,
+                     collision = true)
+    nb5: scatter(host, spacing = 20 m .. 36 m, jitter = 0.55)
+    boulders5: asset(namaqualand_boulder_05, source = nb5, scale = 0.7 .. 1.5, yaw = random,
+                     align = 0.6, sink = 0.12 m, limit = 40, clearance = 2.2 m,
+                     collision = true)
+    mr1: scatter(host, spacing = 16 m .. 30 m, jitter = 0.55)
+    mossrocks: asset(rock_moss_set_01, source = mr1,
+                     variant = { rock01: 1, rock02: 1, rock03: 1, rock04: 1, rock05: 1,
+                                 rock06: 1 },
+                     scale = 0.7 .. 1.5, yaw = random, align = 0.6, sink = 0.15 m,
+                     limit = 100, clearance = 2.6 m, collision = true)
+    mr2: scatter(host, spacing = 14 m .. 26 m, jitter = 0.55)
+    mossrocks2: asset(rock_moss_set_02, source = mr2,
+                      variant = { rock07: 1, rock08: 1, rock09: 1, rock10: 1, rock11: 1,
+                                  rock12: 1, rock13: 1 },
+                      scale = 0.6 .. 1.4, yaw = random, align = 0.6, sink = 0.12 m,
+                      limit = 80, clearance = 2.2 m, collision = true)
+    rf: scatter(host, spacing = 60 m .. 110 m, jitter = 0.5)
+    rockface: asset(rock_face_01, source = rf, scale = 0.8 .. 1.6, yaw = random, align = 0.5,
+                    sink = 0.35 m, limit = 25, clearance = 8.0 m, collision = true)
+    nc1: scatter(host, spacing = 80 m .. 140 m, jitter = 0.5)
+    cliffs: asset(namaqualand_cliff_01, source = nc1, scale = 0.6 .. 1.2, yaw = random,
+                  align = 0.4, sink = 0.5 m, limit = 12, clearance = 12.0 m, collision = true)
+    nc2: scatter(host, spacing = 140 m .. 240 m, jitter = 0.5)
+    cliffs2: asset(namaqualand_cliff_02, source = nc2, scale = 0.45 .. 0.85, yaw = random,
+                   align = 0.4, sink = 1.0 m, limit = 7, clearance = 20.0 m, collision = true)
+    ms: scatter(host, spacing = 90 m .. 160 m, jitter = 0.5)
+    mountains: asset(mountainside, source = ms, scale = 0.6 .. 1.1, yaw = random, align = 0.5,
+                     sink = 0.6 m, limit = 14, clearance = 14.0 m, collision = true)
+
     # Groundcover grass clumps merged into world-space batches per cell.
     g: scatter(host, spacing = 1.8 m .. 3.2 m)
     clumps: asset(rbdoo, source = g, variant = { VarA: 1, VarB: 1, VarC: 1 },
@@ -86,6 +149,21 @@ rule ForestVegetation : patch {
     edge d -spawns-> logs
     edge m -spawns-> mounds
     edge r -spawns-> rocks
+    edge se -spawns-> searsia
+    edge fs -spawns-> firs
+    edge sh -spawns-> shrubs2
+    edge st -spawns-> stumps
+    edge st2 -spawns-> stumps2
+    edge dt -spawns-> trunks
+    edge nb2 -spawns-> boulders2
+    edge nb3 -spawns-> boulders3
+    edge nb5 -spawns-> boulders5
+    edge mr1 -spawns-> mossrocks
+    edge mr2 -spawns-> mossrocks2
+    edge rf -spawns-> rockface
+    edge nc1 -spawns-> cliffs
+    edge nc2 -spawns-> cliffs2
+    edge ms -spawns-> mountains
     edge g -spawns-> clumps
     edge rr -spawns-> ribbon
   }
@@ -146,6 +224,81 @@ rule MeadowVegetation : patch {
     rocks: asset(plFhY, source = r, scale = 0.4 .. 0.9, yaw = random, align = 0.6,
                  sink = 0.15 m, limit = 260, clearance = 3.0 m, collision = true)
 
+    # Dry-zone succulents (Othonna), Searsia shrubs, fir saplings and bushes.
+    oc: scatter(host, spacing = 24 m .. 44 m, jitter = 0.55)
+    othonna: asset(othonna_cerarioides, source = oc,
+                   variant = { a: 2, b: 2, c: 2, d: 2, e: 1, f: 1, g: 1 },
+                   scale = 1.3 .. 2.6, yaw = random, align = 0.2, sink = 0.10 m,
+                   limit = 70, clearance = 3.2 m, collision = false)
+    se: scatter(host, spacing = 20 m .. 36 m, jitter = 0.55)
+    searsia: asset(searsia_lucida, source = se,
+                   variant = { a: 2, b: 2, c: 2, d: 2, e: 1, f: 1, g: 2 },
+                   scale = 1.6 .. 3.2, yaw = random, align = 0.15, sink = 0.20 m,
+                   limit = 25, clearance = 4.0 m, collision = false)
+    sh: scatter(host, spacing = 16 m .. 28 m, jitter = 0.6)
+    shrubs2: asset(shrub_02, source = sh, variant = { a: 2, b: 2, c: 2, d: 1 },
+                   scale = 1.1 .. 2.1, yaw = random, align = 0.30, sink = 0.12 m,
+                   limit = 70, clearance = 2.4 m, collision = false)
+    fs: scatter(host, spacing = 22 m .. 38 m, jitter = 0.55)
+    firs: asset(fir_sapling, source = fs, variant = { a: 1, b: 2, c: 2 },
+                scale = 3.5 .. 7.5, yaw = random, align = 0.15, sink = 0.15 m,
+                limit = 40, clearance = 4.5 m, collision = false)
+
+    # Stumps and dead trunks scattered over the open ground.
+    st: scatter(host, spacing = 34 m .. 60 m, jitter = 0.5)
+    stumps: asset(tree_stump_01, source = st, scale = 0.7 .. 1.5, yaw = random, align = 0.5,
+                  sink = 0.10 m, limit = 30, clearance = 1.8 m, collision = false)
+    st2: scatter(host, spacing = 34 m .. 60 m, jitter = 0.5)
+    stumps2: asset(tree_stump_02, source = st2, scale = 0.7 .. 1.5, yaw = random, align = 0.5,
+                   sink = 0.10 m, limit = 20, clearance = 1.8 m, collision = false)
+    dt: scatter(host, spacing = 34 m .. 60 m, jitter = 0.5)
+    trunks: asset(dead_tree_trunk, source = dt, scale = 0.7 .. 1.4, yaw = random, align = 0.7,
+                  sink = 0.12 m, limit = 30, clearance = 2.5 m, collision = false)
+    dq: scatter(host, spacing = 20 m .. 36 m, jitter = 0.5)
+    drytrunks: asset(dead_quiver_trunk, source = dq, scale = 0.6 .. 1.2, yaw = random,
+                     align = 0.4, sink = 0.08 m, limit = 35, clearance = 1.5 m,
+                     collision = false)
+
+    # Boulders, mossy rock sets and scattered rocky outcrops.
+    nb2: scatter(host, spacing = 26 m .. 46 m, jitter = 0.55)
+    boulders2: asset(namaqualand_boulder_02, source = nb2, scale = 0.8 .. 1.6, yaw = random,
+                     align = 0.6, sink = 0.15 m, limit = 40, clearance = 3.0 m,
+                     collision = true)
+    nb3: scatter(host, spacing = 26 m .. 46 m, jitter = 0.55)
+    boulders3: asset(namaqualand_boulder_03, source = nb3, scale = 0.8 .. 1.6, yaw = random,
+                     align = 0.6, sink = 0.15 m, limit = 45, clearance = 3.2 m,
+                     collision = true)
+    nb5: scatter(host, spacing = 20 m .. 36 m, jitter = 0.55)
+    boulders5: asset(namaqualand_boulder_05, source = nb5, scale = 0.7 .. 1.5, yaw = random,
+                     align = 0.6, sink = 0.12 m, limit = 40, clearance = 2.2 m,
+                     collision = true)
+    mr1: scatter(host, spacing = 18 m .. 34 m, jitter = 0.55)
+    mossrocks: asset(rock_moss_set_01, source = mr1,
+                     variant = { rock01: 1, rock02: 1, rock03: 1, rock04: 1, rock05: 1,
+                                 rock06: 1 },
+                     scale = 0.7 .. 1.5, yaw = random, align = 0.6, sink = 0.15 m,
+                     limit = 40, clearance = 2.6 m, collision = true)
+    mr2: scatter(host, spacing = 16 m .. 30 m, jitter = 0.55)
+    mossrocks2: asset(rock_moss_set_02, source = mr2,
+                      variant = { rock07: 1, rock08: 1, rock09: 1, rock10: 1, rock11: 1,
+                                  rock12: 1, rock13: 1 },
+                      scale = 0.6 .. 1.4, yaw = random, align = 0.6, sink = 0.12 m,
+                      limit = 40, clearance = 2.2 m, collision = true)
+    rf: scatter(host, spacing = 70 m .. 130 m, jitter = 0.5)
+    rockface: asset(rock_face_01, source = rf, scale = 0.8 .. 1.6, yaw = random, align = 0.5,
+                    sink = 0.35 m, limit = 18, clearance = 8.0 m, collision = true)
+    nc1: scatter(host, spacing = 90 m .. 160 m, jitter = 0.5)
+    cliffs: asset(namaqualand_cliff_01, source = nc1, scale = 0.6 .. 1.2, yaw = random,
+                  align = 0.4, sink = 0.5 m, limit = 14, clearance = 12.0 m,
+                  collision = true)
+    nc2: scatter(host, spacing = 160 m .. 260 m, jitter = 0.5)
+    cliffs2: asset(namaqualand_cliff_02, source = nc2, scale = 0.45 .. 0.85, yaw = random,
+                   align = 0.4, sink = 1.0 m, limit = 8, clearance = 20.0 m,
+                   collision = true)
+    ms: scatter(host, spacing = 100 m .. 180 m, jitter = 0.5)
+    mountains: asset(mountainside, source = ms, scale = 0.6 .. 1.1, yaw = random, align = 0.5,
+                     sink = 0.6 m, limit = 14, clearance = 14.0 m, collision = true)
+
     g: scatter(host, spacing = 2.0 m .. 3.6 m)
     clumps: asset(rbdoo, source = g, variant = { VarA: 1, VarB: 1, VarC: 1 },
                   scale = 0.9 .. 1.7, yaw = random, align = 0.6, sink = 0.05 m,
@@ -161,6 +314,23 @@ rule MeadowVegetation : patch {
     edge d -spawns-> logs
     edge m -spawns-> mounds
     edge r -spawns-> rocks
+    edge oc -spawns-> othonna
+    edge se -spawns-> searsia
+    edge sh -spawns-> shrubs2
+    edge fs -spawns-> firs
+    edge st -spawns-> stumps
+    edge st2 -spawns-> stumps2
+    edge dt -spawns-> trunks
+    edge dq -spawns-> drytrunks
+    edge nb2 -spawns-> boulders2
+    edge nb3 -spawns-> boulders3
+    edge nb5 -spawns-> boulders5
+    edge mr1 -spawns-> mossrocks
+    edge mr2 -spawns-> mossrocks2
+    edge rf -spawns-> rockface
+    edge nc1 -spawns-> cliffs
+    edge nc2 -spawns-> cliffs2
+    edge ms -spawns-> mountains
     edge g -spawns-> clumps
   }
 }
@@ -188,15 +358,42 @@ rule GreenBoundary : boundary {
     m: scatter(along host, spacing = 14 m .. 28 m, jitter = 0.45)
     mounds: asset(tkwwacofa, source = m, scale = 0.6 .. 1.2, yaw = random, align = 0.5,
                   sink = 0.08 m, limit = 200, clearance = 2.4 m, collision = false)
+    oc: scatter(along host, spacing = 14 m .. 28 m, jitter = 0.45)
+    othonna: asset(othonna_cerarioides, source = oc,
+                   variant = { a: 2, b: 2, c: 2, d: 2, e: 1, f: 1, g: 1 },
+                   scale = 1.2 .. 2.4, yaw = random, align = 0.2, sink = 0.10 m,
+                   limit = 40, clearance = 3.0 m, collision = false)
+    sh: scatter(along host, spacing = 8 m .. 16 m, jitter = 0.45)
+    shrubs2: asset(shrub_02, source = sh, variant = { a: 2, b: 2, c: 2, d: 1 },
+                   scale = 1.1 .. 2.0, yaw = random, align = 0.30, sink = 0.12 m,
+                   limit = 40, clearance = 2.2 m, collision = false)
+    dq: scatter(along host, spacing = 16 m .. 30 m, jitter = 0.45)
+    drytrunks: asset(dead_quiver_trunk, source = dq, scale = 0.6 .. 1.1, yaw = random,
+                     align = 0.4, sink = 0.08 m, limit = 30, clearance = 1.6 m,
+                     collision = false)
+    mr: scatter(along host, spacing = 14 m .. 26 m, jitter = 0.45)
+    mossrocks: asset(rock_moss_set_01, source = mr,
+                     variant = { rock01: 1, rock02: 1, rock03: 1, rock04: 1, rock05: 1,
+                                 rock06: 1 },
+                     scale = 0.6 .. 1.3, yaw = random, align = 0.6, sink = 0.12 m,
+                     limit = 40, clearance = 2.4 m, collision = true)
     edge b -spawns-> bushes
     edge q -spawns-> shrubs
     edge r -spawns-> rocks
     edge m -spawns-> mounds
+    edge oc -spawns-> othonna
+    edge sh -spawns-> shrubs2
+    edge dq -spawns-> drytrunks
+    edge mr -spawns-> mossrocks
   }
   embed { host.adjacent -> b }
   embed { host.adjacent -> q }
   embed { host.adjacent -> r }
   embed { host.adjacent -> m }
+  embed { host.adjacent -> oc }
+  embed { host.adjacent -> sh }
+  embed { host.adjacent -> dq }
+  embed { host.adjacent -> mr }
 }
 
 # Mossy rocks where greenery meets rocky slopes.
@@ -226,10 +423,20 @@ rule SnowDrift : patch {
   replace {
     c: cluster(host, radius = 2 m .. 7 m, count = 5 .. 10)
     a: asset(xgxhcjxqx, source = c, scale = 0.8 .. 1.6, yaw = random, align = 0.8,
-             sink = 0.10 m, limit = 3500)
+             sink = 0.10 m, limit = 2200)
+    c2: cluster(host, radius = 2 m .. 7 m, count = 4 .. 8)
+    piles2: asset(xfsgaggab, source = c2, variant = { default: 1 }, scale = 1.2 .. 2.4,
+                  yaw = random, align = 0.8, sink = 0.10 m, limit = 650, clearance = 2.0 m)
+    s: scatter(host, spacing = 14 m .. 28 m, jitter = 0.5)
+    banks: asset(vcyiedgfa, source = s, scale = 1.4 .. 2.8, yaw = random, align = 0.6,
+                 sink = 0.25 m, limit = 350, clearance = 3.5 m)
     edge c -spawns-> a
+    edge c2 -spawns-> piles2
+    edge s -spawns-> banks
   }
   embed { host.adjacent -> c }
+  embed { host.adjacent -> c2 }
+  embed { host.adjacent -> s }
 }
 
 # Mossy mounds along the shoreline, on the dry side of a water boundary.

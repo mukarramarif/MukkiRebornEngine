@@ -481,7 +481,7 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   to alpha MASK (the catalog grass is authored BLEND). `DeferredRenderer::ApplyDecorations`
   appends them after the scene objects (tracked by `m_firstDecorationInstance` so re-applying
   truncates the previous set) within the kMaxObjectData draw budget (65536;
-  `kMaxDecorationProps` 22000/`kMaxDecorationBatches`/`kDecorationCellMeters`); `LoadScene` applies
+  `kMaxDecorationProps` 24000/`kMaxDecorationBatches`/`kDecorationCellMeters`); `LoadScene` applies
   the scene's embedded grammar and the PCG window applies its re-runs. The grammar's per-instance
   `castShadows`/`gi` flags are applied to the draw items: `castShadows == false` skips the draw in
   every shadow view and `gi == false` keeps it out of the TLAS (no GI/reflection/RT-shadow
@@ -501,15 +501,23 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   per instance that `UpdateStaticLods` toggles by camera distance through `StaticLodForDistance`
   (hysteresis; LOD copies render through the same meshlet/mesh-shader and frustum/shadow culling
   as LOD 0). Follow-ups: per-cell groundcover LOD selection, static prop colliders.
-  Poly Haven tree pack assets added under `AssetLibrary/PCG` (metadata JSON layout):
-  `pine_sapling_small` (3 variants, conifer), `quiver_tree_01`, `quiver_tree_02` (dry-zone trees)
-  and `dead_tree_trunk_02` (prop log). `ImportPcgCatalog` sets each non-groundcover variant's
+  Poly Haven tree/rock packs and Quixel/Fab snow items live under `AssetLibrary/PCG` (metadata JSON
+  layout, one 1k glTF per asset): `pine_sapling_small` (3 variants, conifer), `quiver_tree_01`,
+  `quiver_tree_02` (dry-zone trees), `dead_tree_trunk_02` (prop log), plus the added
+  `othonna_cerarioides`/`searsia_lucida` (7 variants each), `shrub_02` (4), `fir_sapling` (3),
+  tree stumps and dead trunks (`tree_stump_01/02`, `dead_tree_trunk`, `dead_quiver_trunk`), and
+  rocks (`namaqualand_boulder_02/03/05`, `rock_moss_set_01/02` with 6-7 shapes each, and the
+  `rock_face_01`/`namaqualand_cliff_01/02`/`mountainside` outcrops). Two Quixel Megascans snow
+  props from Fab were added as `xfsgaggab` (Snow Pile 02) and `vcyiedgfa` (Snow Embankment 02)
+  with `license.txt` noting the Fab listing. `ImportPcgCatalog` derives variants from node names
+  (`_VarA`/`_VarB`, `<id>_a`, `<id>_rock01` suffixes), sets each non-groundcover variant's
   `nodeFilter` to its main node (keeping multi-variant packs separate and the loader's `_meshN`
   split children in the same variant), excludes tree-category assets from the groundcover role, and
   maps `desert biome` to grassland+rock. The terrain grammar is mixed green-biome woodland: mature
   and young sugar maples, single pines plus tight conifer groves, six EZTree understory variants and
-  bushes, dead logs, quiver trees/shrubs, mossy mounds and boulders, a `GreenBoundary` rule
-  softening forest/meadow and same-biome edges, and groundcover clumps. All asset nodes carry
+  bushes, Searsia/Othonna/fir species, dead logs, stumps, quiver trees/shrubs, mossy mounds,
+  boulders, mossy rock sets and cliff outcrops, a `GreenBoundary` rule softening forest/meadow and
+  same-biome edges, snow piles/embankments, and groundcover clumps. All asset nodes carry
   `clearance` so trees/logs/mounds stay apart (the demo keeps ~5.5k trees/bushes with min spacing
   > 3 m). `Sandbox/Scenes/terrain.scene.json` runs the demo grammar with ~138k instances (120k
   grass tufts in ~2.4k merged batches, rocks, snow, mounds, ~4.5k mixed trees/understory with LODs

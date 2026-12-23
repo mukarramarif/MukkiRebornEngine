@@ -454,7 +454,7 @@ public:
 
     // Decoration batching budgets shared with the sandbox PCG window (draw items must stay
     // below the kMaxObjectData budget).
-    inline static constexpr std::uint32_t kMaxDecorationProps = 22000;
+    inline static constexpr std::uint32_t kMaxDecorationProps = 24000;
     inline static constexpr std::uint32_t kMaxDecorationBatches = 4000;
     inline static constexpr float kDecorationCellMeters = 256.0f;
 

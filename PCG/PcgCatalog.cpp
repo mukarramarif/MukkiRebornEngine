@@ -117,9 +117,20 @@ bool ParseNodeName(
     {
         outVariant = base.substr(varPos + 1); // "VarA"
     }
-    else if (base == assetId || base.find(assetId) == 0)
+    else if (base == assetId)
     {
         outVariant = "default";
+    }
+    else if (base.rfind(assetId, 0) == 0)
+    {
+        // Poly Haven multi-shape packs name their nodes `<id>_a`, `<id>_b`, `<id>_rock01`, ...;
+        // keep the suffix as the variant id so every shape in the pack is selectable.
+        std::string suffix = base.substr(assetId.size());
+        while (!suffix.empty() && (suffix.front() == '_' || suffix.front() == '-'))
+        {
+            suffix.erase(suffix.begin());
+        }
+        outVariant = suffix.empty() ? "default" : std::move(suffix);
     }
     else
     {

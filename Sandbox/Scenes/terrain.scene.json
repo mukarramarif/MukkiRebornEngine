@@ -6,10 +6,6 @@
     "stepHz": 60.0,
     "subSteps": 4
   },
-  "environment": {
-    "map": "../../../AssetLibrary/lakeside_sunrise_2k.hdr",
-    "intensity": 0.85
-  },
   "clouds": {
     "enabled": true,
     "coverage": 0.42,

@@ -3,6 +3,121 @@
     {
       "alphaMode": "opaque",
       "biomes": [
+        "grassland",
+        "forest",
+        "rock"
+      ],
+      "bounds": {
+        "max": [
+          0.5239759087562561,
+          0.9301872253417969,
+          0.8818937540054321
+        ],
+        "min": [
+          -0.7481597065925598,
+          -0.07364296913146973,
+          -0.9484404921531677
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "boulder_01",
+      "lodDistances": [],
+      "name": "Boulder 01",
+      "role": "prop",
+      "source": "boulder_01/gltf/1k/boulder_01_extracted/boulder_01_tier_1.gltf",
+      "variants": [
+        {
+          "id": "default",
+          "lodNodes": [
+            "boulder_01"
+          ],
+          "nodeFilter": [
+            "boulder_01"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "opaque",
+      "biomes": [
+        "grassland",
+        "rock"
+      ],
+      "bounds": {
+        "max": [
+          0.13597384095191956,
+          2.005944013595581,
+          0.1370227038860321
+        ],
+        "min": [
+          -0.17049916088581085,
+          0.011838450096547604,
+          -0.13106369972229004
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "dead_quiver_trunk",
+      "lodDistances": [],
+      "name": "Dead Quiver Trunk",
+      "role": "prop",
+      "source": "dead_quiver_trunk/gltf/1k/dead_quiver_trunk_extracted/dead_quiver_trunk_tier_1.gltf",
+      "variants": [
+        {
+          "id": "default",
+          "lodNodes": [
+            "dead_quiver_trunk_LOD0"
+          ],
+          "nodeFilter": [
+            "dead_quiver_trunk_LOD0"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "opaque",
+      "biomes": [
+        "forest",
+        "grassland"
+      ],
+      "bounds": {
+        "max": [
+          1.5119144916534424,
+          0.2626980245113373,
+          0.10672463476657867
+        ],
+        "min": [
+          -1.5391005277633667,
+          -0.02773353084921837,
+          -0.17080287635326385
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "dead_tree_trunk",
+      "lodDistances": [],
+      "name": "Dead Tree Trunk",
+      "role": "prop",
+      "source": "dead_tree_trunk/gltf/1k/dead_tree_trunk_extracted/dead_tree_trunk_tier_1.gltf",
+      "variants": [
+        {
+          "id": "default",
+          "lodNodes": [
+            "dead_tree_trunk"
+          ],
+          "nodeFilter": [
+            "dead_tree_trunk"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "opaque",
+      "biomes": [
         "forest",
         "grassland"
       ],
@@ -34,6 +149,387 @@
           ],
           "nodeFilter": [
             "dead_tree_trunk_02"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "opaque",
+      "biomes": [
+        "forest",
+        "rock"
+      ],
+      "bounds": {
+        "max": [
+          2.3057711124420166,
+          1.2928361892700195,
+          0.396030455827713
+        ],
+        "min": [
+          -0.43695688247680664,
+          -0.007901787757873535,
+          -0.4303826093673706
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "fir_sapling",
+      "lodDistances": [],
+      "name": "Fir Sapling",
+      "role": "landmark",
+      "source": "fir_sapling/gltf/1k/fir_sapling_extracted/fir_sapling_tier_1.gltf",
+      "variants": [
+        {
+          "id": "a",
+          "lodNodes": [
+            "fir_sapling_a"
+          ],
+          "nodeFilter": [
+            "fir_sapling_a"
+          ]
+        },
+        {
+          "id": "b",
+          "lodNodes": [
+            "fir_sapling_b"
+          ],
+          "nodeFilter": [
+            "fir_sapling_b"
+          ]
+        },
+        {
+          "id": "c",
+          "lodNodes": [
+            "fir_sapling_c"
+          ],
+          "nodeFilter": [
+            "fir_sapling_c"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "opaque",
+      "biomes": [
+        "forest",
+        "rock",
+        "snow"
+      ],
+      "bounds": {
+        "max": [
+          5.182793617248535,
+          10.322352409362793,
+          1.565730094909668
+        ],
+        "min": [
+          -5.026504993438721,
+          -0.19979140162467957,
+          -3.681164264678955
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "mountainside",
+      "lodDistances": [],
+      "name": "Mountainside",
+      "role": "landmark",
+      "source": "mountainside/gltf/1k/mountainside_extracted/mountainside_tier_1.gltf",
+      "variants": [
+        {
+          "id": "default",
+          "lodNodes": [
+            "mountainside"
+          ],
+          "nodeFilter": [
+            "mountainside"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "opaque",
+      "biomes": [
+        "grassland",
+        "rock"
+      ],
+      "bounds": {
+        "max": [
+          1.3481357097625732,
+          0.8231645822525024,
+          0.6255689859390259
+        ],
+        "min": [
+          -1.1840065717697144,
+          -0.059473201632499695,
+          -0.6086939573287964
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "namaqualand_boulder_02",
+      "lodDistances": [],
+      "name": "Namaqualand Boulder 02",
+      "role": "prop",
+      "source": "namaqualand_boulder_02/gltf/1k/namaqualand_boulder_02_extracted/namaqualand_boulder_02_tier_1.gltf",
+      "variants": [
+        {
+          "id": "boulder_02",
+          "lodNodes": [
+            "boulder_02"
+          ],
+          "nodeFilter": [
+            "boulder_02"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "opaque",
+      "biomes": [
+        "grassland",
+        "rock"
+      ],
+      "bounds": {
+        "max": [
+          1.3522862195968628,
+          1.4584896564483643,
+          1.6758253574371338
+        ],
+        "min": [
+          -1.054810881614685,
+          -0.014703452587127686,
+          -1.3895807266235352
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "namaqualand_boulder_03",
+      "lodDistances": [],
+      "name": "Namaqualand Boulder 03",
+      "role": "prop",
+      "source": "namaqualand_boulder_03/gltf/1k/namaqualand_boulder_03_extracted/namaqualand_boulder_03_tier_1.gltf",
+      "variants": [
+        {
+          "id": "boulder_03",
+          "lodNodes": [
+            "boulder_03_LOD0"
+          ],
+          "nodeFilter": [
+            "boulder_03_LOD0"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "opaque",
+      "biomes": [
+        "grassland",
+        "rock"
+      ],
+      "bounds": {
+        "max": [
+          0.7289556264877319,
+          0.528499960899353,
+          0.35002079606056213
+        ],
+        "min": [
+          -0.6350750923156738,
+          -0.00982174277305603,
+          -0.39795854687690735
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "namaqualand_boulder_05",
+      "lodDistances": [],
+      "name": "Namaqualand Boulder 05",
+      "role": "prop",
+      "source": "namaqualand_boulder_05/gltf/1k/namaqualand_boulder_05_extracted/namaqualand_boulder_05_tier_1.gltf",
+      "variants": [
+        {
+          "id": "default",
+          "lodNodes": [
+            "namaqualand_boulder_05"
+          ],
+          "nodeFilter": [
+            "namaqualand_boulder_05"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "opaque",
+      "biomes": [
+        "grassland",
+        "forest",
+        "rock",
+        "snow"
+      ],
+      "bounds": {
+        "max": [
+          4.406957149505615,
+          4.541877269744873,
+          0.7795994281768799
+        ],
+        "min": [
+          -3.872086524963379,
+          -0.41918590664863586,
+          -3.610534191131592
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "namaqualand_cliff_01",
+      "lodDistances": [],
+      "name": "Namaqualand Cliff 01",
+      "role": "landmark",
+      "source": "namaqualand_cliff_01/gltf/1k/namaqualand_cliff_01_extracted/namaqualand_cliff_01_tier_1.gltf",
+      "variants": [
+        {
+          "id": "drone_rock_01",
+          "lodNodes": [
+            "drone_rock_01"
+          ],
+          "nodeFilter": [
+            "drone_rock_01"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "opaque",
+      "biomes": [
+        "grassland",
+        "forest",
+        "rock",
+        "snow"
+      ],
+      "bounds": {
+        "max": [
+          10.54635238647461,
+          7.023976802825928,
+          2.1944217681884766
+        ],
+        "min": [
+          -9.681148529052734,
+          -0.15984418988227844,
+          -4.398998737335205
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "namaqualand_cliff_02",
+      "lodDistances": [],
+      "name": "Namaqualand Cliff 02",
+      "role": "landmark",
+      "source": "namaqualand_cliff_02/gltf/1k/namaqualand_cliff_02_extracted/namaqualand_cliff_02_tier_1.gltf",
+      "variants": [
+        {
+          "id": "drone_rock_02",
+          "lodNodes": [
+            "drone_rock_02_LOD0"
+          ],
+          "nodeFilter": [
+            "drone_rock_02_LOD0"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "opaque",
+      "biomes": [
+        "grassland",
+        "rock"
+      ],
+      "bounds": {
+        "max": [
+          2.118232250213623,
+          1.9085502624511719,
+          0.6290655136108398
+        ],
+        "min": [
+          -1.8508986234664917,
+          -0.061036571860313416,
+          -1.1698403358459473
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "othonna_cerarioides",
+      "lodDistances": [],
+      "name": "Othonna Cerarioides",
+      "role": "landmark",
+      "source": "othonna_cerarioides/gltf/1k/othonna_cerarioides_extracted/othonna_cerarioides_tier_1.gltf",
+      "variants": [
+        {
+          "id": "a",
+          "lodNodes": [
+            "othonna_cerarioides_a"
+          ],
+          "nodeFilter": [
+            "othonna_cerarioides_a"
+          ]
+        },
+        {
+          "id": "b",
+          "lodNodes": [
+            "othonna_cerarioides_b"
+          ],
+          "nodeFilter": [
+            "othonna_cerarioides_b"
+          ]
+        },
+        {
+          "id": "c",
+          "lodNodes": [
+            "othonna_cerarioides_c"
+          ],
+          "nodeFilter": [
+            "othonna_cerarioides_c"
+          ]
+        },
+        {
+          "id": "d",
+          "lodNodes": [
+            "othonna_cerarioides_d"
+          ],
+          "nodeFilter": [
+            "othonna_cerarioides_d"
+          ]
+        },
+        {
+          "id": "e",
+          "lodNodes": [
+            "othonna_cerarioides_e"
+          ],
+          "nodeFilter": [
+            "othonna_cerarioides_e"
+          ]
+        },
+        {
+          "id": "f",
+          "lodNodes": [
+            "othonna_cerarioides_f"
+          ],
+          "nodeFilter": [
+            "othonna_cerarioides_f"
+          ]
+        },
+        {
+          "id": "g",
+          "lodNodes": [
+            "othonna_cerarioides_g"
+          ],
+          "nodeFilter": [
+            "othonna_cerarioides_g"
           ]
         }
       ]
@@ -269,6 +765,378 @@
     {
       "alphaMode": "opaque",
       "biomes": [
+        "grassland",
+        "forest",
+        "rock",
+        "snow"
+      ],
+      "bounds": {
+        "max": [
+          2.8199098110198975,
+          3.5296897888183594,
+          0.36125504970550537
+        ],
+        "min": [
+          -2.133601427078247,
+          -0.03435921296477318,
+          -3.466048240661621
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "rock_face_01",
+      "lodDistances": [],
+      "name": "Rock Face 01",
+      "role": "landmark",
+      "source": "rock_face_01/gltf/1k/rock_face_01_extracted/rock_face_01_tier_1.gltf",
+      "variants": [
+        {
+          "id": "default",
+          "lodNodes": [
+            "rock_face_01"
+          ],
+          "nodeFilter": [
+            "rock_face_01"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "opaque",
+      "biomes": [
+        "forest",
+        "rock"
+      ],
+      "bounds": {
+        "max": [
+          4.090582847595215,
+          1.1073492765426636,
+          3.124943256378174
+        ],
+        "min": [
+          -3.9140210151672363,
+          -0.6609705686569214,
+          -3.823821544647217
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "rock_moss_set_01",
+      "lodDistances": [],
+      "name": "Rock Moss Set 01",
+      "role": "prop",
+      "source": "rock_moss_set_01/gltf/1k/rock_moss_set_01_extracted/rock_moss_set_01_tier_1.gltf",
+      "variants": [
+        {
+          "id": "rock01",
+          "lodNodes": [
+            "rock_moss_set_01_rock01"
+          ],
+          "nodeFilter": [
+            "rock_moss_set_01_rock01"
+          ]
+        },
+        {
+          "id": "rock02",
+          "lodNodes": [
+            "rock_moss_set_01_rock02"
+          ],
+          "nodeFilter": [
+            "rock_moss_set_01_rock02"
+          ]
+        },
+        {
+          "id": "rock03",
+          "lodNodes": [
+            "rock_moss_set_01_rock03"
+          ],
+          "nodeFilter": [
+            "rock_moss_set_01_rock03"
+          ]
+        },
+        {
+          "id": "rock04",
+          "lodNodes": [
+            "rock_moss_set_01_rock04"
+          ],
+          "nodeFilter": [
+            "rock_moss_set_01_rock04"
+          ]
+        },
+        {
+          "id": "rock05",
+          "lodNodes": [
+            "rock_moss_set_01_rock05"
+          ],
+          "nodeFilter": [
+            "rock_moss_set_01_rock05"
+          ]
+        },
+        {
+          "id": "rock06",
+          "lodNodes": [
+            "rock_moss_set_01_rock06"
+          ],
+          "nodeFilter": [
+            "rock_moss_set_01_rock06"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "opaque",
+      "biomes": [
+        "forest",
+        "rock"
+      ],
+      "bounds": {
+        "max": [
+          4.469507217407227,
+          1.0531895160675049,
+          1.4959301948547363
+        ],
+        "min": [
+          -3.8086462020874023,
+          -0.3151787221431732,
+          -1.9144864082336426
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "rock_moss_set_02",
+      "lodDistances": [],
+      "name": "Rock Moss Set 02",
+      "role": "prop",
+      "source": "rock_moss_set_02/gltf/1k/rock_moss_set_02_extracted/rock_moss_set_02_tier_1.gltf",
+      "variants": [
+        {
+          "id": "rock08",
+          "lodNodes": [
+            "rock_moss_set_02_rock08"
+          ],
+          "nodeFilter": [
+            "rock_moss_set_02_rock08"
+          ]
+        },
+        {
+          "id": "rock09",
+          "lodNodes": [
+            "rock_moss_set_02_rock09"
+          ],
+          "nodeFilter": [
+            "rock_moss_set_02_rock09"
+          ]
+        },
+        {
+          "id": "rock12",
+          "lodNodes": [
+            "rock_moss_set_02_rock12"
+          ],
+          "nodeFilter": [
+            "rock_moss_set_02_rock12"
+          ]
+        },
+        {
+          "id": "rock13",
+          "lodNodes": [
+            "rock_moss_set_02_rock13"
+          ],
+          "nodeFilter": [
+            "rock_moss_set_02_rock13"
+          ]
+        },
+        {
+          "id": "rock10",
+          "lodNodes": [
+            "rock_moss_set_02_rock10"
+          ],
+          "nodeFilter": [
+            "rock_moss_set_02_rock10"
+          ]
+        },
+        {
+          "id": "rock11",
+          "lodNodes": [
+            "rock_moss_set_02_rock11"
+          ],
+          "nodeFilter": [
+            "rock_moss_set_02_rock11"
+          ]
+        },
+        {
+          "id": "rock07",
+          "lodNodes": [
+            "rock_moss_set_02_rock07"
+          ],
+          "nodeFilter": [
+            "rock_moss_set_02_rock07"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "opaque",
+      "biomes": [
+        "forest",
+        "grassland"
+      ],
+      "bounds": {
+        "max": [
+          2.4885714054107666,
+          2.314770221710205,
+          1.253007173538208
+        ],
+        "min": [
+          -2.288745403289795,
+          -0.024149363860487938,
+          -1.5849486589431763
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "searsia_lucida",
+      "lodDistances": [],
+      "name": "Searsia Lucida",
+      "role": "landmark",
+      "source": "searsia_lucida/gltf/1k/searsia_lucida_extracted/searsia_lucida_tier_1.gltf",
+      "variants": [
+        {
+          "id": "a",
+          "lodNodes": [
+            "searsia_lucida_a_LOD0"
+          ],
+          "nodeFilter": [
+            "searsia_lucida_a_LOD0"
+          ]
+        },
+        {
+          "id": "b",
+          "lodNodes": [
+            "searsia_lucida_b_LOD0"
+          ],
+          "nodeFilter": [
+            "searsia_lucida_b_LOD0"
+          ]
+        },
+        {
+          "id": "c",
+          "lodNodes": [
+            "searsia_lucida_c_LOD0"
+          ],
+          "nodeFilter": [
+            "searsia_lucida_c_LOD0"
+          ]
+        },
+        {
+          "id": "d",
+          "lodNodes": [
+            "searsia_lucida_d_LOD0"
+          ],
+          "nodeFilter": [
+            "searsia_lucida_d_LOD0"
+          ]
+        },
+        {
+          "id": "e",
+          "lodNodes": [
+            "searsia_lucida_e_LOD0"
+          ],
+          "nodeFilter": [
+            "searsia_lucida_e_LOD0"
+          ]
+        },
+        {
+          "id": "f",
+          "lodNodes": [
+            "searsia_lucida_f_LOD0"
+          ],
+          "nodeFilter": [
+            "searsia_lucida_f_LOD0"
+          ]
+        },
+        {
+          "id": "g",
+          "lodNodes": [
+            "searsia_lucida_g_LOD0"
+          ],
+          "nodeFilter": [
+            "searsia_lucida_g_LOD0"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "mask",
+      "biomes": [
+        "forest",
+        "grassland"
+      ],
+      "bounds": {
+        "max": [
+          3.9617085456848145,
+          1.6773594617843628,
+          1.155042290687561
+        ],
+        "min": [
+          -2.0921690464019775,
+          -0.025187011808156967,
+          -1.1300201416015625
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "shrub_02",
+      "lodDistances": [],
+      "name": "Shrub 02",
+      "role": "landmark",
+      "source": "shrub_02/gltf/1k/shrub_02_extracted/shrub_02_tier_1.gltf",
+      "variants": [
+        {
+          "id": "a",
+          "lodNodes": [
+            "shrub_02_a"
+          ],
+          "nodeFilter": [
+            "shrub_02_a"
+          ]
+        },
+        {
+          "id": "b",
+          "lodNodes": [
+            "shrub_02_b"
+          ],
+          "nodeFilter": [
+            "shrub_02_b"
+          ]
+        },
+        {
+          "id": "c",
+          "lodNodes": [
+            "shrub_02_c"
+          ],
+          "nodeFilter": [
+            "shrub_02_c"
+          ]
+        },
+        {
+          "id": "d",
+          "lodNodes": [
+            "shrub_02_d"
+          ],
+          "nodeFilter": [
+            "shrub_02_d"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "opaque",
+      "biomes": [
         "forest"
       ],
       "bounds": {
@@ -424,6 +1292,82 @@
     {
       "alphaMode": "opaque",
       "biomes": [
+        "forest",
+        "grassland"
+      ],
+      "bounds": {
+        "max": [
+          0.6411310434341431,
+          0.37968912720680237,
+          0.8298710584640503
+        ],
+        "min": [
+          -0.7844194173812866,
+          -0.1929784119129181,
+          -0.7604432702064514
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "tree_stump_01",
+      "lodDistances": [],
+      "name": "Tree Stump 01",
+      "role": "prop",
+      "source": "tree_stump_01/gltf/1k/tree_stump_01_extracted/tree_stump_01_tier_1.gltf",
+      "variants": [
+        {
+          "id": "default",
+          "lodNodes": [
+            "tree_stump_01"
+          ],
+          "nodeFilter": [
+            "tree_stump_01"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "opaque",
+      "biomes": [
+        "forest",
+        "grassland"
+      ],
+      "bounds": {
+        "max": [
+          0.8038125038146973,
+          0.28860294818878174,
+          0.7182251811027527
+        ],
+        "min": [
+          -0.7178851366043091,
+          -0.23348920047283173,
+          -0.6743079423904419
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "tree_stump_02",
+      "lodDistances": [],
+      "name": "Tree Stump 02",
+      "role": "prop",
+      "source": "tree_stump_02/gltf/1k/tree_stump_02_extracted/tree_stump_02_tier_1.gltf",
+      "variants": [
+        {
+          "id": "default",
+          "lodNodes": [
+            "tree_stump_02"
+          ],
+          "nodeFilter": [
+            "tree_stump_02"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "opaque",
+      "biomes": [
         "rock",
         "snow",
         "forest"
@@ -508,6 +1452,45 @@
       ],
       "bounds": {
         "max": [
+          0.21947723627090454,
+          0.029253873974084854,
+          0.0492071658372879
+        ],
+        "min": [
+          -0.21947723627090454,
+          0.0,
+          -0.0492071658372879
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "vcyiedgfa",
+      "lodDistances": [],
+      "name": "Snow Embankment 02",
+      "role": "prop",
+      "source": "vcyiedgfa/gltf/1k/vcyiedgfa_extracted/vcyiedgfa_tier_1.gltf",
+      "variants": [
+        {
+          "id": "default",
+          "lodNodes": [
+            "vcyiedgfa_LOD0_TIER1_000_MatID_1_0"
+          ],
+          "nodeFilter": [
+            "vcyiedgfa_LOD0_TIER1_000_MatID_1_0"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "opaque",
+      "biomes": [
+        "rock",
+        "snow",
+        "forest"
+      ],
+      "bounds": {
+        "max": [
           7.605783462524414,
           1.7175724506378174,
           3.6053318977355957
@@ -534,6 +1517,54 @@
           ],
           "nodeFilter": [
             "vdspdazqa_LOD0_TIER2_000"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "opaque",
+      "biomes": [
+        "rock",
+        "snow",
+        "forest"
+      ],
+      "bounds": {
+        "max": [
+          0.2305249720811844,
+          0.13397790491580963,
+          0.2084837257862091
+        ],
+        "min": [
+          -0.2305249720811844,
+          0.0,
+          -0.2084837257862091
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "xfsgaggab",
+      "lodDistances": [],
+      "name": "Snow Pile 02",
+      "role": "prop",
+      "source": "xfsgaggab/gltf/1k/xfsgaggab_extracted/xfsgaggab_tier_1.gltf",
+      "variants": [
+        {
+          "id": "default",
+          "lodNodes": [
+            "xfsgaggab_LOD0_TIER1_000_MatID_1_0"
+          ],
+          "nodeFilter": [
+            "xfsgaggab_LOD0_TIER1_000_MatID_1_0"
+          ]
+        },
+        {
+          "id": "xgxhcjxqx",
+          "lodNodes": [
+            "xgxhcjxqx_LOD0_TIER1_000_MatID_1_0"
+          ],
+          "nodeFilter": [
+            "xgxhcjxqx_LOD0_TIER1_000_MatID_1_0"
           ]
         }
       ]

@@ -128,9 +128,9 @@ TEST(PcgCatalog, ImportsTheAssetLibrary)
     PcgCatalog catalog{};
     std::string error{};
     ASSERT_TRUE(ImportPcgCatalog(assetRoot, catalog, error)) << error;
-    // 11 metadata-driven Poly Haven assets (the original 7 plus the added tree pack) plus the two
-    // plain scene.gltf exports (tree, tree2).
-    ASSERT_EQ(catalog.assets.size(), 13u);
+    // 31 metadata-driven Poly Haven/Quixel assets (the original 11, the tree pack, the added
+    // trees/rocks and the two snow items) plus the two plain scene.gltf exports (tree, tree2).
+    ASSERT_EQ(catalog.assets.size(), 33u);
 
     const PcgAsset* treeRibbon = FindPcgAsset(catalog, "tree");
     ASSERT_NE(treeRibbon, nullptr);
@@ -193,6 +193,52 @@ TEST(PcgCatalog, ImportsTheAssetLibrary)
     const PcgAsset* deadTrunk = FindPcgAsset(catalog, "dead_tree_trunk_02");
     ASSERT_NE(deadTrunk, nullptr);
     EXPECT_EQ(deadTrunk->role, "prop");
+
+    // Added Poly Haven packs: multi-shape assets name their nodes `<id>_a`, `<id>_rock01`, ...
+    // and keep each suffix as a selectable variant; single-node rocks/cliffs stay one variant.
+    const PcgAsset* othonna = FindPcgAsset(catalog, "othonna_cerarioides");
+    ASSERT_NE(othonna, nullptr);
+    EXPECT_EQ(othonna->role, "landmark");
+    ASSERT_EQ(othonna->variants.size(), 7u);
+    EXPECT_EQ(othonna->variants[0].id, "a");
+    ASSERT_EQ(othonna->variants[0].nodeFilter.size(), 1u);
+    EXPECT_EQ(othonna->variants[0].nodeFilter[0], "othonna_cerarioides_a");
+    const PcgAsset* searsia = FindPcgAsset(catalog, "searsia_lucida");
+    ASSERT_NE(searsia, nullptr);
+    ASSERT_EQ(searsia->variants.size(), 7u);
+    EXPECT_EQ(searsia->variants[0].id, "a");
+    EXPECT_EQ(searsia->variants[0].nodeFilter[0], "searsia_lucida_a_LOD0");
+    const PcgAsset* shrub = FindPcgAsset(catalog, "shrub_02");
+    ASSERT_NE(shrub, nullptr);
+    EXPECT_EQ(shrub->role, "landmark");
+    ASSERT_EQ(shrub->variants.size(), 4u);
+    EXPECT_EQ(shrub->variants[0].id, "a");
+
+    const PcgAsset* mossRocks = FindPcgAsset(catalog, "rock_moss_set_01");
+    ASSERT_NE(mossRocks, nullptr);
+    EXPECT_EQ(mossRocks->role, "prop");
+    ASSERT_EQ(mossRocks->variants.size(), 6u);
+    EXPECT_EQ(mossRocks->variants[0].id, "rock01");
+    EXPECT_EQ(mossRocks->variants[0].nodeFilter[0], "rock_moss_set_01_rock01");
+    const PcgAsset* boulder = FindPcgAsset(catalog, "boulder_01");
+    ASSERT_NE(boulder, nullptr);
+    EXPECT_EQ(boulder->role, "prop");
+    const PcgAsset* cliff = FindPcgAsset(catalog, "namaqualand_cliff_02");
+    ASSERT_NE(cliff, nullptr);
+    EXPECT_EQ(cliff->role, "landmark");
+
+    // Snow items (Quixel/Fab conversions): the snow pile file also carries the older pile node
+    // as a second variant; the new pile is the default variant.
+    const PcgAsset* snowPile = FindPcgAsset(catalog, "xfsgaggab");
+    ASSERT_NE(snowPile, nullptr);
+    EXPECT_EQ(snowPile->role, "prop");
+    ASSERT_EQ(snowPile->variants.size(), 2u);
+    EXPECT_EQ(snowPile->variants[0].id, "default");
+    EXPECT_EQ(snowPile->variants[0].nodeFilter[0], "xfsgaggab_LOD0_TIER1_000_MatID_1_0");
+    const PcgAsset* snowBank = FindPcgAsset(catalog, "vcyiedgfa");
+    ASSERT_NE(snowBank, nullptr);
+    EXPECT_EQ(snowBank->role, "prop");
+    ASSERT_EQ(snowBank->variants.size(), 1u);
 
     for (const PcgAsset& asset : catalog.assets)
     {
