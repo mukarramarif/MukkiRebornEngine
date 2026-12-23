@@ -36,6 +36,8 @@ struct OceanFrameData
     // Whitecap coverage in [0, 1] from the choppy displacement Jacobian (J < fold threshold).
     std::vector<float> foam{};
     float rmsHeight = 0.0f;
+    // Mean squared horizontal slope (Cox-Munk style roughness statistic for BRDF filtering).
+    float meanSquaredSlope = 0.0f;
 };
 
 // Tessendorf-style spectral ocean: a JONSWAP-like wind-sea directional spectrum plus an optional

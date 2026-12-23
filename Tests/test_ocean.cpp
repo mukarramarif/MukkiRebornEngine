@@ -100,6 +100,7 @@ TEST(OceanSimulation, OutputShapesMatchResolution)
     EXPECT_EQ(data.slopesZ.size(), count);
     EXPECT_EQ(data.foam.size(), count);
     EXPECT_GT(data.rmsHeight, 0.0f);
+    EXPECT_GT(data.meanSquaredSlope, 0.0f);
     for (const float height : data.heights)
     {
         EXPECT_TRUE(std::isfinite(height));
@@ -141,6 +142,7 @@ TEST(OceanSimulation, CalmWaterIsFlat)
     ocean.Update(1.0f, data);
 
     EXPECT_NEAR(data.rmsHeight, 0.0f, 1.0e-5f);
+    EXPECT_NEAR(data.meanSquaredSlope, 0.0f, 1.0e-5f);
     for (const float height : data.heights)
     {
         EXPECT_NEAR(height, 0.0f, 1.0e-5f);

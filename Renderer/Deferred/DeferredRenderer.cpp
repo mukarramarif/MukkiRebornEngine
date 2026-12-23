@@ -7961,6 +7961,8 @@ void DeferredRenderer::UpdateWaterUniform(std::uint32_t frameIndex)
             oceanSettings.patchSizeMeters * 0.5f,
             static_cast<float>(oceanSettings.resolution),
             1.0f};
+        // Cox-Munk style slope variance drives BRDF roughness / specular anti-aliasing.
+        m_waterUniform.shadingParams.z = m_oceanFrameData.meanSquaredSlope;
     }
 
     m_waterUniformBuffers[frameIndex]->Write(&m_waterUniform, sizeof(WaterUniform));

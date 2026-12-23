@@ -487,6 +487,31 @@ float3 WaterDetailNormal(float3 waterPosition, float3 waveNormal, float fade)
         waveNormal + float3(-gradient.x, 0.0, -gradient.y) * (gWater.waves2.x * 0.18 * fade));
 }
 
+// Cook-Torrance GGX sun specular lobe (already multiplied by N.L) used for water glints. The
+// roughness widens the lobe with distance and slope variance, which is the specular anti-aliasing
+// that keeps the narrow water highlight from sparking on a single wave face.
+float WaterGgxSpecular(float3 normal, float3 viewDir, float3 lightDir, float roughness)
+{
+    const float NdotL = saturate(dot(normal, lightDir));
+    const float NdotV = saturate(dot(normal, viewDir));
+    if (NdotL <= 0.0 || NdotV <= 0.0)
+    {
+        return 0.0;
+    }
+    const float3 halfVector = normalize(lightDir + viewDir);
+    const float NdotH = saturate(dot(normal, halfVector));
+    const float VdotH = saturate(dot(viewDir, halfVector));
+    const float alpha = max(roughness * roughness, 0.0004);
+    const float alphaSquared = alpha * alpha;
+    const float denominator = NdotH * NdotH * (alphaSquared - 1.0) + 1.0;
+    const float distribution = alphaSquared / (3.14159265 * denominator * denominator);
+    const float k = alpha * 0.5;
+    const float geometry = (NdotL / (NdotL * (1.0 - k) + k)) *
+                           (NdotV / (NdotV * (1.0 - k) + k));
+    const float fresnel = 0.02 + 0.98 * pow(1.0 - VdotH, 5.0);
+    return distribution * geometry * fresnel / (4.0 * NdotV + 1e-4);
+}
+
 float3 EvaluateWaterColor(
     float2 uv,
     float3 ray,
@@ -521,8 +546,11 @@ float3 EvaluateWaterColor(
     const float ior = max(gWater.fresnelRefraction.w, 1.0);
     const float cosTheta = saturate(abs(dot(ray, normal)));
     const float fresnel = WaterFresnel(cosTheta, 1.0 / ior) * gWater.fresnelRefraction.y;
-    const float roughness =
-        clamp(gWater.fresnelRefraction.x + cameraDistance * 0.0004, 0.02, 1.0);
+    const float slopeVariance = max(gWater.shadingParams.z, 0.0);
+    const float roughness = clamp(
+        gWater.fresnelRefraction.x + cameraDistance * 0.0004 + sqrt(slopeVariance) * 0.35,
+        0.02,
+        1.0);
     const float reflectionStrength = gWater.fresnelRefraction.y;
     const float refractionStrength = gWater.fresnelRefraction.z;
 
@@ -565,18 +593,18 @@ float3 EvaluateWaterColor(
 
     float3 color = lerp(refraction, reflection, saturate(fresnel));
 
-    // Sun specular glint, attenuated with distance to avoid sub-pixel sparkle and gated by the
-    // sun/cloud shadow visibility at the water surface point.
+    // Sun specular glint: GGX microfacet lobe, attenuated with distance to avoid sub-pixel
+    // sparkle and gated by the sun/cloud shadow visibility at the water surface point.
     const float3 sunDirection = gScene.sunDirection.xyz;
-    if (dot(sunDirection, sunDirection) > 1e-6)
+    const float sunLengthSquared = dot(sunDirection, sunDirection);
+    if (sunLengthSquared > 1e-6)
     {
-        const float3 halfDirection = normalize(-ray + sunDirection);
+        const float3 sunDir = sunDirection / sqrt(sunLengthSquared);
         const float sunVisibility =
             WaterSunVisibility(waterPosition, float3(0.0, 1.0, 0.0)) *
             WaterSampleCloudShadow(waterPosition);
-        const float specularPower = lerp(512.0, 128.0, saturate(roughness * 2.0));
         const float specular =
-            pow(max(dot(normal, halfDirection), 0.0), specularPower) * detailFade * sunVisibility *
+            WaterGgxSpecular(normal, -ray, sunDir, roughness) * detailFade * sunVisibility *
             max(reflectionStrength, 0.0);
         color += gScene.sunColor.rgb * specular;
     }

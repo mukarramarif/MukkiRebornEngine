@@ -349,6 +349,7 @@ void OceanSimulation::Update(float timeSeconds, OceanFrameData& outData)
     const float spacing = m_settings.patchSizeMeters / static_cast<float>(m_resolution);
     const float invTwoSpacing = 1.0f / (2.0f * spacing);
     double sumSquared = 0.0;
+    double slopeSquaredSum = 0.0;
     for (std::uint32_t z = 0u; z < m_resolution; ++z)
     {
         const std::uint32_t zPrev = (z + m_resolution - 1u) % m_resolution;
@@ -360,17 +361,23 @@ void OceanSimulation::Update(float timeSeconds, OceanFrameData& outData)
             const std::size_t index = static_cast<std::size_t>(z) * m_resolution + x;
             const float height = outData.heights[index];
             sumSquared += static_cast<double>(height) * height;
-            outData.slopesX[index] =
+            const float slopeX =
                 (outData.heights[static_cast<std::size_t>(z) * m_resolution + xNext] -
                  outData.heights[static_cast<std::size_t>(z) * m_resolution + xPrev]) *
                 invTwoSpacing;
-            outData.slopesZ[index] =
+            const float slopeZ =
                 (outData.heights[static_cast<std::size_t>(zNext) * m_resolution + x] -
                  outData.heights[static_cast<std::size_t>(zPrev) * m_resolution + x]) *
                 invTwoSpacing;
+            outData.slopesX[index] = slopeX;
+            outData.slopesZ[index] = slopeZ;
+            slopeSquaredSum +=
+                static_cast<double>(slopeX) * slopeX + static_cast<double>(slopeZ) * slopeZ;
         }
     }
     outData.rmsHeight = static_cast<float>(std::sqrt(sumSquared / static_cast<double>(count)));
+    outData.meanSquaredSlope =
+        static_cast<float>(slopeSquaredSum / static_cast<double>(count));
 
     // Displacement derivatives for the choppy Jacobian: Dxx, Dzz, Dxz from the spectral factors
     // kx^2/K, kz^2/K and kx*kz/K scaled by lambda.
