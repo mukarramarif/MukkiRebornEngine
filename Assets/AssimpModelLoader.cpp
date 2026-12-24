@@ -1,4 +1,4 @@
-#include "Assets/ModelLoader.h"
+#include "Assets/ModelLoaderBackends.h"
 
 #include "Utilities/Log.h"
 #include "Utilities/PathUtils.h"
@@ -34,7 +34,6 @@
 #define GLM_ENABLE_EXPERIMENTAL
 #include <glm/gtx/matrix_decompose.hpp>
 
-#define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>
 
 namespace mukki
@@ -782,17 +781,7 @@ bool MergeStaticPrimitivesByMaterial(GltfModel& model)
 
 } // namespace
 
-glm::mat4 ComposeNodeTransform(
-    const glm::vec3& translation,
-    const glm::quat& rotation,
-    const glm::vec3& scale)
-{
-    glm::mat4 transform = glm::translate(glm::mat4{1.0f}, translation);
-    transform *= glm::mat4_cast(rotation);
-    return glm::scale(transform, scale);
-}
-
-bool LoadModel(
+bool LoadModelWithAssimp(
     const std::filesystem::path& path,
     GltfModel& model,
     const GltfLoadOptions& options)

@@ -30,6 +30,7 @@
     "gtest",
     "nlohmann-json",
     "spirv-reflect",
+    "tinygltf",
     "vulkan",
     "vulkan-memory-allocator",
     {
@@ -39,6 +40,12 @@
         "glfw-binding",
         "vulkan-binding"
       ]
+    }
+  ],
+  "overrides": [
+    {
+      "name": "tinygltf",
+      "version": "2.9.3"
     }
   ]
 }

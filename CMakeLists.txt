@@ -57,6 +57,7 @@ function(mre_copy_tracy_runtime target)
 endfunction()
 
 find_path(MRE_STB_INCLUDE_DIR NAMES stb_image.h REQUIRED)
+find_path(MRE_TINYGLTF_INCLUDE_DIR NAMES tiny_gltf.h REQUIRED)
 
 find_program(MRE_SLANGC_EXECUTABLE
     NAMES slangc
@@ -129,6 +130,8 @@ add_library(mukki_engine STATIC
     Application/UI/UiStyles.cpp
     Application/Window.cpp
     Assets/AsyncGltfLoader.cpp
+    Assets/AssimpModelLoader.cpp
+    Assets/GltfLoader.cpp
     Assets/ModelLoader.cpp
     Assets/ModelLod.cpp
     Assets/HdrLoader.cpp
@@ -193,6 +196,7 @@ add_library(mukki::engine ALIAS mukki_engine)
 target_include_directories(mukki_engine PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(mukki_engine SYSTEM PRIVATE
     "${MRE_STB_INCLUDE_DIR}"
+    "${MRE_TINYGLTF_INCLUDE_DIR}"
 )
 target_compile_definitions(mukki_engine PUBLIC
     MRE_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}

@@ -1,0 +1,27 @@
+{
+  "name": "Landscape",
+  "assetRoot": "../../AssetLibrary",
+  "environment": {
+    "map": "gltf_research_scenes_landscape/landscape/gltf/landscape_environment.hdr",
+    "intensity": 1.0
+  },
+  "objects": [
+    {
+      "name": "Landscape",
+      "model": "gltf_research_scenes_landscape/landscape/gltf/landscape_extended.gltf",
+      "position": [0.0, 0.0, 0.0],
+      "rotation": [0.0, 0.0, 0.0],
+      "scale": [1.0, 1.0, 1.0]
+    }
+  ],
+  "lights": [
+    {
+      "name": "Sun",
+      "type": "directional",
+      "direction": [-0.45, -1.0, -0.35],
+      "color": [1.0, 0.96, 0.9],
+      "intensity": 2.5,
+      "castShadows": true
+    }
+  ]
+}

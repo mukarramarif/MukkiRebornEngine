@@ -25,7 +25,7 @@ std::filesystem::path AssetLibraryRoot()
     return std::filesystem::path{MRE_SOURCE_DIR} / "AssetLibrary";
 }
 
-TEST(GltfLoader, LoadsDiffuseTransmissionPlant)
+TEST(GltfLoader, ParsesDiffuseTransmissionMaterials)
 {
     const std::filesystem::path modelPath =
         std::filesystem::path{MRE_SOURCE_DIR} /
@@ -37,14 +37,30 @@ TEST(GltfLoader, LoadsDiffuseTransmissionPlant)
 
     mukki::GltfModel model{};
     ASSERT_TRUE(mukki::LoadModel(modelPath, model));
-    ASSERT_FALSE(model.materials.empty());
 
-    // assimp 6 does not expose KHR_materials_diffuse_transmission, so the factor stays at its
-    // default while the base PBR data still loads. (tinygltf parsed this extension directly.)
-    for (const mukki::GltfMaterial& material : model.materials)
-    {
-        EXPECT_FLOAT_EQ(material.diffuseTransmissionFactor, 0.0f);
-    }
+    const auto leaves = std::find_if(
+        model.materials.begin(),
+        model.materials.end(),
+        [](const mukki::GltfMaterial& material) {
+            return material.diffuseTransmissionFactor > 0.0f;
+        });
+    ASSERT_NE(leaves, model.materials.end());
+    EXPECT_NEAR(leaves->diffuseTransmissionFactor, 0.1f, 1.0e-4f);
+    EXPECT_FLOAT_EQ(leaves->diffuseTransmissionColorFactor.r, 1.0f);
+    EXPECT_FLOAT_EQ(leaves->diffuseTransmissionColorFactor.g, 1.0f);
+    EXPECT_FLOAT_EQ(leaves->diffuseTransmissionColorFactor.b, 1.0f);
+    EXPECT_GE(leaves->diffuseTransmissionColorTexture, 0);
+    EXPECT_EQ(leaves->diffuseTransmissionTexture, -1);
+    EXPECT_TRUE(leaves->alphaMask);
+
+    // Materials without the extension stay disabled.
+    const auto opaque = std::find_if(
+        model.materials.begin(),
+        model.materials.end(),
+        [](const mukki::GltfMaterial& material) {
+            return material.diffuseTransmissionFactor == 0.0f;
+        });
+    EXPECT_NE(opaque, model.materials.end());
 }
 
 TEST(GltfLoader, LoadsFlightDemoAirplane)
@@ -698,10 +714,116 @@ TEST(GltfLoader, NodeFilterKeepingNothingFails)
     std::filesystem::remove_all(directory, removeError);
 }
 
+// Writes a one-triangle mesh on a node that carries EXT_mesh_gpu_instancing with `instanceCount`
+// translations spaced `stride` apart along X. Returns the .gltf path.
+std::filesystem::path WriteInstancingTestGltf(
+    const std::filesystem::path& directory,
+    std::size_t instanceCount,
+    float stride)
+{
+    std::error_code createError{};
+    std::filesystem::create_directories(directory, createError);
+    const std::filesystem::path gltfPath = directory / "instancing.gltf";
+    const std::filesystem::path binPath = directory / "instancing.bin";
+
+    const std::size_t positionBytes = 3u * 3u * sizeof(float);
+    const std::size_t indexBytes = 3u * sizeof(std::uint32_t);
+    const std::size_t translationBytes = instanceCount * 3u * sizeof(float);
+    std::vector<std::byte> bin(positionBytes + indexBytes + translationBytes);
+    const float positions[9] = {
+        0.0f, 0.0f, 0.0f,
+        1.0f, 0.0f, 0.0f,
+        0.0f, 0.0f, 1.0f};
+    std::memcpy(bin.data(), positions, positionBytes);
+    const std::uint32_t indices[3] = {0u, 1u, 2u};
+    std::memcpy(bin.data() + positionBytes, indices, indexBytes);
+    std::vector<float> translations(instanceCount * 3u, 0.0f);
+    for (std::size_t index = 0; index < instanceCount; ++index)
+    {
+        translations[index * 3u] = static_cast<float>(index) * stride;
+    }
+    std::memcpy(bin.data() + positionBytes + indexBytes, translations.data(), translationBytes);
+    {
+        std::ofstream stream{binPath, std::ios::binary | std::ios::trunc};
+        stream.write(
+            reinterpret_cast<const char*>(bin.data()),
+            static_cast<std::streamsize>(bin.size()));
+    }
+
+    const std::string json =
+        std::string{"{\"asset\":{\"version\":\"2.0\"},\"extensionsUsed\":[\"EXT_mesh_gpu_instancing\"],"} +
+        "\"scene\":0,\"scenes\":[{\"nodes\":[0]}]," +
+        "\"nodes\":[{\"name\":\"Scatter\",\"mesh\":0,\"extensions\":{" +
+        "\"EXT_mesh_gpu_instancing\":{\"attributes\":{\"TRANSLATION\":2}}}}]," +
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}]," +
+        "\"bufferViews\":[" +
+        "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":" + std::to_string(positionBytes) + "}," +
+        "{\"buffer\":0,\"byteOffset\":" + std::to_string(positionBytes) + ",\"byteLength\":" +
+        std::to_string(indexBytes) + "}," +
+        "{\"buffer\":0,\"byteOffset\":" + std::to_string(positionBytes + indexBytes) +
+        ",\"byteLength\":" + std::to_string(translationBytes) + "}]," +
+        "\"accessors\":[" +
+        "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}," +
+        "{\"bufferView\":1,\"componentType\":5125,\"count\":3,\"type\":\"SCALAR\"}," +
+        "{\"bufferView\":2,\"componentType\":5126,\"count\":" + std::to_string(instanceCount) +
+        ",\"type\":\"VEC3\"}]," +
+        "\"buffers\":[{\"uri\":\"instancing.bin\",\"byteLength\":" + std::to_string(bin.size()) + "}]}";
+
+    std::ofstream stream{gltfPath, std::ios::trunc};
+    stream << json;
+    return gltfPath;
+}
+
+TEST(GltfLoader, ExpandsSparseMeshInstancingIntoNodes)
+{
+    const std::filesystem::path directory =
+        std::filesystem::temp_directory_path() / "mukki_gltf_instancing_sparse_test";
+    const std::filesystem::path gltfPath = WriteInstancingTestGltf(directory, 3u, 10.0f);
+
+    mukki::GltfModel model{};
+    ASSERT_TRUE(mukki::LoadModel(gltfPath, model));
+
+    // Below the dense threshold every instance becomes its own node; the source node is emptied.
+    ASSERT_EQ(model.nodes.size(), 4u);
+    EXPECT_EQ(model.nodes[0].meshIndex, -1);
+    EXPECT_EQ(model.nodes[1].meshIndex, 0);
+    EXPECT_FLOAT_EQ(model.nodes[1].worldTransform[3].x, 0.0f);
+    EXPECT_FLOAT_EQ(model.nodes[2].worldTransform[3].x, 10.0f);
+    EXPECT_FLOAT_EQ(model.nodes[3].worldTransform[3].x, 20.0f);
+    // The clones share the source primitive, so the mesh counts stay at one triangle.
+    EXPECT_EQ(model.triangleCount, 1u);
+    EXPECT_FLOAT_EQ(model.minBounds.x, 0.0f);
+    EXPECT_FLOAT_EQ(model.maxBounds.x, 21.0f);
+
+    std::error_code removeError{};
+    std::filesystem::remove_all(directory, removeError);
+}
+
+TEST(GltfLoader, BakesDenseMeshInstancingIntoMergedPrimitive)
+{
+    const std::filesystem::path directory =
+        std::filesystem::temp_directory_path() / "mukki_gltf_instancing_dense_test";
+    const std::filesystem::path gltfPath = WriteInstancingTestGltf(directory, 128u, 2.0f);
+
+    mukki::GltfModel model{};
+    ASSERT_TRUE(mukki::LoadModel(gltfPath, model));
+
+    // Dense scatter bakes into one world-space merged mesh under the original node.
+    ASSERT_EQ(model.nodes.size(), 1u);
+    EXPECT_GE(model.nodes[0].meshIndex, 0);
+    EXPECT_EQ(model.triangleCount, 128u);
+    EXPECT_FLOAT_EQ(model.minBounds.x, 0.0f);
+    EXPECT_FLOAT_EQ(model.maxBounds.x, 127.0f * 2.0f + 1.0f);
+
+    std::error_code removeError{};
+    std::filesystem::remove_all(directory, removeError);
+}
+
 TEST(GltfLoader, KeepsGlTFUvConvention)
 {
     // glTF UVs have a top-left origin. assimp flips V to its OpenGL (bottom-left) convention on
-    // import, so the loader must flip it back for the engine's glTF-style texture sampling.
+    // import, so the assimp backend flips it back for the engine's glTF-style texture sampling
+    // (the tinygltf backend already keeps the glTF convention).
     const std::filesystem::path directory =
         std::filesystem::temp_directory_path() / "mukki_gltf_uv_test";
     std::error_code directoryError{};

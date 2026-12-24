@@ -22,7 +22,34 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   `Renderer/Vulkan/`); `rhi::MergeShaderReflectionBindings` and `rhi::ApplyShaderReflection` build
   descriptor set layouts, vertex input layouts and push constant ranges from the shader interface.
   Only the bindless set (update-after-bind runtime arrays) is declared by hand.
-- The engine uses assimp (vcpkg port `assimp`) for model import (glTF/GLB, FBX and the other formats assimp supports) and ktx for KTX2 assets. `Assets/ModelLoader.h/.cpp` defines the engine's internal model IR (`GltfModel`, `GltfVertex`, `GltfNode`, `GltfSkin`, `GltfAnimation`, ...) and `LoadModel(path, model, options)` (previously `GltfLoader`/`LoadGltfModel`), which populates that IR from assimp's scene graph: geometry (positions/normals/UVs/indices, bone weights, morph-target deltas), PBR materials plus the KHR extensions assimp exposes (`KHR_materials_specular`, `ior`, `transmission`, `volume`, `sheen`, `emissive_strength`), textures decoded with stb_image (embedded or external files), node hierarchy/world transforms/bounds, skins and animations. assimp does not expose `KHR_materials_diffuse_transmission` or `KHR_materials_dispersion` (those `GltfMaterial` fields stay at defaults), bakes glTF CUBICSPLINE to linear keys, and fills every animated node's TRS keys with rest values, so `LoadModel` filters constant rest-pose TRS channels. Z-up sources (3ds Max FBX) are converted to Y-up by rotating the root node transform. Meshes with no faces (FBX helper/locator geometry) are skipped and mesh indices remapped. FBX materials fall back to `AI_MATKEY_COLOR_DIFFUSE` for base color, and when an FBX export drops its texture links entirely (e.g. flattened `usdPreviewSurface` materials) `LoadModel` matches loose `*diffuse*`/`*basecolor*`/`*albedo*` image files in the model directory and nearby `Textures/` folders by the material name's last token. assimp pulls `kubazip`, whose GitHub tarball hash is stale, so `overlay-ports/kubazip` pins the corrected hash. Sample models live in the shallow `ThirdParty/glTF-Sample-Models` submodule; the Khronos `ThirdParty/glTF-Sample-Assets` submodule is shallow + sparse (`Models/DiffuseTransmissionPlant`) for the SSS demo.
+- Model import: `Assets/ModelLoader.h` defines the engine's internal model IR (`GltfModel`,
+  `GltfVertex`, `GltfNode`, `GltfSkin`, `GltfAnimation`, ...) and `LoadModel(path, model,
+  options)`. `Assets/ModelLoader.cpp` dispatches by file type (`.gltf`/`.glb`, GLB magic or a JSON
+  `asset` block): glTF/GLB goes to `LoadModelWithTinyGltf` (`Assets/GltfLoader.cpp`, tinygltf vcpkg
+  port 2.9.3, pinned by `overlay-ports/tinygltf` because the registry port's tarball hash is stale)
+  and every other format (FBX/OBJ/DAE/...) to `LoadModelWithAssimp` (`Assets/AssimpModelLoader.cpp`,
+  assimp); the backend declarations live in `Assets/ModelLoaderBackends.h`. Both build the same IR
+  (geometry with bone weights and morph deltas, PBR materials, stb_image-decoded textures, node
+  hierarchy/world bounds, skins and animations) and share `mergeStaticPrimitives` and
+  `nodeFilter` support. The tinygltf path parses `KHR_materials_diffuse_transmission` and
+  `KHR_materials_dispersion` directly and expands `EXT_mesh_gpu_instancing` nodes (unless
+  `nodeFilter`/`mergeStaticPrimitives` is set): instance TRS is applied, the shared mesh is
+  simplified with meshopt budgets by instance density (sparse < 16: 12k tris with cloned nodes;
+  medium: 4k; dense >= 128: 400 tris, up to 450 evenly spaced instances baked into world-space
+  merged primitives per material), and primitives no node references are compacted away. The
+  assimp path bakes CUBICSPLINE to linear keys, fills animated nodes' TRS keys with rest values so
+  constant rest-pose channels are filtered, converts Z-up sources (3ds Max FBX) to Y-up, skips
+  meshes with no faces (FBX helper/locator geometry) and remaps mesh indices, falls back to
+  `AI_MATKEY_COLOR_DIFFUSE` for base color, and when an FBX export drops its texture links (e.g.
+  flattened `usdPreviewSurface` materials) matches loose `*diffuse*`/`*basecolor*`/`*albedo*`
+  image files in the model directory and nearby `Textures/` folders by the material name's last
+  token. assimp pulls `kubazip`, whose GitHub tarball hash is stale, so `overlay-ports/kubazip`
+  pins the corrected hash. Sample models live in the shallow `ThirdParty/glTF-Sample-Models`
+  submodule; the Khronos `ThirdParty/glTF-Sample-Assets` submodule is shallow + sparse
+  (`Models/DiffuseTransmissionPlant`) for the SSS demo. `Sandbox/Scenes/landscape.scene.json`
+  loads `AssetLibrary/gltf_research_scenes_landscape/landscape/gltf/landscape_extended.gltf`
+  (~17M triangles, relies on the instancing expansion for its meadow grass and trees; the asset
+  itself is untracked, only the scene JSON is committed).
 - Scenes: authored as JSON with nlohmann/json under `Scene/` (`SceneJson`), compiled offline or
   in-tool into the little-endian `SceneBinary` bytecode (magic `MRES`), and loaded by the engine
   from that bytecode at runtime. `SceneDescription` holds glTF object instances (model path plus
