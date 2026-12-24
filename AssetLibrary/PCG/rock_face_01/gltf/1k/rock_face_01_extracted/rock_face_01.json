@@ -1,0 +1,17 @@
+{
+  "id": "rock_face_01",
+  "name": "Rock Face 01",
+  "categories": [
+    "nature",
+    "rocks"
+  ],
+  "semanticTags": {
+    "environment": [
+      "grassland biome",
+      "forest biome",
+      "taiga biome",
+      "tundra biome"
+    ],
+    "maxSize": 9.0
+  }
+}

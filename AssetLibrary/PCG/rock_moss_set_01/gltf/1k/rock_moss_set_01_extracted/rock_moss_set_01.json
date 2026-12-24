@@ -1,0 +1,15 @@
+{
+  "id": "rock_moss_set_01",
+  "name": "Rock Moss Set 01",
+  "categories": [
+    "nature",
+    "rocks"
+  ],
+  "semanticTags": {
+    "environment": [
+      "forest biome",
+      "taiga biome"
+    ],
+    "maxSize": 4.0
+  }
+}

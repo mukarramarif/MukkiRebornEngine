@@ -1,0 +1,15 @@
+{
+  "id": "shrub_02",
+  "name": "Shrub 02",
+  "categories": [
+    "nature",
+    "trees"
+  ],
+  "semanticTags": {
+    "environment": [
+      "forest biome",
+      "grassland biome"
+    ],
+    "maxSize": 10.0
+  }
+}

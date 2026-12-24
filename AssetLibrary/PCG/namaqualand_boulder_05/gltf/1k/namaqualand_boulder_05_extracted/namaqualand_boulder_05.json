@@ -1,0 +1,15 @@
+{
+  "id": "namaqualand_boulder_05",
+  "name": "Namaqualand Boulder 05",
+  "categories": [
+    "nature",
+    "rocks"
+  ],
+  "semanticTags": {
+    "environment": [
+      "desert biome",
+      "grassland biome"
+    ],
+    "maxSize": 2.5
+  }
+}
