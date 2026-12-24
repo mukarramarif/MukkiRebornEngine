@@ -254,6 +254,8 @@ struct SurfaceSample
     float attenuationDistance;
     float3 sheenColor;
     float sheenRoughness;
+    float clearcoatFactor;
+    float clearcoatRoughness;
     float3 emissive;
     float3 subsurfaceColor;
     float subsurfaceFactor;
@@ -342,6 +344,16 @@ SurfaceSample LoadSurface(
             gSamplers[NonUniformResourceIndex(geometry.sheenSamplerIndices.y)],
             uv,
             0.0).a;
+    const float clearcoatSample =
+        gTextures[NonUniformResourceIndex(geometry.clearcoatTextureIndices.x)].SampleLevel(
+            gSamplers[NonUniformResourceIndex(geometry.clearcoatSamplerIndices.x)],
+            uv,
+            0.0).r;
+    const float clearcoatRoughnessSample =
+        gTextures[NonUniformResourceIndex(geometry.clearcoatTextureIndices.y)].SampleLevel(
+            gSamplers[NonUniformResourceIndex(geometry.clearcoatSamplerIndices.y)],
+            uv,
+            0.0).g;
     const float3 emissiveSample =
         gTextures[NonUniformResourceIndex(geometry.emissiveTextureIndices.x)].SampleLevel(
             gSamplers[NonUniformResourceIndex(geometry.emissiveSamplerIndices.x)],
@@ -379,6 +391,8 @@ SurfaceSample LoadSurface(
     surface.attenuationDistance = geometry.attenuation.a;
     surface.sheenColor = geometry.sheen.rgb * sheenColorSample;
     surface.sheenRoughness = saturate(geometry.sheen.a * sheenRoughnessSample);
+    surface.clearcoatFactor = saturate(geometry.clearcoat.x * clearcoatSample);
+    surface.clearcoatRoughness = saturate(geometry.clearcoat.y * clearcoatRoughnessSample);
     surface.emissive = geometry.emissive.rgb * emissiveSample;
     surface.subsurfaceColor = geometry.subsurface.rgb * subsurfaceColorSample;
     surface.subsurfaceFactor = saturate(geometry.subsurface.a * subsurfaceFactorSample);
@@ -470,7 +484,9 @@ float3 ShadeOpaqueSurface(
     // add their emitted radiance regardless of lighting. Subsurface materials move part of the
     // diffuse lobe into the back-lit diffuse transmission term added below.
     const float3 diffuseAlbedo = surface.baseColor * (1.0 - surface.subsurfaceFactor);
-    float3 radiance = diffuseAlbedo * GiIrradianceOverPi(normal) + surface.emissive;
+    const float clearcoatAmbientWeight = 1.0 - surface.clearcoatFactor * 0.04;
+    float3 radiance =
+        diffuseAlbedo * GiIrradianceOverPi(normal) * clearcoatAmbientWeight + surface.emissive;
 
     if (sunActive)
     {
@@ -550,34 +566,52 @@ float3 ShadeOpaqueSurface(
 
         const float3 sunRadiance =
             gGi.sunColor.rgb * gGi.sunDirectionIntensity.w * visibility * causticFactor;
-        radiance += EvaluateCookTorrance(
-            diffuseAlbedo,
-            f0,
-            surface.metalness,
-            roughness,
-            normal,
-            viewDirection,
-            sunDirection,
-            sunRadiance);
-        if (surface.subsurfaceFactor > 0.0)
+        float clearcoatBaseAttenuation = 1.0;
+        float3 clearcoatRadiance = float3(0.0);
+        if (sunNdotL > 0.0)
         {
-            radiance += SubsurfaceTransmissionRadiance(
-                surface.subsurfaceColor,
-                surface.subsurfaceFactor,
-                surface.metalness,
-                rawSunNdotL,
-                sunRadiance);
-        }
-        if (any(surface.sheenColor > 1e-5))
-        {
-            radiance += EvaluateSheenBRDF(
-                surface.sheenColor,
-                surface.sheenRoughness,
+            clearcoatRadiance = EvaluateClearcoat(
+                surface.clearcoatFactor,
+                surface.clearcoatRoughness,
                 normal,
                 viewDirection,
                 sunDirection,
                 sunRadiance,
-                sunNdotL);
+                sunNdotL,
+                clearcoatBaseAttenuation);
+        }
+        radiance += EvaluateCookTorrance(
+                        diffuseAlbedo,
+                        f0,
+                        surface.metalness,
+                        roughness,
+                        normal,
+                        viewDirection,
+                        sunDirection,
+                        sunRadiance) *
+                    clearcoatBaseAttenuation;
+        radiance += clearcoatRadiance;
+        if (surface.subsurfaceFactor > 0.0)
+        {
+            radiance += SubsurfaceTransmissionRadiance(
+                           surface.subsurfaceColor,
+                           surface.subsurfaceFactor,
+                           surface.metalness,
+                           rawSunNdotL,
+                           sunRadiance) *
+                       clearcoatBaseAttenuation;
+        }
+        if (any(surface.sheenColor > 1e-5))
+        {
+            radiance += EvaluateSheenBRDF(
+                           surface.sheenColor,
+                           surface.sheenRoughness,
+                           normal,
+                           viewDirection,
+                           sunDirection,
+                           sunRadiance,
+                           sunNdotL) *
+                       clearcoatBaseAttenuation;
         }
     }
 
@@ -632,34 +666,53 @@ float3 ShadeOpaqueSurface(
 
             const float3 lightRadiance =
                 light.color.rgb * light.directionIntensity.w * attenuation * cone * visibility;
-            radiance += EvaluateCookTorrance(
-                diffuseAlbedo,
-                f0,
-                surface.metalness,
-                roughness,
-                normal,
-                viewDirection,
-                lightDirection,
-                lightRadiance);
-            if (backLit)
+            const float lightNdotL = max(rawNdotL, 0.0);
+            float lightCoatAttenuation = 1.0;
+            float3 lightCoatRadiance = float3(0.0);
+            if (lightNdotL > 0.0)
             {
-                radiance += SubsurfaceTransmissionRadiance(
-                    surface.subsurfaceColor,
-                    surface.subsurfaceFactor,
-                    surface.metalness,
-                    rawNdotL,
-                    lightRadiance);
-            }
-            if (any(surface.sheenColor > 1e-5))
-            {
-                radiance += EvaluateSheenBRDF(
-                    surface.sheenColor,
-                    surface.sheenRoughness,
+                lightCoatRadiance = EvaluateClearcoat(
+                    surface.clearcoatFactor,
+                    surface.clearcoatRoughness,
                     normal,
                     viewDirection,
                     lightDirection,
                     lightRadiance,
-                    saturate(rawNdotL));
+                    lightNdotL,
+                    lightCoatAttenuation);
+            }
+            radiance += EvaluateCookTorrance(
+                            diffuseAlbedo,
+                            f0,
+                            surface.metalness,
+                            roughness,
+                            normal,
+                            viewDirection,
+                            lightDirection,
+                            lightRadiance) *
+                        lightCoatAttenuation;
+            radiance += lightCoatRadiance;
+            if (backLit)
+            {
+                radiance += SubsurfaceTransmissionRadiance(
+                                surface.subsurfaceColor,
+                                surface.subsurfaceFactor,
+                                surface.metalness,
+                                rawNdotL,
+                                lightRadiance) *
+                            lightCoatAttenuation;
+            }
+            if (any(surface.sheenColor > 1e-5))
+            {
+                radiance += EvaluateSheenBRDF(
+                                surface.sheenColor,
+                                surface.sheenRoughness,
+                                normal,
+                                viewDirection,
+                                lightDirection,
+                                lightRadiance,
+                                lightNdotL) *
+                            lightCoatAttenuation;
             }
         }
     }

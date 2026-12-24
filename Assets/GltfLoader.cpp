@@ -885,11 +885,11 @@ bool MergeStaticPrimitivesByMaterial(GltfModel& model)
 // meshes; expand a strided subset and simplify their shared mesh so the scene stays renderable
 // in real time. Sparse instanced trees keep every instance with a moderate triangle budget.
 constexpr std::size_t kDenseInstanceCount = 128;
-constexpr std::uint32_t kDenseInstanceTriangleBudget = 400;
-constexpr std::uint32_t kDenseInstanceExpansion = 450;
+constexpr std::uint32_t kDenseInstanceTriangleBudget = 1200;
+constexpr std::uint32_t kDenseInstanceExpansion = 800;
 constexpr std::size_t kMediumInstanceCount = 16;
-constexpr std::uint32_t kMediumInstanceTriangleBudget = 4000;
-constexpr std::uint32_t kSparseInstanceTriangleBudget = 12000;
+constexpr std::uint32_t kMediumInstanceTriangleBudget = 60000;
+constexpr std::uint32_t kSparseInstanceTriangleBudget = 120000;
 
 struct InstanceTransformSet
 {
@@ -1012,6 +1012,176 @@ bool ReadGltfInstancing(
     return true;
 }
 
+// Rebinds a primitive onto the vertices referenced by `keptIndices`, preserving UVs and
+// per-vertex attributes exactly (morph deltas are subset through the same remap).
+void CompactPrimitive(GltfPrimitive& primitive, const std::vector<std::uint32_t>& keptIndices)
+{
+    const std::size_t oldVertexCount = primitive.vertices.size();
+    if (oldVertexCount == 0u)
+    {
+        return;
+    }
+    std::vector<std::uint32_t> remap(oldVertexCount, 0xFFFFFFFFu);
+    std::vector<GltfVertex> vertices{};
+    std::vector<std::uint32_t> indices{};
+    vertices.reserve(std::min(oldVertexCount, keptIndices.size()));
+    indices.reserve(keptIndices.size());
+    for (const std::uint32_t index : keptIndices)
+    {
+        if (index >= oldVertexCount)
+        {
+            continue;
+        }
+        std::uint32_t& mapped = remap[index];
+        if (mapped == 0xFFFFFFFFu)
+        {
+            mapped = static_cast<std::uint32_t>(vertices.size());
+            vertices.push_back(primitive.vertices[index]);
+        }
+        indices.push_back(mapped);
+    }
+    indices.resize((indices.size() / 3u) * 3u);
+    if (indices.empty() || vertices.empty())
+    {
+        return;
+    }
+    for (GltfMorphTarget& target : primitive.morphTargets)
+    {
+        if (target.positionDeltas.size() == oldVertexCount)
+        {
+            std::vector<glm::vec3> deltas(vertices.size());
+            for (std::size_t old = 0; old < oldVertexCount; ++old)
+            {
+                if (remap[old] != 0xFFFFFFFFu)
+                {
+                    deltas[remap[old]] = target.positionDeltas[old];
+                }
+            }
+            target.positionDeltas = std::move(deltas);
+        }
+        if (target.normalDeltas.size() == oldVertexCount)
+        {
+            std::vector<glm::vec3> deltas(vertices.size());
+            for (std::size_t old = 0; old < oldVertexCount; ++old)
+            {
+                if (remap[old] != 0xFFFFFFFFu)
+                {
+                    deltas[remap[old]] = target.normalDeltas[old];
+                }
+            }
+            target.normalDeltas = std::move(deltas);
+        }
+    }
+    primitive.vertices = std::move(vertices);
+    primitive.indices = std::move(indices);
+}
+
+// Foliage (leaf cards, grass blades, needle twigs) is built from many small disconnected
+// components. Running meshopt_simplify across them merges vertices over UV seams and shreds the
+// cards into speckles, so drop whole components on a uniform stride instead: every surviving
+// card/blade keeps its exact shape, UVs and normals. Returns false for smooth meshes (few
+// components or large ones), which stay on the meshopt path.
+bool DecimatePrimitiveByComponents(GltfPrimitive& primitive, std::size_t targetTriangles)
+{
+    const std::size_t triangleCount = primitive.indices.size() / 3u;
+    const std::size_t vertexCount = primitive.vertices.size();
+    if (triangleCount < 16u || vertexCount == 0u)
+    {
+        return false;
+    }
+
+    std::vector<std::uint32_t> parent(vertexCount);
+    for (std::uint32_t index = 0; index < vertexCount; ++index)
+    {
+        parent[index] = index;
+    }
+    const auto findRoot = [&parent](std::uint32_t index) {
+        while (parent[index] != index)
+        {
+            parent[index] = parent[parent[index]];
+            index = parent[index];
+        }
+        return index;
+    };
+    for (std::size_t triangle = 0; triangle < triangleCount; ++triangle)
+    {
+        const std::uint32_t a = primitive.indices[triangle * 3u];
+        const std::uint32_t b = primitive.indices[triangle * 3u + 1u];
+        const std::uint32_t c = primitive.indices[triangle * 3u + 2u];
+        if (a >= vertexCount || b >= vertexCount || c >= vertexCount)
+        {
+            continue;
+        }
+        const std::uint32_t rootA = findRoot(a);
+        const std::uint32_t rootB = findRoot(b);
+        const std::uint32_t rootC = findRoot(c);
+        parent[rootB] = rootA;
+        parent[rootC] = rootA;
+    }
+
+    std::vector<std::uint32_t> rootComponent(vertexCount, 0xFFFFFFFFu);
+    std::vector<std::uint32_t> triangleComponent(triangleCount, 0u);
+    std::vector<std::uint32_t> componentTriangleCounts{};
+    for (std::size_t triangle = 0; triangle < triangleCount; ++triangle)
+    {
+        const std::uint32_t vertex = primitive.indices[triangle * 3u];
+        if (vertex >= vertexCount)
+        {
+            continue;
+        }
+        const std::uint32_t root = findRoot(vertex);
+        std::uint32_t& component = rootComponent[root];
+        if (component == 0xFFFFFFFFu)
+        {
+            component = static_cast<std::uint32_t>(componentTriangleCounts.size());
+            componentTriangleCounts.push_back(0u);
+        }
+        triangleComponent[triangle] = component;
+        ++componentTriangleCounts[component];
+    }
+    const std::size_t componentCount = componentTriangleCounts.size();
+    if (componentCount < 16u || triangleCount / componentCount > 256u)
+    {
+        return false;
+    }
+
+    std::vector<std::size_t> offsets(componentCount + 1u, 0u);
+    for (std::size_t component = 0; component < componentCount; ++component)
+    {
+        offsets[component + 1u] = offsets[component] + componentTriangleCounts[component];
+    }
+    std::vector<std::size_t> cursor(offsets.begin(), offsets.end() - 1);
+    std::vector<std::uint32_t> componentTriangles(offsets.back(), 0u);
+    for (std::size_t triangle = 0; triangle < triangleCount; ++triangle)
+    {
+        const std::uint32_t component = triangleComponent[triangle];
+        if (component < componentCount)
+        {
+            componentTriangles[cursor[component]++] = static_cast<std::uint32_t>(triangle);
+        }
+    }
+
+    const std::size_t keepComponents = std::clamp<std::size_t>(
+        (targetTriangles * componentCount + triangleCount / 2u) / triangleCount,
+        1u,
+        componentCount);
+    std::vector<std::uint32_t> kept{};
+    kept.reserve(triangleCount * 3u);
+    for (std::size_t keptIndex = 0; keptIndex < keepComponents; ++keptIndex)
+    {
+        const std::size_t component = (keptIndex * componentCount) / keepComponents;
+        for (std::size_t entry = offsets[component]; entry < offsets[component + 1u]; ++entry)
+        {
+            const std::uint32_t triangle = componentTriangles[entry];
+            kept.push_back(primitive.indices[triangle * 3u]);
+            kept.push_back(primitive.indices[triangle * 3u + 1u]);
+            kept.push_back(primitive.indices[triangle * 3u + 2u]);
+        }
+    }
+    CompactPrimitive(primitive, kept);
+    return true;
+}
+
 void SimplifyMeshPrimitives(GltfModel& model, int meshIndex, std::uint32_t targetTriangles)
 {
     if (meshIndex < 0 || meshIndex >= static_cast<int>(model.meshPrimitives.size()))
@@ -1029,18 +1199,43 @@ void SimplifyMeshPrimitives(GltfModel& model, int meshIndex, std::uint32_t targe
     {
         return;
     }
-    const float ratio = static_cast<float>(targetTriangles) / static_cast<float>(totalTriangles);
+
+    // Keep a small floor per primitive so materials do not vanish, then spread the remaining
+    // budget proportionally to the triangle counts.
+    constexpr std::uint64_t kPrimitiveFloorTriangles = 12u;
+    std::uint64_t floorTotal = 0;
+    for (const std::uint32_t primitiveIndex : primitiveIndices)
+    {
+        const std::uint64_t triangles = model.primitives[primitiveIndex].indices.size() / 3u;
+        floorTotal += std::min(triangles, kPrimitiveFloorTriangles);
+    }
+    const std::uint64_t remainingBudget =
+        targetTriangles > floorTotal ? targetTriangles - floorTotal : 0u;
+
     for (const std::uint32_t primitiveIndex : primitiveIndices)
     {
         GltfPrimitive& primitive = model.primitives[primitiveIndex];
-        const std::size_t indexCount = (primitive.indices.size() / 3u) * 3u;
-        const std::size_t targetIndices = std::max<std::size_t>(
-            3u,
-            static_cast<std::size_t>(static_cast<float>(indexCount) * ratio));
-        if (indexCount <= 12u || targetIndices >= indexCount || primitive.vertices.empty())
+        const std::size_t triangleCount = primitive.indices.size() / 3u;
+        if (triangleCount <= 4u || primitive.vertices.empty() || primitive.indices.empty())
         {
             continue;
         }
+        const std::uint64_t floor = std::min<std::uint64_t>(triangleCount, kPrimitiveFloorTriangles);
+        const std::uint64_t share =
+            (remainingBudget * triangleCount + totalTriangles / 2u) / totalTriangles;
+        const std::size_t target = static_cast<std::size_t>(
+            std::min<std::uint64_t>(triangleCount, floor + share));
+        if (target >= triangleCount)
+        {
+            continue;
+        }
+        if (DecimatePrimitiveByComponents(primitive, target))
+        {
+            continue;
+        }
+
+        const std::size_t indexCount = triangleCount * 3u;
+        const std::size_t targetIndices = std::max<std::size_t>(3u, target * 3u);
         std::vector<std::uint32_t> simplified(indexCount, 0u);
         const std::size_t simplifiedCount = meshopt_simplify(
             simplified.data(),
@@ -1057,32 +1252,7 @@ void SimplifyMeshPrimitives(GltfModel& model, int meshIndex, std::uint32_t targe
             continue;
         }
         simplified.resize(simplifiedCount);
-        std::vector<std::uint32_t> remap(primitive.vertices.size(), 0xFFFFFFFFu);
-        std::vector<GltfVertex> vertices{};
-        std::vector<std::uint32_t> indices{};
-        vertices.reserve(std::min(primitive.vertices.size(), simplifiedCount));
-        indices.reserve(simplifiedCount);
-        for (const std::uint32_t index : simplified)
-        {
-            if (index >= primitive.vertices.size())
-            {
-                continue;
-            }
-            std::uint32_t& mapped = remap[index];
-            if (mapped == 0xFFFFFFFFu)
-            {
-                mapped = static_cast<std::uint32_t>(vertices.size());
-                vertices.push_back(primitive.vertices[index]);
-            }
-            indices.push_back(mapped);
-        }
-        indices.resize((indices.size() / 3u) * 3u);
-        if (indices.empty())
-        {
-            continue;
-        }
-        primitive.vertices = std::move(vertices);
-        primitive.indices = std::move(indices);
+        CompactPrimitive(primitive, simplified);
     }
 }
 
@@ -1562,6 +1732,21 @@ bool LoadModelWithTinyGltf(
             converted.sheenRoughnessTexture = readTextureIndex(*sheen, "sheenRoughnessTexture");
         }
 
+        if (const tinygltf::Value* clearcoat = extensionValue("KHR_materials_clearcoat"))
+        {
+            converted.clearcoatFactor =
+                readNumber(*clearcoat, "clearcoatFactor", converted.clearcoatFactor);
+            converted.clearcoatRoughnessFactor = readNumber(
+                *clearcoat,
+                "clearcoatRoughnessFactor",
+                converted.clearcoatRoughnessFactor);
+            converted.clearcoatTexture = readTextureIndex(*clearcoat, "clearcoatTexture");
+            converted.clearcoatRoughnessTexture =
+                readTextureIndex(*clearcoat, "clearcoatRoughnessTexture");
+            converted.clearcoatNormalTexture =
+                readTextureIndex(*clearcoat, "clearcoatNormalTexture");
+        }
+
         converted.emissiveFactor = glm::vec3{
             static_cast<float>(material.emissiveFactor.size() > 0 ? material.emissiveFactor[0] : 0.0),
             static_cast<float>(material.emissiveFactor.size() > 1 ? material.emissiveFactor[1] : 0.0),
@@ -2024,6 +2209,28 @@ bool LoadModelWithTinyGltf(
     {
         MRE_ERROR("glTF file '{}' node filter kept no geometry", PathToUtf8(path));
         return false;
+    }
+
+    // EXT_mesh_opacity_micromap is an offline ray tracing acceleration structure (pbrt exporter);
+    // alpha coverage is already evaluated from the base color alpha textures, so the micromaps
+    // need no runtime representation. Count them so the log shows the extension was seen.
+    std::size_t opacityMicromapPrimitives = 0;
+    for (const tinygltf::Mesh& mesh : gltf.meshes)
+    {
+        for (const tinygltf::Primitive& primitive : mesh.primitives)
+        {
+            if (primitive.extensions.count("EXT_mesh_opacity_micromap") != 0u)
+            {
+                ++opacityMicromapPrimitives;
+            }
+        }
+    }
+    if (opacityMicromapPrimitives > 0u)
+    {
+        MRE_INFO(
+            "glTF '{}' uses EXT_mesh_opacity_micromap on {} primitive(s); alpha textures drive coverage",
+            PathToUtf8(path.filename()),
+            opacityMicromapPrimitives);
     }
 
     if (options.mergeStaticPrimitives && !MergeStaticPrimitivesByMaterial(model))

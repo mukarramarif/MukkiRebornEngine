@@ -142,6 +142,9 @@ struct GpuObjectData
     glm::vec4 sheen{0.0f};              // rgb: sheenColorFactor, a: sheenRoughnessFactor
     glm::uvec4 sheenTextureIndices{0u}; // x: sheenColorTexture, y: sheenRoughnessTexture
     glm::uvec4 sheenSamplerIndices{0u}; // x: sheen color sampler, y: sheen roughness sampler
+    glm::vec4 clearcoat{0.0f};          // x: clearcoatFactor, y: clearcoatRoughnessFactor
+    glm::uvec4 clearcoatTextureIndices{0u}; // x: clearcoatTexture, y: clearcoatRoughnessTexture
+    glm::uvec4 clearcoatSamplerIndices{0u};
     glm::vec4 emissive{0.0f};           // rgb: emissiveFactor (incl. strength)
     glm::uvec4 emissiveTextureIndices{0u}; // x: emissiveTexture
     glm::uvec4 emissiveSamplerIndices{0u}; // x: emissive sampler
@@ -563,6 +566,10 @@ private:
         glm::vec4 sheen{0.0f};
         glm::uvec4 sheenTextureIndices{0u};
         glm::uvec4 sheenSamplerIndices{0u};
+        // KHR_materials_clearcoat (see GpuObjectData).
+        glm::vec4 clearcoat{0.0f};
+        glm::uvec4 clearcoatTextureIndices{0u};
+        glm::uvec4 clearcoatSamplerIndices{0u};
     // Emissive: rgb = emissiveFactor (scaled by emissive strength), a = 1 when any emissive.
     glm::vec4 emissive{0.0f};
     glm::uvec4 emissiveTextureIndices{0u};
@@ -589,6 +596,9 @@ private:
         glm::vec4 sheen{0.0f};               // rgb: sheenColorFactor, a: sheenRoughnessFactor
         glm::uvec4 sheenTextureIndices{0u};  // x: sheenColorTexture, y: sheenRoughnessTexture
         glm::uvec4 sheenSamplerIndices{0u};
+        glm::vec4 clearcoat{0.0f};           // x: clearcoatFactor, y: clearcoatRoughnessFactor
+        glm::uvec4 clearcoatTextureIndices{0u}; // x: clearcoatTexture, y: clearcoatRoughnessTexture
+        glm::uvec4 clearcoatSamplerIndices{0u};
     glm::vec4 emissive{0.0f};             // rgb: emissiveFactor (incl. strength), a: unused
     glm::uvec4 emissiveTextureIndices{0u}; // x: emissiveTexture
     glm::uvec4 emissiveSamplerIndices{0u}; // x: emissive sampler
@@ -616,6 +626,8 @@ private:
         std::unique_ptr<rhi::Texture> thicknessTexture{};
         std::unique_ptr<rhi::Texture> sheenColorTexture{};
         std::unique_ptr<rhi::Texture> sheenRoughnessTexture{};
+        std::unique_ptr<rhi::Texture> clearcoatTexture{};
+        std::unique_ptr<rhi::Texture> clearcoatRoughnessTexture{};
         std::unique_ptr<rhi::Texture> emissiveTexture{};
         std::unique_ptr<rhi::Texture> diffuseTransmissionTexture{};
         std::unique_ptr<rhi::Texture> diffuseTransmissionColorTexture{};

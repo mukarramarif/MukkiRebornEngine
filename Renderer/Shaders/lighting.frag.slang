@@ -79,6 +79,9 @@ struct GpuObjectData
     float4 sheen;
     uint4 sheenTextureIndices;
     uint4 sheenSamplerIndices;
+    float4 clearcoat;              // x: clearcoatFactor, y: clearcoatRoughnessFactor
+    uint4 clearcoatTextureIndices; // x: clearcoatTexture, y: clearcoatRoughnessTexture
+    uint4 clearcoatSamplerIndices;
     float4 emissive; // rgb: emissiveFactor (incl. strength)
     uint4 emissiveTextureIndices;
     uint4 emissiveSamplerIndices;
@@ -455,6 +458,8 @@ LightingOutput fragmentMain(VertexOutput input)
     const float4 sheenMaterial = gSheenMaterial.Load(int3(int2(input.position.xy), 0));
     const float3 sheenColor = sheenMaterial.rgb;
     const float sheenRoughness = sheenMaterial.a;
+    float clearcoatFactor = 0.0;
+    float clearcoatRoughness = 0.04;
 
     // Emissive: position.w stores the object index + 1 (0 = sky) and motion.zw the object UV, so
     // the emissive texture is sampled with its real texture coordinates instead of screen UVs.
@@ -483,15 +488,31 @@ LightingOutput fragmentMain(VertexOutput input)
                 gbufferMotion.zw).rgb;
         subsurfaceFactor = object.subsurface.a * subsurfaceFactorSample;
         subsurfaceColor = object.subsurface.rgb * subsurfaceColorSample;
+
+        // KHR_materials_clearcoat: factor (clearcoatTexture.r) and roughness
+        // (clearcoatRoughnessTexture.g) are fetched per pixel from the object UV.
+        const float clearcoatSample =
+            gTextures[NonUniformResourceIndex(object.clearcoatTextureIndices.x)].Sample(
+                gSamplers[NonUniformResourceIndex(object.clearcoatSamplerIndices.x)],
+                gbufferMotion.zw).r;
+        const float clearcoatRoughnessSample =
+            gTextures[NonUniformResourceIndex(object.clearcoatTextureIndices.y)].Sample(
+                gSamplers[NonUniformResourceIndex(object.clearcoatSamplerIndices.y)],
+                gbufferMotion.zw).g;
+        clearcoatFactor = saturate(object.clearcoat.x * clearcoatSample);
+        clearcoatRoughness = clamp(object.clearcoat.y * clearcoatRoughnessSample, 0.04, 1.0);
     }
+    // The coat reflects part of the ambient/indirect light at near-normal incidence (F0 = 0.04).
+    const float clearcoatAmbientWeight = 1.0 - clearcoatFactor * 0.04;
     const float3 diffuseAlbedo = albedo * (1.0 - subsurfaceFactor);
 
     // Ambient/indirect diffuse: SH irradiance from the environment, or the flat ambient fallback.
     // `color` accumulates the indirect signal; direct light goes into `directColor` so the GI-only
     // debug view can show the indirect part alone.
     float3 color = gScene.skyParams.x > 0.5
-                       ? EvaluateSkySh(gScene.skySh, normal) * diffuseAlbedo * (1.0 - metalness) * surfaceWeight
-                       : gScene.ambientColor.rgb * diffuseAlbedo * surfaceWeight;
+                       ? EvaluateSkySh(gScene.skySh, normal) * diffuseAlbedo * (1.0 - metalness) * surfaceWeight *
+                             clearcoatAmbientWeight
+                       : gScene.ambientColor.rgb * diffuseAlbedo * surfaceWeight * clearcoatAmbientWeight;
     float3 directColor = 0.0;
     // Subsurface diffuse transmission is written to the second attachment and diffused by the
     // screen space passes; the composite adds the blurred result.
@@ -602,8 +623,20 @@ LightingOutput fragmentMain(VertexOutput input)
 
         const float rawNdotL = dot(normal, lightDirection);
         const float nDotL = max(rawNdotL, 0.0);
+        float clearcoatBaseAttenuation = 1.0;
+        float3 clearcoatContribution = float3(0.0);
         if (nDotL > 0.0)
         {
+            clearcoatContribution = EvaluateClearcoat(
+                clearcoatFactor,
+                clearcoatRoughness,
+                normal,
+                viewDirection,
+                lightDirection,
+                radiance,
+                nDotL,
+                clearcoatBaseAttenuation);
+            const float baseWeight = surfaceWeight * clearcoatBaseAttenuation;
             directColor += EvaluateCookTorrance(
                                diffuseAlbedo,
                                f0,
@@ -613,7 +646,7 @@ LightingOutput fragmentMain(VertexOutput input)
                                viewDirection,
                                lightDirection,
                                radiance) *
-                           surfaceWeight;
+                           baseWeight;
             directColor += EvaluateSheenBRDF(
                                sheenColor,
                                sheenRoughness,
@@ -622,7 +655,8 @@ LightingOutput fragmentMain(VertexOutput input)
                                lightDirection,
                                radiance,
                                nDotL) *
-                           surfaceWeight;
+                           baseWeight;
+            directColor += clearcoatContribution * surfaceWeight;
         }
         if (subsurfaceFactor > 0.0)
         {
@@ -634,7 +668,7 @@ LightingOutput fragmentMain(VertexOutput input)
                                     metalness,
                                     rawNdotL,
                                     radiance) *
-                                surfaceWeight;
+                                surfaceWeight * clearcoatBaseAttenuation;
         }
     }
 
@@ -656,12 +690,37 @@ LightingOutput fragmentMain(VertexOutput input)
         const float2 brdf = gBrdfLut
                                 .Sample(gBrdfLutSampler, float2(saturate(dot(normal, viewDirection)), roughness))
                                 .rg;
-        color += prefiltered * (f0 * brdf.x + brdf.y) * surfaceWeight;
+        color += prefiltered * (f0 * brdf.x + brdf.y) * surfaceWeight * clearcoatAmbientWeight;
+        if (clearcoatFactor > 1e-4)
+        {
+            // Clearcoat IBL: the coat uses its own roughness and the fixed dielectric F0.
+            const float3 coatPrefiltered = EnvironmentPrefiltered(
+                reflection,
+                clearcoatRoughness,
+                gScene.skyZenith.rgb,
+                gScene.skyHorizon.rgb,
+                gScene.skyGround.rgb,
+                gScene.skyParams.y,
+                gScene.skySh,
+                uint(gScene.skyMap.x + 0.5),
+                uint(gScene.skyMap.y + 0.5),
+                gScene.skyMap.z > 0.5);
+            const float2 coatBrdf = gBrdfLut
+                                        .Sample(
+                                            gBrdfLutSampler,
+                                            float2(
+                                                saturate(dot(normal, viewDirection)),
+                                                clearcoatRoughness))
+                                        .rg;
+            color += coatPrefiltered * (0.04 * coatBrdf.x + coatBrdf.y) * clearcoatFactor *
+                     surfaceWeight;
+        }
     }
 
     if (gScene.screenSize.w > 0.5)
     {
-        color += gIndirect.Load(int3(int2(input.position.xy), 0)).rgb * surfaceWeight;
+        color += gIndirect.Load(int3(int2(input.position.xy), 0)).rgb * surfaceWeight *
+                 clearcoatAmbientWeight;
     }
     else if (gScene.ambientColor.w > 0.5)
     {
@@ -700,7 +759,7 @@ LightingOutput fragmentMain(VertexOutput input)
         }
         if (weightSum > 0.0)
         {
-            color += albedo * indirect / weightSum * surfaceWeight;
+            color += albedo * indirect / weightSum * surfaceWeight * clearcoatAmbientWeight;
         }
     }
 

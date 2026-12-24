@@ -63,6 +63,31 @@ TEST(GltfLoader, ParsesDiffuseTransmissionMaterials)
     EXPECT_NE(opaque, model.materials.end());
 }
 
+TEST(GltfLoader, ParsesClearcoatMaterials)
+{
+    const std::filesystem::path modelPath = SampleModelsRoot() / "ToyCar/glTF/ToyCar.gltf";
+    if (!std::filesystem::exists(modelPath))
+    {
+        GTEST_SKIP() << "glTF sample models submodule is not initialized";
+    }
+
+    mukki::GltfModel model{};
+    ASSERT_TRUE(mukki::LoadModel(modelPath, model));
+
+    const auto clearcoat = std::find_if(
+        model.materials.begin(),
+        model.materials.end(),
+        [](const mukki::GltfMaterial& material) {
+            return material.clearcoatFactor > 0.0f;
+        });
+    ASSERT_NE(clearcoat, model.materials.end());
+    EXPECT_NEAR(clearcoat->clearcoatFactor, 1.0f, 1.0e-4f);
+    EXPECT_GE(clearcoat->clearcoatTexture, 0);
+    // The sample leaves the roughness factor and texture at their defaults.
+    EXPECT_FLOAT_EQ(clearcoat->clearcoatRoughnessFactor, 0.0f);
+    EXPECT_EQ(clearcoat->clearcoatRoughnessTexture, -1);
+}
+
 TEST(GltfLoader, LoadsFlightDemoAirplane)
 {
     const std::filesystem::path modelPath =

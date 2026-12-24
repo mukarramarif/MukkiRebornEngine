@@ -31,12 +31,18 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   assimp); the backend declarations live in `Assets/ModelLoaderBackends.h`. Both build the same IR
   (geometry with bone weights and morph deltas, PBR materials, stb_image-decoded textures, node
   hierarchy/world bounds, skins and animations) and share `mergeStaticPrimitives` and
-  `nodeFilter` support. The tinygltf path parses `KHR_materials_diffuse_transmission` and
-  `KHR_materials_dispersion` directly and expands `EXT_mesh_gpu_instancing` nodes (unless
-  `nodeFilter`/`mergeStaticPrimitives` is set): instance TRS is applied, the shared mesh is
-  simplified with meshopt budgets by instance density (sparse < 16: 12k tris with cloned nodes;
-  medium: 4k; dense >= 128: 400 tris, up to 450 evenly spaced instances baked into world-space
-  merged primitives per material), and primitives no node references are compacted away. The
+  `nodeFilter` support. The tinygltf path parses `KHR_materials_diffuse_transmission`,
+  `KHR_materials_dispersion` and `KHR_materials_clearcoat` directly and expands
+  `EXT_mesh_gpu_instancing` nodes (unless `nodeFilter`/`mergeStaticPrimitives` is set): instance
+  TRS is applied, the shared mesh is simplified with meshopt budgets by instance density (sparse
+  < 16: 120k tris with cloned nodes; medium: 60k; dense >= 128: 1200 tris, up to 800 evenly spaced
+  instances baked into world-space merged primitives per material). Foliage primitives (many small
+  disconnected leaf/blade/needle components) are decimated by dropping whole connected components
+  on a uniform stride instead of `meshopt_simplify`, which would merge vertices over card UV seams
+  and shred alpha masks; smooth geometry still uses `meshopt_simplify`. Primitives no node
+  references are compacted away. `EXT_mesh_opacity_micromap` (pbrt's ray tracing opacity
+  acceleration structure, attached to primitives) is counted and logged, not stored: alpha
+  coverage is already evaluated from the base color alpha textures. The
   assimp path bakes CUBICSPLINE to linear keys, fills animated nodes' TRS keys with rest values so
   constant rest-pose channels are filtered, converts Z-up sources (3ds Max FBX) to Y-up, skips
   meshes with no faces (FBX helper/locator geometry) and remaps mesh indices, falls back to
@@ -195,6 +201,14 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   dielectric bounces with Beer-Lambert absorption and optional 3-channel dispersion. The lighting
   pass scales the surface terms by `(1 - transmission)` and composites the traced dielectric signal,
   so glass is reflected/refracted consistently in reflections, GI and probes.
+  `KHR_materials_clearcoat` is supported: factor/roughness factor and their textures travel through
+  `GpuObjectData`/`GpuGeometryData`; the lighting pass samples them from the object UV
+  (`position.w` object index + `motion.zw` UV, the same path as emissive/subsurface) because the
+  device exposes only 8 color attachments and the G-buffer is full. `EvaluateClearcoat` in
+  `brdf.slang` adds the dielectric coat GGX lobe (F0 0.04) and returns the base-layer attenuation
+  (`1 - clearcoat * F_coat`), used by direct lights, sky IBL and GI hit shading (`gi_shading.slang`
+  samples the coat textures in `LoadSurface`). `clearcoatNormalTexture` is parsed into
+  `GltfMaterial` but not applied (the renderer has no tangent-space normal mapping yet).
 - Debug gizmos: `Renderer/Debug/DebugLines.h` builds CPU line lists (`DebugLines`) for light and
   probe markers; `DeferredRenderer::RecordDebugLines` draws them at the end of the swapchain
   lighting scope with a `PrimitiveTopology::LineList` pipeline (push constant viewProjection, no

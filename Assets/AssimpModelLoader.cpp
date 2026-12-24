@@ -318,6 +318,17 @@ void ConvertMaterial(
         out.sheenRoughnessFactor = sheenRoughness;
     }
 
+    ai_real clearcoatFactor = 0.0f;
+    ai_real clearcoatRoughness = 0.0f;
+    if (source.Get(AI_MATKEY_CLEARCOAT_FACTOR, clearcoatFactor) == AI_SUCCESS)
+    {
+        out.clearcoatFactor = clearcoatFactor;
+    }
+    if (source.Get(AI_MATKEY_CLEARCOAT_ROUGHNESS_FACTOR, clearcoatRoughness) == AI_SUCCESS)
+    {
+        out.clearcoatRoughnessFactor = clearcoatRoughness;
+    }
+
     aiColor3D emissive{0.0f, 0.0f, 0.0f};
     if (source.Get(AI_MATKEY_COLOR_EMISSIVE, emissive) == AI_SUCCESS)
     {
@@ -365,6 +376,21 @@ void ConvertMaterial(
             nullptr, mapMode) == AI_SUCCESS)
     {
         out.sheenRoughnessTexture = textures.Resolve(path, mapMode[0], mapMode[1]);
+    }
+    if (source.GetTexture(AI_MATKEY_CLEARCOAT_TEXTURE, &path, nullptr, nullptr, nullptr, nullptr,
+            mapMode) == AI_SUCCESS)
+    {
+        out.clearcoatTexture = textures.Resolve(path, mapMode[0], mapMode[1]);
+    }
+    if (source.GetTexture(AI_MATKEY_CLEARCOAT_ROUGHNESS_TEXTURE, &path, nullptr, nullptr, nullptr,
+            nullptr, mapMode) == AI_SUCCESS)
+    {
+        out.clearcoatRoughnessTexture = textures.Resolve(path, mapMode[0], mapMode[1]);
+    }
+    if (source.GetTexture(AI_MATKEY_CLEARCOAT_NORMAL_TEXTURE, &path, nullptr, nullptr, nullptr,
+            nullptr, mapMode) == AI_SUCCESS)
+    {
+        out.clearcoatNormalTexture = textures.Resolve(path, mapMode[0], mapMode[1]);
     }
     if (source.GetTexture(aiTextureType_EMISSIVE, 0, &path, nullptr, nullptr, nullptr, nullptr,
             mapMode) == AI_SUCCESS)

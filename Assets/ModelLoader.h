@@ -104,6 +104,13 @@ struct GltfMaterial
     float sheenRoughnessFactor = 0.0f;
     int sheenColorTexture = -1;
     int sheenRoughnessTexture = -1;
+    // KHR_materials_clearcoat. The coat normal texture is parsed but not applied (the renderer has
+    // no tangent-space normal mapping yet).
+    float clearcoatFactor = 0.0f;
+    float clearcoatRoughnessFactor = 0.0f;
+    int clearcoatTexture = -1;
+    int clearcoatRoughnessTexture = -1;
+    int clearcoatNormalTexture = -1;
     // Emissive. `emissiveFactor` is already scaled by KHR_materials_emissive_strength.
     glm::vec3 emissiveFactor{0.0f};
     int emissiveTexture = -1;

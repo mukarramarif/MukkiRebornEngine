@@ -1300,6 +1300,11 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
             createTextureFromImage(textureImageIndex(source.sheenColorTexture), rhi::Format::R8G8B8A8Srgb);
         material.sheenRoughnessTexture =
             createTextureFromImage(textureImageIndex(source.sheenRoughnessTexture), rhi::Format::R8G8B8A8Unorm);
+        material.clearcoatTexture =
+            createTextureFromImage(textureImageIndex(source.clearcoatTexture), rhi::Format::R8G8B8A8Unorm);
+        material.clearcoatRoughnessTexture = createTextureFromImage(
+            textureImageIndex(source.clearcoatRoughnessTexture),
+            rhi::Format::R8G8B8A8Unorm);
         // Emissive textures carry light, so they stay linear instead of sRGB.
         material.emissiveTexture =
             createTextureFromImage(textureImageIndex(source.emissiveTexture), rhi::Format::R8G8B8A8Unorm);
@@ -1368,6 +1373,20 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
                 0,
                 *material.sheenRoughnessTexture,
                 material.sheenRoughnessTexture->GetBindlessIndex());
+        }
+        if (material.clearcoatTexture != nullptr)
+        {
+            m_bindlessSet->BindTexture(
+                0,
+                *material.clearcoatTexture,
+                material.clearcoatTexture->GetBindlessIndex());
+        }
+        if (material.clearcoatRoughnessTexture != nullptr)
+        {
+            m_bindlessSet->BindTexture(
+                0,
+                *material.clearcoatRoughnessTexture,
+                material.clearcoatRoughnessTexture->GetBindlessIndex());
         }
         if (material.diffuseTransmissionTexture != nullptr)
         {
@@ -1687,6 +1706,10 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
             item.sheen = glm::vec4{0.0f, 0.0f, 0.0f, 0.0f};
             item.sheenTextureIndices = glm::uvec4{whiteIndex, whiteIndex, 0u, 0u};
             item.sheenSamplerIndices = glm::uvec4{defaultSamplerIndex, defaultSamplerIndex, 0u, 0u};
+            item.clearcoat = glm::vec4{0.0f, 0.0f, 0.0f, 0.0f};
+            item.clearcoatTextureIndices = glm::uvec4{whiteIndex, whiteIndex, 0u, 0u};
+            item.clearcoatSamplerIndices =
+                glm::uvec4{defaultSamplerIndex, defaultSamplerIndex, 0u, 0u};
             item.emissive = glm::vec4{0.0f};
             item.emissiveTextureIndices = glm::uvec4{whiteIndex, 0u, 0u, 0u};
             item.emissiveSamplerIndices = glm::uvec4{defaultSamplerIndex, 0u, 0u, 0u};
@@ -1731,6 +1754,11 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
                     material.sheenColorFactor.g,
                     material.sheenColorFactor.b,
                     material.sheenRoughnessFactor};
+                item.clearcoat = glm::vec4{
+                    material.clearcoatFactor,
+                    material.clearcoatRoughnessFactor,
+                    0.0f,
+                    0.0f};
                 item.emissive = glm::vec4{
                     material.emissiveFactor.r,
                     material.emissiveFactor.g,
@@ -1840,6 +1868,32 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
                     const GltfTexture& texture =
                         model.textures[static_cast<std::size_t>(material.sheenRoughnessTexture)];
                     item.sheenSamplerIndices.y =
+                        GetSamplerIndex(ToRhiAddressMode(texture.wrapS), ToRhiAddressMode(texture.wrapT));
+                }
+
+                if (gpuMaterial.clearcoatTexture != nullptr)
+                {
+                    item.clearcoatTextureIndices.x = gpuMaterial.clearcoatTexture->GetBindlessIndex();
+                }
+                if (gpuMaterial.clearcoatRoughnessTexture != nullptr)
+                {
+                    item.clearcoatTextureIndices.y =
+                        gpuMaterial.clearcoatRoughnessTexture->GetBindlessIndex();
+                }
+                if (material.clearcoatTexture >= 0 &&
+                    material.clearcoatTexture < static_cast<int>(model.textures.size()))
+                {
+                    const GltfTexture& texture =
+                        model.textures[static_cast<std::size_t>(material.clearcoatTexture)];
+                    item.clearcoatSamplerIndices.x =
+                        GetSamplerIndex(ToRhiAddressMode(texture.wrapS), ToRhiAddressMode(texture.wrapT));
+                }
+                if (material.clearcoatRoughnessTexture >= 0 &&
+                    material.clearcoatRoughnessTexture < static_cast<int>(model.textures.size()))
+                {
+                    const GltfTexture& texture =
+                        model.textures[static_cast<std::size_t>(material.clearcoatRoughnessTexture)];
+                    item.clearcoatSamplerIndices.y =
                         GetSamplerIndex(ToRhiAddressMode(texture.wrapS), ToRhiAddressMode(texture.wrapT));
                 }
 
@@ -3376,6 +3430,9 @@ void DeferredRenderer::UpdateObjectData(std::uint32_t frameIndex)
         objectData[index].sheen = item.sheen;
         objectData[index].sheenTextureIndices = item.sheenTextureIndices;
         objectData[index].sheenSamplerIndices = item.sheenSamplerIndices;
+        objectData[index].clearcoat = item.clearcoat;
+        objectData[index].clearcoatTextureIndices = item.clearcoatTextureIndices;
+        objectData[index].clearcoatSamplerIndices = item.clearcoatSamplerIndices;
         objectData[index].emissive = item.emissive;
         objectData[index].emissiveTextureIndices = item.emissiveTextureIndices;
         objectData[index].emissiveSamplerIndices = item.emissiveSamplerIndices;
@@ -3430,6 +3487,8 @@ void DeferredRenderer::UpdateObjectData(std::uint32_t frameIndex)
         grass.alpha = glm::vec4{0.0f, 0.5f, 0.0f, 0.0f};
         grass.sheenTextureIndices = glm::uvec4{whiteIndex, whiteIndex, 0u, 0u};
         grass.sheenSamplerIndices = glm::uvec4{samplerIndex, samplerIndex, 0u, 0u};
+        grass.clearcoatTextureIndices = glm::uvec4{whiteIndex, whiteIndex, 0u, 0u};
+        grass.clearcoatSamplerIndices = glm::uvec4{samplerIndex, samplerIndex, 0u, 0u};
         grass.emissiveTextureIndices = glm::uvec4{whiteIndex, 0u, 0u, 0u};
         grass.emissiveSamplerIndices = glm::uvec4{samplerIndex, 0u, 0u, 0u};
         grass.subsurfaceTextureIndices = glm::uvec4{whiteIndex, whiteIndex, 0u, 0u};
@@ -3600,6 +3659,9 @@ void DeferredRenderer::BuildAccelerationStructures(rhi::CommandList& commandList
         geometry.sheen = item.sheen;
         geometry.sheenTextureIndices = item.sheenTextureIndices;
         geometry.sheenSamplerIndices = item.sheenSamplerIndices;
+        geometry.clearcoat = item.clearcoat;
+        geometry.clearcoatTextureIndices = item.clearcoatTextureIndices;
+        geometry.clearcoatSamplerIndices = item.clearcoatSamplerIndices;
         geometry.emissive = item.emissive;
         geometry.emissiveTextureIndices = item.emissiveTextureIndices;
         geometry.emissiveSamplerIndices = item.emissiveSamplerIndices;
@@ -6883,6 +6945,10 @@ bool DeferredRenderer::CreateScene()
     ground.sheen = glm::vec4{0.0f};
     ground.sheenTextureIndices = glm::uvec4{whiteIndex, whiteIndex, 0u, 0u};
     ground.sheenSamplerIndices = glm::uvec4{defaultSamplerIndex, defaultSamplerIndex, 0u, 0u};
+    ground.clearcoat = glm::vec4{0.0f};
+    ground.clearcoatTextureIndices = glm::uvec4{whiteIndex, whiteIndex, 0u, 0u};
+    ground.clearcoatSamplerIndices =
+        glm::uvec4{defaultSamplerIndex, defaultSamplerIndex, 0u, 0u};
     ground.emissive = glm::vec4{0.0f};
     ground.emissiveTextureIndices = glm::uvec4{whiteIndex, 0u, 0u, 0u};
     ground.emissiveSamplerIndices = glm::uvec4{defaultSamplerIndex, 0u, 0u, 0u};

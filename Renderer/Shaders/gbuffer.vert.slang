@@ -38,6 +38,9 @@ struct GpuObjectData
     float4 sheen;                  // rgb: sheenColorFactor, a: sheenRoughnessFactor
     uint4 sheenTextureIndices;     // x: sheenColorTexture, y: sheenRoughnessTexture
     uint4 sheenSamplerIndices;
+    float4 clearcoat;              // x: clearcoatFactor, y: clearcoatRoughnessFactor
+    uint4 clearcoatTextureIndices; // x: clearcoatTexture, y: clearcoatRoughnessTexture
+    uint4 clearcoatSamplerIndices;
     float4 emissive;               // rgb: emissiveFactor (incl. strength)
     uint4 emissiveTextureIndices;  // x: emissiveTexture
     uint4 emissiveSamplerIndices;  // x: emissive sampler
