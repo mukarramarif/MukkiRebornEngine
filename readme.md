@@ -8,6 +8,8 @@ shaders and an ImGui docking UI. Rewrite of an older Vulkan renderer into a prop
 
 https://github.com/user-attachments/assets/78b79053-3ed6-4d1a-850c-03a4e3dcfa5d
 
+<img width="1006" height="1163" alt="Screenshot 2026-12-23 012423" src="https://github.com/user-attachments/assets/f48839b6-9c44-4fd2-9e29-a5edb02022dd" />
+<img width="1706" height="1390" alt="Screenshot 2026-12-23 150935" src="https://github.com/user-attachments/assets/f3c76554-5896-4b1a-9e70-cefbe61e2e28" />
 
 <img width="3426" height="1390" alt="Screenshot 2026-10-08 155529" src="https://github.com/user-attachments/assets/bfc08da8-e0d1-461f-ac46-f6d258a5a229" />
 <img width="3440" height="1404" alt="Screenshot 2026-10-02 211233" src="https://github.com/user-attachments/assets/0a43a918-3dd0-48c4-8ab4-f67b8975c896" />
