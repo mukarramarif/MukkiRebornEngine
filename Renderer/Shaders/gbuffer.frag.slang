@@ -48,6 +48,7 @@ struct GpuObjectData
     uint4 subsurfaceTextureIndices; // x: diffuseTransmissionTexture, y: color texture
     uint4 subsurfaceSamplerIndices;
     uint4 skinning;
+    uint4 uvTransform; // x: bindless UV transform buffer (0xFFFFFFFF = identity), y: material index
 };
 
 [[vk::push_constant]] ConstantBuffer<ObjectPushConstants> gObject;
@@ -55,6 +56,9 @@ struct GpuObjectData
 [[vk::binding(1, 0)]] StructuredBuffer<GpuObjectData> gObjects;
 [[vk::binding(0, 1)]] Texture2D gTextures[];
 [[vk::binding(1, 1)]] SamplerState gSamplers[16];
+[[vk::binding(2, 1)]] ByteAddressBuffer gBuffers[];
+
+#include "texture_transform.slang"
 
 struct VertexOutput
 {
@@ -81,9 +85,14 @@ struct GBufferOutput
 [shader("fragment")]
 GBufferOutput fragmentMain(VertexOutput input)
 {
+    const GpuObjectData objectData = gObjects[gObject.drawIndex];
+    const float2 baseColorUv =
+        TransformMaterialUv(objectData.uvTransform, kUvSlotBaseColor, input.uv);
+    const float2 metalRoughnessUv =
+        TransformMaterialUv(objectData.uvTransform, kUvSlotMetallicRoughness, input.uv);
     const float4 baseColorSample = gTextures[NonUniformResourceIndex(gObject.textureIndices.x)].Sample(
         gSamplers[NonUniformResourceIndex(gObject.samplerIndices.x)],
-        input.uv);
+        baseColorUv);
 
     // Alpha masking: if the alpha channel of the base color texture is below the cutoff value, discard the fragment.
     if (gObject.params.z > 0.5)
@@ -97,7 +106,7 @@ GBufferOutput fragmentMain(VertexOutput input)
 
     const float4 metalRoughness = gTextures[NonUniformResourceIndex(gObject.textureIndices.y)].Sample(
         gSamplers[NonUniformResourceIndex(gObject.samplerIndices.y)],
-        input.uv);
+        metalRoughnessUv);
 
     // Motion vectors in pixels: current pixel position minus the position where this surface was
     // on the previous frame. The camera projection flips y so negative NDC y is the top of the
@@ -118,15 +127,14 @@ GBufferOutput fragmentMain(VertexOutput input)
 
     // KHR_materials_specular: store the dielectric F0 so the lighting and reflection passes do not
     // need the material data. Missing textures fall back to white and produce the 0.04 default.
-    const GpuObjectData objectData = gObjects[gObject.drawIndex];
     const float specularSample =
         gTextures[NonUniformResourceIndex(objectData.specularTextureIndices.x)].Sample(
             gSamplers[NonUniformResourceIndex(objectData.specularSamplerIndices.x)],
-            input.uv).r;
+            TransformMaterialUv(objectData.uvTransform, kUvSlotSpecular, input.uv)).r;
     const float3 specularColorSample =
         gTextures[NonUniformResourceIndex(objectData.specularTextureIndices.y)].Sample(
             gSamplers[NonUniformResourceIndex(objectData.specularSamplerIndices.y)],
-            input.uv).rgb;
+            TransformMaterialUv(objectData.uvTransform, kUvSlotSpecularColor, input.uv)).rgb;
     const float3 specularColor = objectData.specular.yzw * specularColorSample;
     const float specularFactor = objectData.specular.x * specularSample;
     const float ior = max(objectData.volume.y, 1.0);
@@ -138,11 +146,11 @@ GBufferOutput fragmentMain(VertexOutput input)
     const float transmissionSample =
         gTextures[NonUniformResourceIndex(objectData.volumeTextureIndices.x)].Sample(
             gSamplers[NonUniformResourceIndex(objectData.volumeSamplerIndices.x)],
-            input.uv).r;
+            TransformMaterialUv(objectData.uvTransform, kUvSlotTransmission, input.uv)).r;
     const float thicknessSample =
         gTextures[NonUniformResourceIndex(objectData.volumeTextureIndices.y)].Sample(
             gSamplers[NonUniformResourceIndex(objectData.volumeSamplerIndices.y)],
-            input.uv).g;
+            TransformMaterialUv(objectData.uvTransform, kUvSlotThickness, input.uv)).g;
     const float transmission = saturate(objectData.volume.x * transmissionSample);
     const float thickness = max(objectData.volume.z * thicknessSample, 0.0);
     // transmission target: (transmission, ior, thickness, attenuationDistance)
@@ -154,11 +162,11 @@ GBufferOutput fragmentMain(VertexOutput input)
     const float3 sheenColorSample =
         gTextures[NonUniformResourceIndex(objectData.sheenTextureIndices.x)].Sample(
             gSamplers[NonUniformResourceIndex(objectData.sheenSamplerIndices.x)],
-            input.uv).rgb;
+            TransformMaterialUv(objectData.uvTransform, kUvSlotSheenColor, input.uv)).rgb;
     const float sheenRoughnessSample =
         gTextures[NonUniformResourceIndex(objectData.sheenTextureIndices.y)].Sample(
             gSamplers[NonUniformResourceIndex(objectData.sheenSamplerIndices.y)],
-            input.uv).a;
+            TransformMaterialUv(objectData.uvTransform, kUvSlotSheenRoughness, input.uv)).a;
     output.sheen = float4(
         objectData.sheen.rgb * sheenColorSample,
         saturate(objectData.sheen.a * sheenRoughnessSample));

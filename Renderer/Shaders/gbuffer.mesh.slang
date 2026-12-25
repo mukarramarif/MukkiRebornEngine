@@ -59,6 +59,7 @@ struct GpuObjectData
     uint4 subsurfaceTextureIndices;
     uint4 subsurfaceSamplerIndices;
     uint4 skinning;
+    uint4 uvTransform;
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<SceneUniform> gScene;

@@ -6,6 +6,7 @@
 #include "sheen_brdf.slang"
 #include "sky.slang"
 #include "water.slang"
+#include "texture_transform.slang"
 
 // Environment-aware sky radiance for rays that miss the scene (loaded equirect map or gradient).
 // Falls back to the flat sky color when image based lighting is disabled.
@@ -318,56 +319,69 @@ SurfaceSample LoadSurface(
     const float2 uv1 = LoadFloat2(vertexBuffer, i1 * stride + 24u);
     const float2 uv2 = LoadFloat2(vertexBuffer, i2 * stride + 24u);
     const float2 uv = uv0 * w0 + uv1 * barycentrics.x + uv2 * barycentrics.y;
+    const uint4 uvTransform = geometry.uvTransform;
+    const float2 baseColorUv = TransformMaterialUv(uvTransform, kUvSlotBaseColor, uv);
+    const float2 transmissionUv = TransformMaterialUv(uvTransform, kUvSlotTransmission, uv);
+    const float2 thicknessUv = TransformMaterialUv(uvTransform, kUvSlotThickness, uv);
+    const float2 sheenColorUv = TransformMaterialUv(uvTransform, kUvSlotSheenColor, uv);
+    const float2 sheenRoughnessUv = TransformMaterialUv(uvTransform, kUvSlotSheenRoughness, uv);
+    const float2 clearcoatUv = TransformMaterialUv(uvTransform, kUvSlotClearcoat, uv);
+    const float2 clearcoatRoughnessUv =
+        TransformMaterialUv(uvTransform, kUvSlotClearcoatRoughness, uv);
+    const float2 emissiveUv = TransformMaterialUv(uvTransform, kUvSlotEmissive, uv);
+    const float2 subsurfaceUv = TransformMaterialUv(uvTransform, kUvSlotDiffuseTransmission, uv);
+    const float2 subsurfaceColorUv =
+        TransformMaterialUv(uvTransform, kUvSlotDiffuseTransmissionColor, uv);
 
     const float4 baseColorSample =
         gTextures[NonUniformResourceIndex(geometry.textureIndices.x)].SampleLevel(
             gSamplers[NonUniformResourceIndex(geometry.samplerIndices.x)],
-            uv,
+            baseColorUv,
             0.0);
     const float transmissionSample =
         gTextures[NonUniformResourceIndex(geometry.volumeTextureIndices.x)].SampleLevel(
             gSamplers[NonUniformResourceIndex(geometry.volumeSamplerIndices.x)],
-            uv,
+            transmissionUv,
             0.0).r;
     const float thicknessSample =
         gTextures[NonUniformResourceIndex(geometry.volumeTextureIndices.y)].SampleLevel(
             gSamplers[NonUniformResourceIndex(geometry.volumeSamplerIndices.y)],
-            uv,
+            thicknessUv,
             0.0).g;
     const float3 sheenColorSample =
         gTextures[NonUniformResourceIndex(geometry.sheenTextureIndices.x)].SampleLevel(
             gSamplers[NonUniformResourceIndex(geometry.sheenSamplerIndices.x)],
-            uv,
+            sheenColorUv,
             0.0).rgb;
     const float sheenRoughnessSample =
         gTextures[NonUniformResourceIndex(geometry.sheenTextureIndices.y)].SampleLevel(
             gSamplers[NonUniformResourceIndex(geometry.sheenSamplerIndices.y)],
-            uv,
+            sheenRoughnessUv,
             0.0).a;
     const float clearcoatSample =
         gTextures[NonUniformResourceIndex(geometry.clearcoatTextureIndices.x)].SampleLevel(
             gSamplers[NonUniformResourceIndex(geometry.clearcoatSamplerIndices.x)],
-            uv,
+            clearcoatUv,
             0.0).r;
     const float clearcoatRoughnessSample =
         gTextures[NonUniformResourceIndex(geometry.clearcoatTextureIndices.y)].SampleLevel(
             gSamplers[NonUniformResourceIndex(geometry.clearcoatSamplerIndices.y)],
-            uv,
+            clearcoatRoughnessUv,
             0.0).g;
     const float3 emissiveSample =
         gTextures[NonUniformResourceIndex(geometry.emissiveTextureIndices.x)].SampleLevel(
             gSamplers[NonUniformResourceIndex(geometry.emissiveSamplerIndices.x)],
-            uv,
+            emissiveUv,
             0.0).rgb;
     const float subsurfaceFactorSample =
         gTextures[NonUniformResourceIndex(geometry.subsurfaceTextureIndices.x)].SampleLevel(
             gSamplers[NonUniformResourceIndex(geometry.subsurfaceSamplerIndices.x)],
-            uv,
+            subsurfaceUv,
             0.0).a;
     const float3 subsurfaceColorSample =
         gTextures[NonUniformResourceIndex(geometry.subsurfaceTextureIndices.y)].SampleLevel(
             gSamplers[NonUniformResourceIndex(geometry.subsurfaceSamplerIndices.y)],
-            uv,
+            subsurfaceColorUv,
             0.0).rgb;
 
     SurfaceSample surface;

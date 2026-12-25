@@ -65,6 +65,17 @@ struct GltfTexture
     GltfWrapMode wrapT = GltfWrapMode::Repeat;
 };
 
+// KHR_texture_transform: per-texture UV transform (glTF: uv' = rotate(rotation) * (uv * scale) +
+// offset). `texCoord` follows the extension (0 unless the asset selects another set; the engine
+// only loads TEXCOORD_0).
+struct GltfTextureTransform
+{
+    glm::vec2 offset{0.0f};
+    float rotation = 0.0f;
+    glm::vec2 scale{1.0f};
+    int texCoord = 0;
+};
+
 struct GltfMaterial
 {
     glm::vec4 baseColorFactor{1.0f};
@@ -114,6 +125,21 @@ struct GltfMaterial
     // Emissive. `emissiveFactor` is already scaled by KHR_materials_emissive_strength.
     glm::vec3 emissiveFactor{0.0f};
     int emissiveTexture = -1;
+    // KHR_texture_transform, one entry per sampled texture slot. The order matches the GPU slot
+    // ids in TextureTransform.h / texture_transform.slang (baseColor .. diffuseTransmissionColor).
+    GltfTextureTransform baseColorTransform{};
+    GltfTextureTransform metallicRoughnessTransform{};
+    GltfTextureTransform specularTransform{};
+    GltfTextureTransform specularColorTransform{};
+    GltfTextureTransform transmissionTransform{};
+    GltfTextureTransform thicknessTransform{};
+    GltfTextureTransform sheenColorTransform{};
+    GltfTextureTransform sheenRoughnessTransform{};
+    GltfTextureTransform clearcoatTransform{};
+    GltfTextureTransform clearcoatRoughnessTransform{};
+    GltfTextureTransform emissiveTransform{};
+    GltfTextureTransform diffuseTransmissionTransform{};
+    GltfTextureTransform diffuseTransmissionColorTransform{};
 };
 
 struct GltfImage

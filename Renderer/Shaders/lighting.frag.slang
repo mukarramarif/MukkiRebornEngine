@@ -89,6 +89,7 @@ struct GpuObjectData
     uint4 subsurfaceTextureIndices; // x: diffuseTransmissionTexture, y: color texture
     uint4 subsurfaceSamplerIndices;
     uint4 skinning;
+    uint4 uvTransform;
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<SceneUniform> gScene;
@@ -124,6 +125,7 @@ struct GpuObjectData
 
 [[vk::binding(0, 1)]] Texture2D gTextures[];
 [[vk::binding(1, 1)]] SamplerState gSamplers[16];
+[[vk::binding(2, 1)]] ByteAddressBuffer gBuffers[];
 
 static const uint kMaxLightsPerCluster = 64;
 static const uint kLightTypeDirectional = 0;
@@ -131,6 +133,7 @@ static const uint kLightTypePoint = 1;
 #include "brdf.slang"
 #include "sheen_brdf.slang"
 #include "sky.slang"
+#include "texture_transform.slang"
 
 static const float kShadowMapSize = 1024.0;
 static const float kShadowCompareBiasScale = 0.0002;
@@ -472,20 +475,27 @@ LightingOutput fragmentMain(VertexOutput input)
     if (worldPosition.w > 0.5)
     {
         const GpuObjectData object = gObjects[uint(worldPosition.w - 0.5)];
+        const float2 objectUv = gbufferMotion.zw;
         const float3 emissiveSample =
             gTextures[NonUniformResourceIndex(object.emissiveTextureIndices.x)].Sample(
                 gSamplers[NonUniformResourceIndex(object.emissiveSamplerIndices.x)],
-                gbufferMotion.zw).rgb;
+                TransformMaterialUv(object.uvTransform, kUvSlotEmissive, objectUv)).rgb;
         emissive = object.emissive.rgb * emissiveSample;
 
         const float subsurfaceFactorSample =
             gTextures[NonUniformResourceIndex(object.subsurfaceTextureIndices.x)].Sample(
                 gSamplers[NonUniformResourceIndex(object.subsurfaceSamplerIndices.x)],
-                gbufferMotion.zw).a;
+                TransformMaterialUv(
+                    object.uvTransform,
+                    kUvSlotDiffuseTransmission,
+                    objectUv)).a;
         const float3 subsurfaceColorSample =
             gTextures[NonUniformResourceIndex(object.subsurfaceTextureIndices.y)].Sample(
                 gSamplers[NonUniformResourceIndex(object.subsurfaceSamplerIndices.y)],
-                gbufferMotion.zw).rgb;
+                TransformMaterialUv(
+                    object.uvTransform,
+                    kUvSlotDiffuseTransmissionColor,
+                    objectUv)).rgb;
         subsurfaceFactor = object.subsurface.a * subsurfaceFactorSample;
         subsurfaceColor = object.subsurface.rgb * subsurfaceColorSample;
 
@@ -494,11 +504,14 @@ LightingOutput fragmentMain(VertexOutput input)
         const float clearcoatSample =
             gTextures[NonUniformResourceIndex(object.clearcoatTextureIndices.x)].Sample(
                 gSamplers[NonUniformResourceIndex(object.clearcoatSamplerIndices.x)],
-                gbufferMotion.zw).r;
+                TransformMaterialUv(object.uvTransform, kUvSlotClearcoat, objectUv)).r;
         const float clearcoatRoughnessSample =
             gTextures[NonUniformResourceIndex(object.clearcoatTextureIndices.y)].Sample(
                 gSamplers[NonUniformResourceIndex(object.clearcoatSamplerIndices.y)],
-                gbufferMotion.zw).g;
+                TransformMaterialUv(
+                    object.uvTransform,
+                    kUvSlotClearcoatRoughness,
+                    objectUv)).g;
         clearcoatFactor = saturate(object.clearcoat.x * clearcoatSample);
         clearcoatRoughness = clamp(object.clearcoat.y * clearcoatRoughnessSample, 0.04, 1.0);
     }

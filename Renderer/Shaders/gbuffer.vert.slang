@@ -48,6 +48,7 @@ struct GpuObjectData
     uint4 subsurfaceTextureIndices; // x: diffuseTransmissionTexture, y: color texture
     uint4 subsurfaceSamplerIndices;
     uint4 skinning; // x: joint offset, y: previous joint offset, z: joint count, w: 1 = skinned
+    uint4 uvTransform; // x: bindless UV transform buffer (0xFFFFFFFF = identity), y: material index
 };
 
 // Must match mukki::DeferredRenderer::GpuMorphData.

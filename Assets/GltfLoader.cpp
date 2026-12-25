@@ -19,8 +19,12 @@
 #define STB_IMAGE_IMPLEMENTATION
 #define TINYGLTF_IMPLEMENTATION
 #define TINYGLTF_NO_STB_IMAGE_WRITE
+// KHR_draco_mesh_compression: tinygltf decodes compressed primitive buffers through draco.
+#define TINYGLTF_ENABLE_DRACO
 #include <tiny_gltf.h>
 #include <meshoptimizer.h>
+
+#include <nlohmann/json.hpp>
 
 #include <glm/common.hpp>
 #include <glm/ext/matrix_transform.hpp>
@@ -254,6 +258,26 @@ float ReadComponent(const std::uint8_t* element, int componentIndex, int compone
     {
         const std::uint8_t value = element[componentIndex];
         return normalized ? static_cast<float>(value) / 255.0f : static_cast<float>(value);
+    }
+    case TINYGLTF_COMPONENT_TYPE_BYTE:
+    {
+        // KHR_mesh_quantization: signed normalized byte attributes map to [-1, 1].
+        const std::int8_t value = static_cast<std::int8_t>(element[componentIndex]);
+        if (!normalized)
+        {
+            return static_cast<float>(value);
+        }
+        return std::max(static_cast<float>(value) / 127.0f, -1.0f);
+    }
+    case TINYGLTF_COMPONENT_TYPE_SHORT:
+    {
+        std::int16_t value = 0;
+        std::memcpy(&value, element + componentIndex * 2, sizeof(std::int16_t));
+        if (!normalized)
+        {
+            return static_cast<float>(value);
+        }
+        return std::max(static_cast<float>(value) / 32767.0f, -1.0f);
     }
     default:
         return 0.0f;
@@ -1511,6 +1535,297 @@ void ExpandGltfInstancing(const tinygltf::Model& gltf, GltfModel& model)
         model.triangleCount);
 }
 
+// ---------------------------------------------------------------------------------------------
+// EXT_meshopt_compression. tinygltf does not decode the extension, so compressed bufferViews are
+// expanded with meshoptimizer before tinygltf parses the document: each fallback buffer (the
+// buffer that bufferViews normally reference) is filled from the compressed sources and exposed
+// to tinygltf as a base64 data URI.
+// ---------------------------------------------------------------------------------------------
+
+std::string Base64Encode(const std::vector<std::uint8_t>& data)
+{
+    static constexpr char kAlphabet[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out{};
+    out.reserve(((data.size() + 2u) / 3u) * 4u);
+    for (std::size_t index = 0; index < data.size(); index += 3u)
+    {
+        const std::uint32_t b0 = data[index];
+        const std::uint32_t b1 = index + 1u < data.size() ? data[index + 1u] : 0u;
+        const std::uint32_t b2 = index + 2u < data.size() ? data[index + 2u] : 0u;
+        const std::uint32_t triple = (b0 << 16u) | (b1 << 8u) | b2;
+        out.push_back(kAlphabet[(triple >> 18u) & 0x3Fu]);
+        out.push_back(kAlphabet[(triple >> 12u) & 0x3Fu]);
+        out.push_back(index + 1u < data.size() ? kAlphabet[(triple >> 6u) & 0x3Fu] : '=');
+        out.push_back(index + 2u < data.size() ? kAlphabet[triple & 0x3Fu] : '=');
+    }
+    return out;
+}
+
+bool DecodeBase64(const std::string& text, std::vector<std::uint8_t>& out)
+{
+    const auto lookup = [](char character) -> int {
+        if (character >= 'A' && character <= 'Z')
+        {
+            return character - 'A';
+        }
+        if (character >= 'a' && character <= 'z')
+        {
+            return character - 'a' + 26;
+        }
+        if (character >= '0' && character <= '9')
+        {
+            return character - '0' + 52;
+        }
+        if (character == '+')
+        {
+            return 62;
+        }
+        if (character == '/')
+        {
+            return 63;
+        }
+        return -1;
+    };
+    out.clear();
+    std::uint32_t accumulator = 0;
+    int bits = 0;
+    for (const char character : text)
+    {
+        if (character == '=')
+        {
+            break;
+        }
+        const int value = lookup(character);
+        if (value < 0)
+        {
+            continue;
+        }
+        accumulator = (accumulator << 6u) | static_cast<std::uint32_t>(value);
+        bits += 6;
+        if (bits >= 8)
+        {
+            bits -= 8;
+            out.push_back(static_cast<std::uint8_t>((accumulator >> bits) & 0xFFu));
+        }
+    }
+    return true;
+}
+
+bool ReadGltfSourceBuffer(
+    const std::filesystem::path& gltfPath,
+    const nlohmann::json& buffer,
+    std::vector<std::uint8_t>& out,
+    std::string& error)
+{
+    if (!buffer.contains("uri") || !buffer["uri"].is_string())
+    {
+        error = "meshopt buffer has no uri";
+        return false;
+    }
+    const std::string uri = buffer["uri"].get<std::string>();
+    if (uri.rfind("data:", 0) == 0)
+    {
+        const std::size_t comma = uri.find(',');
+        if (comma == std::string::npos || uri.find("base64") == std::string::npos)
+        {
+            error = "unsupported meshopt data URI";
+            return false;
+        }
+        return DecodeBase64(uri.substr(comma + 1u), out);
+    }
+
+    std::ifstream stream{gltfPath.parent_path() / std::filesystem::path{uri}, std::ios::binary};
+    if (!stream.is_open())
+    {
+        error = "failed to open meshopt buffer '" + uri + "'";
+        return false;
+    }
+    out.assign(std::istreambuf_iterator<char>{stream}, std::istreambuf_iterator<char>{});
+    return true;
+}
+
+// Rewrites an ASCII glTF document whose bufferViews use EXT_meshopt_compression: the compressed
+// bufferViews are decoded into their fallback buffers and those buffers are injected as data
+// URIs so tinygltf can load the document. Returns false when the document needs no rewriting
+// (no extension) or when decoding fails (error is set on failure).
+bool DecodeMeshoptCompressionJson(
+    const std::filesystem::path& gltfPath,
+    const std::vector<char>& bytes,
+    std::string& outJson,
+    std::string& error)
+{
+    nlohmann::json document{};
+    try
+    {
+        document = nlohmann::json::parse(bytes.begin(), bytes.end());
+    }
+    catch (const std::exception& exception)
+    {
+        error = exception.what();
+        return false;
+    }
+    if (!document.is_object() || !document.contains("bufferViews"))
+    {
+        return false;
+    }
+
+    const auto& bufferViews = document["bufferViews"];
+    if (!bufferViews.is_array())
+    {
+        return false;
+    }
+    bool hasMeshopt = false;
+    for (const auto& view : bufferViews)
+    {
+        if (view.is_object() && view.contains("extensions") &&
+            view["extensions"].is_object() &&
+            view["extensions"].contains("EXT_meshopt_compression"))
+        {
+            hasMeshopt = true;
+            break;
+        }
+    }
+    if (!hasMeshopt)
+    {
+        return false;
+    }
+
+    if (!document.contains("buffers") || !document["buffers"].is_array())
+    {
+        error = "meshopt document has no buffers";
+        return false;
+    }
+    auto& buffers = document["buffers"];
+    std::vector<std::vector<std::uint8_t>> bufferData(buffers.size());
+    std::vector<bool> fallback(buffers.size(), false);
+    std::vector<bool> rewritten(buffers.size(), false);
+    for (std::size_t index = 0; index < buffers.size(); ++index)
+    {
+        const auto& buffer = buffers[index];
+        const std::size_t byteLength = buffer.value("byteLength", std::size_t{0});
+        const bool isFallback = buffer.contains("extensions") &&
+                                buffer["extensions"].is_object() &&
+                                buffer["extensions"].contains("EXT_meshopt_compression") &&
+                                buffer["extensions"]["EXT_meshopt_compression"].value("fallback", false);
+        if (isFallback)
+        {
+            fallback[index] = true;
+            bufferData[index].assign(byteLength, 0u);
+            continue;
+        }
+        if (!ReadGltfSourceBuffer(gltfPath, buffer, bufferData[index], error))
+        {
+            return false;
+        }
+    }
+
+    for (const auto& view : bufferViews)
+    {
+        if (!view.is_object() || !view.contains("extensions") ||
+            !view["extensions"].is_object() ||
+            !view["extensions"].contains("EXT_meshopt_compression"))
+        {
+            continue;
+        }
+        const auto& extension = view["extensions"]["EXT_meshopt_compression"];
+        const int sourceBuffer = extension.value("buffer", -1);
+        const std::size_t sourceOffset = extension.value("byteOffset", std::size_t{0});
+        const std::size_t sourceLength = extension.value("byteLength", std::size_t{0});
+        const std::size_t stride = extension.value("byteStride", std::size_t{0});
+        const std::size_t count = extension.value("count", std::size_t{0});
+        const std::string mode = extension.value("mode", std::string{});
+        const std::string filter = extension.value("filter", std::string{"NONE"});
+        const int targetBuffer = view.value("buffer", -1);
+        const std::size_t targetOffset = view.value("byteOffset", std::size_t{0});
+        const std::size_t targetLength = view.value("byteLength", std::size_t{0});
+        if (sourceBuffer < 0 || sourceBuffer >= static_cast<int>(bufferData.size()) ||
+            targetBuffer < 0 || targetBuffer >= static_cast<int>(bufferData.size()) ||
+            count == 0u || stride == 0u)
+        {
+            error = "meshopt bufferView has invalid indices";
+            return false;
+        }
+        const std::vector<std::uint8_t>& source = bufferData[static_cast<std::size_t>(sourceBuffer)];
+        if (sourceOffset + sourceLength > source.size())
+        {
+            error = "meshopt compressed data is out of bounds";
+            return false;
+        }
+        const std::size_t requiredLength = std::max(targetLength, count * stride);
+        std::vector<std::uint8_t>& target = bufferData[static_cast<std::size_t>(targetBuffer)];
+        if (target.size() < targetOffset + requiredLength)
+        {
+            target.resize(targetOffset + requiredLength, 0u);
+        }
+        std::uint8_t* destination = target.data() + targetOffset;
+        const std::uint8_t* sourceData = source.data() + sourceOffset;
+        int result = -1;
+        if (mode == "ATTRIBUTES")
+        {
+            result = meshopt_decodeVertexBuffer(
+                destination, count, stride, sourceData, sourceLength);
+            if (result == 0)
+            {
+                if (filter == "OCTAHEDRAL")
+                {
+                    meshopt_decodeFilterOct(destination, count, stride);
+                }
+                else if (filter == "QUATERNION")
+                {
+                    meshopt_decodeFilterQuat(destination, count, stride);
+                }
+                else if (filter == "EXPONENTIAL")
+                {
+                    meshopt_decodeFilterExp(destination, count, stride);
+                }
+                else if (filter == "COLOR")
+                {
+                    meshopt_decodeFilterColor(destination, count, stride);
+                }
+            }
+        }
+        else if (mode == "TRIANGLES")
+        {
+            result = meshopt_decodeIndexBuffer(
+                destination, count, stride, sourceData, sourceLength);
+        }
+        else if (mode == "INDICES")
+        {
+            result = meshopt_decodeIndexSequence(
+                destination, count, stride, sourceData, sourceLength);
+        }
+        else
+        {
+            error = "meshopt bufferView has unknown mode '" + mode + "'";
+            return false;
+        }
+        if (result != 0)
+        {
+            error = "meshopt decode failed for bufferView mode '" + mode + "'";
+            return false;
+        }
+        rewritten[static_cast<std::size_t>(targetBuffer)] = true;
+    }
+
+    for (std::size_t index = 0; index < buffers.size(); ++index)
+    {
+        if (!fallback[index] && !rewritten[index])
+        {
+            continue;
+        }
+        buffers[index]["byteLength"] = bufferData[index].size();
+        buffers[index]["uri"] =
+            "data:application/octet-stream;base64," + Base64Encode(bufferData[index]);
+        if (buffers[index].contains("extensions"))
+        {
+            buffers[index].erase("extensions");
+        }
+    }
+    outJson = document.dump();
+    return true;
+}
+
 } // namespace
 
 bool LoadModelWithTinyGltf(
@@ -1550,6 +1865,40 @@ bool LoadModelWithTinyGltf(
     const std::string baseDirectory = PathToUtf8(path.parent_path());
 
     const bool isBinary = path.extension() == ".glb";
+    static constexpr char kMeshoptExtension[] = "EXT_meshopt_compression";
+    const bool usesMeshopt =
+        std::search(
+            bytes.begin(),
+            bytes.end(),
+            kMeshoptExtension,
+            kMeshoptExtension + std::strlen(kMeshoptExtension)) != bytes.end();
+    std::string meshoptJson{};
+    const char* asciiData = bytes.data();
+    std::size_t asciiSize = bytes.size();
+    if (usesMeshopt && !isBinary)
+    {
+        std::string meshoptError{};
+        if (DecodeMeshoptCompressionJson(path, bytes, meshoptJson, meshoptError))
+        {
+            asciiData = meshoptJson.data();
+            asciiSize = meshoptJson.size();
+        }
+        else if (!meshoptError.empty())
+        {
+            MRE_ERROR(
+                "Failed to decode EXT_meshopt_compression in '{}': {}",
+                PathToUtf8(path.filename()),
+                meshoptError);
+            return false;
+        }
+    }
+    else if (usesMeshopt && isBinary)
+    {
+        MRE_WARN(
+            "glTF '{}' uses EXT_meshopt_compression inside a GLB; compressed bufferViews are not decoded",
+            PathToUtf8(path.filename()));
+    }
+
     const bool loaded = isBinary
                             ? context.LoadBinaryFromMemory(
                                   &gltf,
@@ -1562,8 +1911,8 @@ bool LoadModelWithTinyGltf(
                                   &gltf,
                                   &errors,
                                   &warnings,
-                                  bytes.data(),
-                                  static_cast<unsigned int>(bytes.size()),
+                                  asciiData,
+                                  static_cast<unsigned int>(asciiSize),
                                   baseDirectory);
 
     if (!warnings.empty())
@@ -1667,6 +2016,73 @@ bool LoadModelWithTinyGltf(
             }
             return static_cast<int>(info.Get("index").GetNumberAsInt());
         };
+        const auto readVec2 = [](const tinygltf::Value& value, const char* key, const glm::vec2& fallback) {
+            if (!value.Has(key))
+            {
+                return fallback;
+            }
+            const tinygltf::Value& array = value.Get(key);
+            if (!array.IsArray() || array.ArrayLen() != 2)
+            {
+                return fallback;
+            }
+            return glm::vec2{
+                static_cast<float>(array.Get(0).GetNumberAsDouble()),
+                static_cast<float>(array.Get(1).GetNumberAsDouble())};
+        };
+        // KHR_texture_transform on a textureInfo extension value.
+        const auto readTransformValue = [&readNumber, &readVec2](
+                                            const tinygltf::Value& transform,
+                                            int baseTexCoord) -> GltfTextureTransform {
+            GltfTextureTransform result{};
+            result.texCoord = baseTexCoord;
+            if (!transform.IsObject())
+            {
+                return result;
+            }
+            result.offset = readVec2(transform, "offset", result.offset);
+            result.rotation = readNumber(transform, "rotation", result.rotation);
+            result.scale = readVec2(transform, "scale", result.scale);
+            if (transform.Has("texCoord") && transform.Get("texCoord").IsNumber())
+            {
+                result.texCoord = transform.Get("texCoord").GetNumberAsInt();
+            }
+            return result;
+        };
+        const auto readExtensionTransform = [&readTransformValue](
+                                                 const tinygltf::ExtensionMap& extensions,
+                                                 int baseTexCoord) -> GltfTextureTransform {
+            const auto found = extensions.find("KHR_texture_transform");
+            if (found == extensions.end())
+            {
+                return GltfTextureTransform{};
+            }
+            return readTransformValue(found->second, baseTexCoord);
+        };
+        const auto readValueTransform = [&readTransformValue](
+                                            const tinygltf::Value& info,
+                                            int baseTexCoord) -> GltfTextureTransform {
+            if (!info.IsObject() || !info.Has("extensions"))
+            {
+                return GltfTextureTransform{};
+            }
+            const tinygltf::Value& extensions = info.Get("extensions");
+            if (!extensions.IsObject() || !extensions.Has("KHR_texture_transform"))
+            {
+                return GltfTextureTransform{};
+            }
+            return readTransformValue(extensions.Get("KHR_texture_transform"), baseTexCoord);
+        };
+        int warnedTexCoordSet = 0;
+        const auto noteTransform = [&warnedTexCoordSet](const GltfTextureTransform& transform) {
+            if (transform.texCoord != 0 && warnedTexCoordSet == 0)
+            {
+                warnedTexCoordSet = 1;
+                MRE_WARN(
+                    "glTF KHR_texture_transform selects TEXCOORD_{}; only TEXCOORD_0 is loaded",
+                    transform.texCoord);
+            }
+        };
 
         if (const tinygltf::Value* specular = extensionValue("KHR_materials_specular"))
         {
@@ -1675,6 +2091,11 @@ bool LoadModelWithTinyGltf(
                 readColor(*specular, "specularColorFactor", converted.specularColorFactor);
             converted.specularTexture = readTextureIndex(*specular, "specularTexture");
             converted.specularColorTexture = readTextureIndex(*specular, "specularColorTexture");
+            converted.specularTransform =
+                readValueTransform(specular->Get("specularTexture"), 0);
+            converted.specularColorTransform =
+                readValueTransform(specular->Get("specularColorTexture"), 0);
+            noteTransform(converted.specularTransform);
         }
 
         if (const tinygltf::Value* iorExtension = extensionValue("KHR_materials_ior"))
@@ -1687,6 +2108,9 @@ bool LoadModelWithTinyGltf(
             converted.transmissionFactor =
                 readNumber(*transmission, "transmissionFactor", converted.transmissionFactor);
             converted.transmissionTexture = readTextureIndex(*transmission, "transmissionTexture");
+            converted.transmissionTransform =
+                readValueTransform(transmission->Get("transmissionTexture"), 0);
+            noteTransform(converted.transmissionTransform);
         }
 
         if (const tinygltf::Value* volume = extensionValue("KHR_materials_volume"))
@@ -1696,6 +2120,8 @@ bool LoadModelWithTinyGltf(
             converted.attenuationColor = readColor(*volume, "attenuationColor", converted.attenuationColor);
             converted.attenuationDistance =
                 readNumber(*volume, "attenuationDistance", converted.attenuationDistance);
+            converted.thicknessTransform = readValueTransform(volume->Get("thicknessTexture"), 0);
+            noteTransform(converted.thicknessTransform);
         }
 
         if (const tinygltf::Value* dispersion = extensionValue("KHR_materials_dispersion"))
@@ -1720,6 +2146,11 @@ bool LoadModelWithTinyGltf(
             converted.diffuseTransmissionColorTexture = readTextureIndex(
                 *diffuseTransmission,
                 "diffuseTransmissionColorTexture");
+            converted.diffuseTransmissionTransform = readValueTransform(
+                diffuseTransmission->Get("diffuseTransmissionTexture"), 0);
+            converted.diffuseTransmissionColorTransform = readValueTransform(
+                diffuseTransmission->Get("diffuseTransmissionColorTexture"), 0);
+            noteTransform(converted.diffuseTransmissionTransform);
         }
 
         if (const tinygltf::Value* sheen = extensionValue("KHR_materials_sheen"))
@@ -1730,6 +2161,11 @@ bool LoadModelWithTinyGltf(
                 readNumber(*sheen, "sheenRoughnessFactor", converted.sheenRoughnessFactor);
             converted.sheenColorTexture = readTextureIndex(*sheen, "sheenColorTexture");
             converted.sheenRoughnessTexture = readTextureIndex(*sheen, "sheenRoughnessTexture");
+            converted.sheenColorTransform =
+                readValueTransform(sheen->Get("sheenColorTexture"), 0);
+            converted.sheenRoughnessTransform =
+                readValueTransform(sheen->Get("sheenRoughnessTexture"), 0);
+            noteTransform(converted.sheenColorTransform);
         }
 
         if (const tinygltf::Value* clearcoat = extensionValue("KHR_materials_clearcoat"))
@@ -1745,6 +2181,11 @@ bool LoadModelWithTinyGltf(
                 readTextureIndex(*clearcoat, "clearcoatRoughnessTexture");
             converted.clearcoatNormalTexture =
                 readTextureIndex(*clearcoat, "clearcoatNormalTexture");
+            converted.clearcoatTransform =
+                readValueTransform(clearcoat->Get("clearcoatTexture"), 0);
+            converted.clearcoatRoughnessTransform =
+                readValueTransform(clearcoat->Get("clearcoatRoughnessTexture"), 0);
+            noteTransform(converted.clearcoatTransform);
         }
 
         converted.emissiveFactor = glm::vec3{
@@ -1770,6 +2211,10 @@ bool LoadModelWithTinyGltf(
         {
             converted.baseColorTexture = baseColorTextureIndex;
         }
+        converted.baseColorTransform = readExtensionTransform(
+            material.pbrMetallicRoughness.baseColorTexture.extensions,
+            material.pbrMetallicRoughness.baseColorTexture.texCoord);
+        noteTransform(converted.baseColorTransform);
 
         const int metalRoughnessTextureIndex = material.pbrMetallicRoughness.metallicRoughnessTexture.index;
         if (metalRoughnessTextureIndex >= 0 &&
@@ -1777,6 +2222,13 @@ bool LoadModelWithTinyGltf(
         {
             converted.metallicRoughnessTexture = metalRoughnessTextureIndex;
         }
+        converted.metallicRoughnessTransform = readExtensionTransform(
+            material.pbrMetallicRoughness.metallicRoughnessTexture.extensions,
+            material.pbrMetallicRoughness.metallicRoughnessTexture.texCoord);
+        noteTransform(converted.metallicRoughnessTransform);
+        converted.emissiveTransform = readExtensionTransform(
+            material.emissiveTexture.extensions, material.emissiveTexture.texCoord);
+        noteTransform(converted.emissiveTransform);
 
         model.materials.push_back(converted);
     }

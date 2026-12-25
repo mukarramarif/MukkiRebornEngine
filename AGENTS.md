@@ -42,7 +42,18 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   and shred alpha masks; smooth geometry still uses `meshopt_simplify`. Primitives no node
   references are compacted away. `EXT_mesh_opacity_micromap` (pbrt's ray tracing opacity
   acceleration structure, attached to primitives) is counted and logged, not stored: alpha
-  coverage is already evaluated from the base color alpha textures. The
+  coverage is already evaluated from the base color alpha textures. Compression and UV
+  extensions: `KHR_draco_mesh_compression` is decoded by tinygltf through the draco vcpkg port
+  (`TINYGLTF_ENABLE_DRACO`); `EXT_meshopt_compression` is decoded before tinygltf parses ASCII
+  glTF (`DecodeMeshoptCompressionJson`: meshoptimizer vertex/index/sequence decoders plus the
+  octahedral/quaternion/exponential/color filters fill the fallback buffers and inject them as
+  data URIs; GLB files with meshopt warn and are not decoded); `KHR_mesh_quantization` normalized
+  byte/short attributes are dequantized in `ReadComponent` (signed types clamp at -1);
+  `KHR_texture_transform` is parsed into `GltfMaterial` per-texture transforms and applied in
+  `gbuffer.frag`, `lighting.frag`, `transparent.frag` and GI `LoadSurface` via a per-material
+  bindless UV transform SSBO (`texture_transform.slang`, slots 0-12; `GpuObjectData`/
+  `GpuGeometryData::uvTransform` holds the buffer slot and material index, 0xFFFFFFFF = identity);
+  only TEXCOORD_0 is loaded (a warning is logged when an asset selects another set). The
   assimp path bakes CUBICSPLINE to linear keys, fills animated nodes' TRS keys with rest values so
   constant rest-pose channels are filtered, converts Z-up sources (3ds Max FBX) to Y-up, skips
   meshes with no faces (FBX helper/locator geometry) and remaps mesh indices, falls back to
@@ -54,8 +65,9 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   submodule; the Khronos `ThirdParty/glTF-Sample-Assets` submodule is shallow + sparse
   (`Models/DiffuseTransmissionPlant`) for the SSS demo. `Sandbox/Scenes/landscape.scene.json`
   loads `AssetLibrary/gltf_research_scenes_landscape/landscape/gltf/landscape_extended.gltf`
-  (~17M triangles, relies on the instancing expansion for its meadow grass and trees; the asset
-  itself is untracked, only the scene JSON is committed).
+  (~17M triangles, relies on the instancing expansion for its meadow grass and trees; the scene
+  object is scaled 10x so the fitted diorama fills the default view; the asset itself is
+  untracked, only the scene JSON is committed).
 - Scenes: authored as JSON with nlohmann/json under `Scene/` (`SceneJson`), compiled offline or
   in-tool into the little-endian `SceneBinary` bytecode (magic `MRES`), and loaded by the engine
   from that bytecode at runtime. `SceneDescription` holds glTF object instances (model path plus

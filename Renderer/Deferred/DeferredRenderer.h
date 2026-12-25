@@ -153,6 +153,9 @@ struct GpuObjectData
     glm::uvec4 subsurfaceSamplerIndices{0u};
     // Skinning: x: current joint palette offset, y: previous offset, z: joint count, w: 1 = skinned.
     glm::uvec4 skinning{0u};
+    // KHR_texture_transform: x: bindless material UV transform buffer (0xFFFFFFFF = identity),
+    // y: material index.
+    glm::uvec4 uvTransform{0xFFFFFFFFu, 0u, 0u, 0u};
 };
 
 // Per draw item morph state, indexed by ObjectPushConstants::drawIndex. Must match GpuMorphData
@@ -578,6 +581,8 @@ private:
     glm::vec4 subsurface{0.0f};               // rgb: diffuseTransmissionColorFactor, a: factor
     glm::uvec4 subsurfaceTextureIndices{0u};  // x: diffuseTransmissionTexture, y: color texture
     glm::uvec4 subsurfaceSamplerIndices{0u};
+    // KHR_texture_transform (see GpuObjectData).
+    glm::uvec4 uvTransform{0xFFFFFFFFu, 0u, 0u, 0u};
     };
 
 
@@ -605,6 +610,9 @@ private:
     glm::vec4 subsurface{0.0f};            // rgb: diffuseTransmissionColor, a: factor
     glm::uvec4 subsurfaceTextureIndices{0u}; // x: diffuseTransmissionTexture, y: color texture
     glm::uvec4 subsurfaceSamplerIndices{0u};
+    // KHR_texture_transform: x: bindless material UV transform buffer (0xFFFFFFFF = identity),
+    // y: material index.
+    glm::uvec4 uvTransform{0xFFFFFFFFu, 0u, 0u, 0u};
     };
 
 
@@ -664,6 +672,10 @@ private:
         // position delta, normal delta), registered in the bindless storage buffer array.
         std::vector<std::unique_ptr<rhi::Buffer>> morphBuffers{};
         std::vector<std::uint32_t> morphBufferIndices{};
+        // KHR_texture_transform: [material][slot] UV transforms, registered in the bindless
+        // storage buffer array when the model uses non-identity transforms.
+        std::unique_ptr<rhi::Buffer> uvTransformBuffer{};
+        std::uint32_t uvTransformBufferIndex = 0xFFFFFFFFu;
         std::vector<DrawItem> drawItems{};
         SceneObjectBounds fittedBounds{};
         glm::vec3 fittedMin{0.0f};

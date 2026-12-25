@@ -1413,6 +1413,66 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
         resources->materials.push_back(std::move(material));
     }
 
+    // KHR_texture_transform: pack [material][slot] UV transforms into one bindless storage buffer.
+    // The slot order matches Renderer/Shaders/texture_transform.slang.
+    constexpr std::size_t kUvSlotCount = 13u;
+    std::vector<glm::vec4> uvTransformData(model.materials.size() * kUvSlotCount * 2u);
+    for (std::size_t entry = 0; entry < model.materials.size() * kUvSlotCount; ++entry)
+    {
+        uvTransformData[entry * 2u] = glm::vec4{0.0f, 0.0f, 1.0f, 1.0f};
+        uvTransformData[entry * 2u + 1u] = glm::vec4{1.0f, 0.0f, 0.0f, 0.0f};
+    }
+    bool hasUvTransform = false;
+    const auto storeUvTransform = [&uvTransformData, &hasUvTransform](
+                                      std::size_t materialIndex,
+                                      std::size_t slot,
+                                      const GltfTextureTransform& transform) {
+        const std::size_t base = (materialIndex * kUvSlotCount + slot) * 2u;
+        uvTransformData[base] = glm::vec4{
+            transform.offset.x, transform.offset.y, transform.scale.x, transform.scale.y};
+        uvTransformData[base + 1u] = glm::vec4{
+            std::cos(transform.rotation), std::sin(transform.rotation), 0.0f, 0.0f};
+        if (transform.offset.x != 0.0f || transform.offset.y != 0.0f ||
+            transform.rotation != 0.0f || transform.scale.x != 1.0f ||
+            transform.scale.y != 1.0f)
+        {
+            hasUvTransform = true;
+        }
+    };
+    for (std::size_t materialIndex = 0; materialIndex < model.materials.size(); ++materialIndex)
+    {
+        const GltfMaterial& source = model.materials[materialIndex];
+        storeUvTransform(materialIndex, 0u, source.baseColorTransform);
+        storeUvTransform(materialIndex, 1u, source.metallicRoughnessTransform);
+        storeUvTransform(materialIndex, 2u, source.specularTransform);
+        storeUvTransform(materialIndex, 3u, source.specularColorTransform);
+        storeUvTransform(materialIndex, 4u, source.transmissionTransform);
+        storeUvTransform(materialIndex, 5u, source.thicknessTransform);
+        storeUvTransform(materialIndex, 6u, source.sheenColorTransform);
+        storeUvTransform(materialIndex, 7u, source.sheenRoughnessTransform);
+        storeUvTransform(materialIndex, 8u, source.clearcoatTransform);
+        storeUvTransform(materialIndex, 9u, source.clearcoatRoughnessTransform);
+        storeUvTransform(materialIndex, 10u, source.emissiveTransform);
+        storeUvTransform(materialIndex, 11u, source.diffuseTransmissionTransform);
+        storeUvTransform(materialIndex, 12u, source.diffuseTransmissionColorTransform);
+    }
+    if (hasUvTransform && !uvTransformData.empty())
+    {
+        const std::uint64_t transformBytes = uvTransformData.size() * sizeof(glm::vec4);
+        resources->uvTransformBuffer = m_device->CreateBuffer(
+            rhi::BufferDesc{transformBytes, rhi::BufferUsage::Storage, false},
+            uvTransformData.data(),
+            transformBytes);
+        if (resources->uvTransformBuffer != nullptr)
+        {
+            resources->uvTransformBufferIndex = AllocateBindlessBuffer();
+            m_bindlessSet->BindStorageBuffer(
+                2,
+                *resources->uvTransformBuffer,
+                resources->uvTransformBufferIndex);
+        }
+    }
+
     const bool rayTracingSupported = m_device->IsRayTracingSupported();
     const bool meshShaderSupported = m_device->IsMeshShaderSupported();
     struct FlatPrimitive
@@ -1717,6 +1777,13 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
             item.subsurfaceTextureIndices = glm::uvec4{whiteIndex, whiteIndex, 0u, 0u};
             item.subsurfaceSamplerIndices =
                 glm::uvec4{defaultSamplerIndex, defaultSamplerIndex, 0u, 0u};
+            item.uvTransform = glm::uvec4{
+                resources->uvTransformBufferIndex,
+                primitive.materialIndex >= 0
+                    ? static_cast<std::uint32_t>(primitive.materialIndex)
+                    : 0u,
+                0u,
+                0u};
 
             if (primitive.materialIndex >= 0 &&
                 primitive.materialIndex < static_cast<int>(resources->materials.size()))
@@ -3439,6 +3506,7 @@ void DeferredRenderer::UpdateObjectData(std::uint32_t frameIndex)
         objectData[index].subsurface = item.subsurface;
         objectData[index].subsurfaceTextureIndices = item.subsurfaceTextureIndices;
         objectData[index].subsurfaceSamplerIndices = item.subsurfaceSamplerIndices;
+        objectData[index].uvTransform = item.uvTransform;
         objectData[index].skinning = glm::uvec4{
             item.jointOffset,
             item.previousJointOffset,
@@ -3493,6 +3561,7 @@ void DeferredRenderer::UpdateObjectData(std::uint32_t frameIndex)
         grass.emissiveSamplerIndices = glm::uvec4{samplerIndex, 0u, 0u, 0u};
         grass.subsurfaceTextureIndices = glm::uvec4{whiteIndex, whiteIndex, 0u, 0u};
         grass.subsurfaceSamplerIndices = glm::uvec4{samplerIndex, samplerIndex, 0u, 0u};
+        grass.uvTransform = glm::uvec4{0xFFFFFFFFu, 0u, 0u, 0u};
         m_grassObjectIndex = static_cast<std::uint32_t>(objectData.size());
         objectData.push_back(grass);
     }
@@ -3668,6 +3737,7 @@ void DeferredRenderer::BuildAccelerationStructures(rhi::CommandList& commandList
         geometry.subsurface = item.subsurface;
         geometry.subsurfaceTextureIndices = item.subsurfaceTextureIndices;
         geometry.subsurfaceSamplerIndices = item.subsurfaceSamplerIndices;
+        geometry.uvTransform = item.uvTransform;
         m_geometryData.push_back(geometry);
     };
 
@@ -6949,6 +7019,7 @@ bool DeferredRenderer::CreateScene()
     ground.clearcoatTextureIndices = glm::uvec4{whiteIndex, whiteIndex, 0u, 0u};
     ground.clearcoatSamplerIndices =
         glm::uvec4{defaultSamplerIndex, defaultSamplerIndex, 0u, 0u};
+    ground.uvTransform = glm::uvec4{0xFFFFFFFFu, 0u, 0u, 0u};
     ground.emissive = glm::vec4{0.0f};
     ground.emissiveTextureIndices = glm::uvec4{whiteIndex, 0u, 0u, 0u};
     ground.emissiveSamplerIndices = glm::uvec4{defaultSamplerIndex, 0u, 0u, 0u};

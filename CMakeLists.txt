@@ -22,6 +22,7 @@ option(MRE_ENABLE_TRACY "Enable Tracy profiler instrumentation" OFF)
 
 find_package(Vulkan REQUIRED)
 find_package(box3d CONFIG REQUIRED)
+find_package(draco CONFIG REQUIRED)
 find_package(glfw3 CONFIG REQUIRED)
 find_package(glm CONFIG REQUIRED)
 find_package(VulkanMemoryAllocator CONFIG REQUIRED)
@@ -215,7 +216,7 @@ else()
     target_link_libraries(mukki_engine PRIVATE ${CMAKE_DL_LIBS})
 endif()
 
-target_link_libraries(mukki_engine PRIVATE nlohmann_json::nlohmann_json unofficial::spirv-reflect box3d::box3d meshoptimizer::meshoptimizer assimp::assimp)
+target_link_libraries(mukki_engine PRIVATE nlohmann_json::nlohmann_json unofficial::spirv-reflect box3d::box3d draco::draco meshoptimizer::meshoptimizer assimp::assimp)
 target_link_libraries(mukki_engine
     PUBLIC
         Vulkan::Vulkan

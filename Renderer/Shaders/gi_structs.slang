@@ -69,6 +69,7 @@ struct GpuGeometryData
     float4 subsurface;            // rgb: diffuseTransmissionColor, a: factor
     uint4 subsurfaceTextureIndices; // x: diffuseTransmissionTexture, y: color texture
     uint4 subsurfaceSamplerIndices;
+    uint4 uvTransform;            // x: bindless UV transform buffer (0xFFFFFFFF = identity), y: material index
 };
 
 struct GpuGiProbe

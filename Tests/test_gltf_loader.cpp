@@ -603,6 +603,109 @@ TEST(GltfLoader, MorphClipsParseWithWeightSamplers)
     EXPECT_GT(model.vertexCount, 0u);
 }
 
+TEST(GltfLoader, LoadsDracoCompressedBoomBox)
+{
+    const std::filesystem::path modelPath =
+        SampleModelsRoot() / "BoomBox/glTF-Draco/BoomBox.gltf";
+    if (!std::filesystem::exists(modelPath))
+    {
+        GTEST_SKIP() << "glTF sample models submodule is not initialized";
+    }
+
+    mukki::GltfModel model{};
+    ASSERT_TRUE(mukki::LoadModel(modelPath, model));
+    EXPECT_GT(model.vertexCount, 3000u);
+    EXPECT_GT(model.triangleCount, 5000u);
+    ASSERT_FALSE(model.materials.empty());
+    const glm::vec3 size = model.maxBounds - model.minBounds;
+    EXPECT_GT(size.x, 0.0f);
+    EXPECT_GT(size.y, 0.0f);
+    EXPECT_GT(size.z, 0.0f);
+
+    // The Draco stream decodes to the same mesh as the uncompressed sample.
+    const std::filesystem::path plainPath =
+        SampleModelsRoot() / "BoomBox/glTF/BoomBox.gltf";
+    if (std::filesystem::exists(plainPath))
+    {
+        mukki::GltfModel plain{};
+        ASSERT_TRUE(mukki::LoadModel(plainPath, plain));
+        EXPECT_EQ(model.vertexCount, plain.vertexCount);
+        EXPECT_EQ(model.triangleCount, plain.triangleCount);
+    }
+}
+
+TEST(GltfLoader, LoadsMeshoptCompressedBrainStem)
+{
+    const std::filesystem::path modelPath =
+        SampleModelsRoot() / "BrainStem/glTF-Meshopt/BrainStem.gltf";
+    if (!std::filesystem::exists(modelPath))
+    {
+        GTEST_SKIP() << "glTF sample models submodule is not initialized";
+    }
+
+    mukki::GltfModel model{};
+    ASSERT_TRUE(mukki::LoadModel(modelPath, model));
+    EXPECT_GT(model.vertexCount, 10000u);
+    EXPECT_GT(model.triangleCount, 10000u);
+    ASSERT_FALSE(model.materials.empty());
+    // Decoded quantized geometry keeps finite, non-degenerate bounds.
+    const glm::vec3 size = model.maxBounds - model.minBounds;
+    EXPECT_GT(size.x, 0.0f);
+    EXPECT_GT(size.y, 0.0f);
+    EXPECT_GT(size.z, 0.0f);
+}
+
+TEST(GltfLoader, LoadsQuantizedDuckWithTextureTransform)
+{
+    const std::filesystem::path modelPath =
+        SampleModelsRoot() / "Duck/glTF-Quantized/Duck.gltf";
+    if (!std::filesystem::exists(modelPath))
+    {
+        GTEST_SKIP() << "glTF sample models submodule is not initialized";
+    }
+
+    mukki::GltfModel model{};
+    ASSERT_TRUE(mukki::LoadModel(modelPath, model));
+    EXPECT_GT(model.vertexCount, 1000u);
+    EXPECT_GT(model.triangleCount, 1000u);
+    ASSERT_FALSE(model.materials.empty());
+    // KHR_mesh_quantization stores positions as normalized bytes; the decoded bounds must be the
+    // scaled [-1, 1] range of the normalized accessor rather than raw integer values.
+    const glm::vec3 size = model.maxBounds - model.minBounds;
+    EXPECT_LT(size.x, 100.0f);
+    EXPECT_GT(size.x, 0.1f);
+    // KHR_texture_transform on the base color texture.
+    const mukki::GltfTextureTransform& transform = model.materials[0].baseColorTransform;
+    EXPECT_NEAR(transform.offset.x, 0.026409f, 1.0e-4f);
+    EXPECT_NEAR(transform.offset.y, 0.019963f, 1.0e-4f);
+    EXPECT_NEAR(transform.scale.x, 0.000233684f, 1.0e-6f);
+    EXPECT_NEAR(transform.scale.y, 0.000234450f, 1.0e-6f);
+}
+
+TEST(GltfLoader, ParsesTextureTransformMaterials)
+{
+    const std::filesystem::path modelPath =
+        SampleModelsRoot() / "TextureTransformTest/glTF/TextureTransformTest.gltf";
+    if (!std::filesystem::exists(modelPath))
+    {
+        GTEST_SKIP() << "glTF sample models submodule is not initialized";
+    }
+
+    mukki::GltfModel model{};
+    ASSERT_TRUE(mukki::LoadModel(modelPath, model));
+    ASSERT_GE(model.materials.size(), 6u);
+    EXPECT_NEAR(model.materials[0].baseColorTransform.offset.x, 0.5f, 1.0e-4f);
+    EXPECT_NEAR(model.materials[0].baseColorTransform.offset.y, 0.0f, 1.0e-4f);
+    EXPECT_NEAR(model.materials[3].baseColorTransform.rotation, 0.39269908f, 1.0e-4f);
+    EXPECT_NEAR(model.materials[4].baseColorTransform.scale.x, 1.5f, 1.0e-4f);
+    const mukki::GltfTextureTransform& all = model.materials[5].baseColorTransform;
+    EXPECT_NEAR(all.offset.x, -0.2f, 1.0e-4f);
+    EXPECT_NEAR(all.offset.y, -0.1f, 1.0e-4f);
+    EXPECT_NEAR(all.rotation, 0.3f, 1.0e-4f);
+    EXPECT_NEAR(all.scale.x, 1.5f, 1.0e-4f);
+    EXPECT_NEAR(all.scale.y, 1.5f, 1.0e-4f);
+}
+
 // Writes a two-node glTF: a translated "Container" parent with a mesh child "Keep" and a mesh
 // sibling "Drop". Returns the .gltf path.
 std::filesystem::path WriteFilterTestGltf(const std::filesystem::path& directory)
