@@ -673,3 +673,10 @@ in-memory edits to `<exe>\scenes\<name>.mres`, and `Save JSON` dumps them back t
 - `Sandbox/` - sandbox executable and `Scenes/demo.scene.json`
 
 `Renderer/DX12/`, a render graph and KTX2 textures are planned.
+
+## Proposed architecture
+
+The proposed ECS, engine/game separation, editor and runtime executables are described in
+[ECS/readme.md](ECS/readme.md). Phase 0 is implemented: the `mukki_ecs` target skeleton, ECS test
+wiring and the layer include-boundary check are in the build; the ECS core and executable split are
+still planned.
