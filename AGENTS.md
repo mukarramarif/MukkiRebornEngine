@@ -53,7 +53,18 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   `gbuffer.frag`, `lighting.frag`, `transparent.frag` and GI `LoadSurface` via a per-material
   bindless UV transform SSBO (`texture_transform.slang`, slots 0-12; `GpuObjectData`/
   `GpuGeometryData::uvTransform` holds the buffer slot and material index, 0xFFFFFFFF = identity);
-  only TEXCOORD_0 is loaded (a warning is logged when an asset selects another set). The
+  only TEXCOORD_0 is loaded (a warning is logged when an asset selects another set).
+  `KHR_materials_pbrSpecularGlossiness` is converted into the metallic-roughness work-flow at load
+  (diffuse -> base color, specular color pre-divided by the ior dielectric F0 so the G-buffer
+  recovers it, glossiness -> roughness) with a derived roughness/metalness image appended per
+  specular-glossiness texture (`.g = 1 - alpha`, `.b = 0`). `KHR_lights_punctual` is parsed by
+  tinygltf into `GltfModel::lights` (node world transform applied, local -Z direction, range
+  scaled by the node scale); `DeferredRenderer` transforms the fixtures with the model fit and
+  instance transform, drops zero-intensity lights, appends them to scene lights in `LoadScene`
+  and exposes the standalone model's lights through `GetModelLights()` for the sandbox to merge
+  into its rig. Images stb_image cannot identify (for example an `.dds` listed next to an `.png`)
+  are skipped by a custom tinygltf image loader instead of failing the load; textures referencing
+  them stay unbound. The
   assimp path bakes CUBICSPLINE to linear keys, fills animated nodes' TRS keys with rest values so
   constant rest-pose channels are filtered, converts Z-up sources (3ds Max FBX) to Y-up, skips
   meshes with no faces (FBX helper/locator geometry) and remaps mesh indices, falls back to

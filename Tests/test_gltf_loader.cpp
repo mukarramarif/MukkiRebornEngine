@@ -1144,4 +1144,226 @@ TEST(GltfLoader, ResolvesLegacyDiffuseTexture)
     }
 }
 
+// Writes the shared one-triangle buffer used by the synthetic extension tests: 3 float3 positions
+// followed by 3 uint32 indices (48 bytes).
+void WriteMinimalTriangleBin(const std::filesystem::path& directory)
+{
+    std::error_code createError{};
+    std::filesystem::create_directories(directory, createError);
+    const std::filesystem::path binPath = directory / "minimal.bin";
+    std::ofstream stream{binPath, std::ios::binary | std::ios::trunc};
+    const float positions[9] = {0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
+    const std::uint32_t indices[3] = {0u, 1u, 2u};
+    stream.write(reinterpret_cast<const char*>(positions), sizeof(positions));
+    stream.write(reinterpret_cast<const char*>(indices), sizeof(indices));
+}
+
+// The shared geometry arrays for the synthetic single-triangle glTF documents below.
+const char* kMinimalGeometryJson =
+    R"("buffers":[{"uri":"minimal.bin","byteLength":48}],
+       "bufferViews":[
+         {"buffer":0,"byteOffset":0,"byteLength":36},
+         {"buffer":0,"byteOffset":36,"byteLength":12}],
+       "accessors":[
+         {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3",
+          "min":[0.0,0.0,0.0],"max":[1.0,0.0,1.0]},
+         {"bufferView":1,"componentType":5125,"count":3,"type":"SCALAR"}]
+    )";
+
+TEST(GltfLoader, ConvertsPbrSpecularGlossinessMaterials)
+{
+    const std::filesystem::path directory =
+        std::filesystem::temp_directory_path() / "mukki_gltf_specgloss_test";
+    WriteMinimalTriangleBin(directory);
+    const std::filesystem::path gltfPath = directory / "specgloss.gltf";
+    const std::string json =
+        std::string{"{\"asset\":{\"version\":\"2.0\"},"} +
+        "\"extensionsUsed\":[\"KHR_materials_pbrSpecularGlossiness\"]," +
+        kMinimalGeometryJson + "," +
+        R"("materials":[{"pbrMetallicRoughness":{"metallicFactor":1.0,"roughnessFactor":0.2},
+          "extensions":{"KHR_materials_pbrSpecularGlossiness":{
+            "diffuseFactor":[0.8,0.6,0.4,0.9],
+            "specularFactor":[0.5,0.25,0.1],
+            "glossinessFactor":0.25}}}],
+          "meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1,"material":0}]}],
+          "nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}],"scene":0})";
+    {
+        std::ofstream stream{gltfPath, std::ios::trunc};
+        stream << json;
+    }
+
+    mukki::GltfModel model{};
+    ASSERT_TRUE(mukki::LoadModel(gltfPath, model));
+    ASSERT_EQ(model.materials.size(), 1u);
+    const mukki::GltfMaterial& material = model.materials[0];
+    EXPECT_TRUE(material.specularGlossiness);
+    EXPECT_FLOAT_EQ(material.baseColorFactor.r, 0.8f);
+    EXPECT_FLOAT_EQ(material.baseColorFactor.g, 0.6f);
+    EXPECT_FLOAT_EQ(material.baseColorFactor.b, 0.4f);
+    EXPECT_FLOAT_EQ(material.baseColorFactor.a, 0.9f);
+    EXPECT_FLOAT_EQ(material.metallicFactor, 0.0f);
+    EXPECT_FLOAT_EQ(material.roughnessFactor, 0.75f);
+    // The specular color is pre-divided by the ior-1.5 dielectric F0 (0.04) so the G-buffer
+    // recovers the authored F0.
+    EXPECT_FLOAT_EQ(material.specularFactor, 1.0f);
+    EXPECT_NEAR(material.specularColorFactor.r, 12.5f, 1.0e-3f);
+    EXPECT_NEAR(material.specularColorFactor.g, 6.25f, 1.0e-3f);
+    EXPECT_NEAR(material.specularColorFactor.b, 2.5f, 1.0e-3f);
+    EXPECT_EQ(material.metallicRoughnessTexture, -1);
+    EXPECT_EQ(material.baseColorTexture, -1);
+
+    std::error_code removeError{};
+    std::filesystem::remove_all(directory, removeError);
+}
+
+TEST(GltfLoader, DerivesRoughnessTextureFromSpecularGlossiness)
+{
+    const std::filesystem::path directory =
+        std::filesystem::temp_directory_path() / "mukki_gltf_specgloss_texture_test";
+    WriteMinimalTriangleBin(directory);
+    const std::filesystem::path gltfPath = directory / "specgloss_textured.gltf";
+    // 1x1 RGBA PNG with pixel (0x30, 0x20, 0x10, 0x80): glossiness 0x80 in alpha.
+    const std::string pngUri =
+        "data:image/png;base64,"
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMwUBBoAAABxQDhJHXPcAAAAABJRU5ErkJggg==";
+    const std::string json =
+        std::string{"{\"asset\":{\"version\":\"2.0\"},"} +
+        "\"extensionsUsed\":[\"KHR_materials_pbrSpecularGlossiness\",\"KHR_texture_transform\"]," +
+        kMinimalGeometryJson + "," +
+        "\"images\":[{\"uri\":\"" + pngUri + "\"}]," +
+        "\"textures\":[{\"source\":0}]," +
+        R"("materials":[{"extensions":{"KHR_materials_pbrSpecularGlossiness":{
+            "diffuseTexture":{"index":0,"extensions":{"KHR_texture_transform":{
+              "offset":[0.1,0.2],"scale":[2.0,3.0]}}},
+            "specularFactor":[0.2,0.2,0.2],
+            "glossinessFactor":0.5,
+            "specularGlossinessTexture":{"index":0,"extensions":{"KHR_texture_transform":{
+              "offset":[0.3,0.4],"rotation":0.5,"scale":[4.0,5.0]}}}}}}],
+          "meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1,"material":0}]}],
+          "nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}],"scene":0})";
+    {
+        std::ofstream stream{gltfPath, std::ios::trunc};
+        stream << json;
+    }
+
+    mukki::GltfModel model{};
+    ASSERT_TRUE(mukki::LoadModel(gltfPath, model));
+    ASSERT_EQ(model.materials.size(), 1u);
+    const mukki::GltfMaterial& material = model.materials[0];
+    EXPECT_TRUE(material.specularGlossiness);
+    EXPECT_EQ(material.baseColorTexture, 0);
+    EXPECT_EQ(material.specularColorTexture, 0);
+    EXPECT_NEAR(material.baseColorTransform.offset.x, 0.1f, 1.0e-4f);
+    EXPECT_NEAR(material.baseColorTransform.offset.y, 0.2f, 1.0e-4f);
+    EXPECT_NEAR(material.baseColorTransform.scale.x, 2.0f, 1.0e-4f);
+    EXPECT_NEAR(material.baseColorTransform.scale.y, 3.0f, 1.0e-4f);
+    EXPECT_NEAR(material.specularColorTransform.offset.x, 0.3f, 1.0e-4f);
+    EXPECT_NEAR(material.specularColorTransform.offset.y, 0.4f, 1.0e-4f);
+    EXPECT_NEAR(material.specularColorTransform.rotation, 0.5f, 1.0e-4f);
+    EXPECT_NEAR(material.specularColorTransform.scale.x, 4.0f, 1.0e-4f);
+    EXPECT_NEAR(material.specularColorTransform.scale.y, 5.0f, 1.0e-4f);
+
+    // The derived roughness/metalness texture is appended after the authored texture.
+    ASSERT_EQ(model.images.size(), 2u);
+    ASSERT_EQ(model.textures.size(), 2u);
+    EXPECT_EQ(model.materials[0].metallicRoughnessTexture, 1);
+    EXPECT_NEAR(material.metallicRoughnessTransform.offset.x, 0.3f, 1.0e-4f);
+    EXPECT_NEAR(material.metallicRoughnessTransform.rotation, 0.5f, 1.0e-4f);
+    const int derivedImageIndex = model.textures[1].imageIndex;
+    ASSERT_GE(derivedImageIndex, 0);
+    ASSERT_LT(derivedImageIndex, static_cast<int>(model.images.size()));
+    const mukki::GltfImage& derived = model.images[static_cast<std::size_t>(derivedImageIndex)];
+    ASSERT_EQ(derived.width, 1u);
+    ASSERT_EQ(derived.height, 1u);
+    ASSERT_EQ(derived.pixels.size(), 4u);
+    // Roughness = 1 - glossiness (0xFF - 0x80 = 0x7F), metalness = 0.
+    EXPECT_EQ(derived.pixels[0], 0u);
+    EXPECT_EQ(derived.pixels[1], 127u);
+    EXPECT_EQ(derived.pixels[2], 0u);
+    EXPECT_EQ(derived.pixels[3], 255u);
+    // The original specular color image is left intact for specularColorTexture sampling.
+    const mukki::GltfImage& original = model.images[0];
+    ASSERT_EQ(original.pixels.size(), 4u);
+    EXPECT_EQ(original.pixels[0], 0x30u);
+    EXPECT_EQ(original.pixels[1], 0x20u);
+    EXPECT_EQ(original.pixels[2], 0x10u);
+    EXPECT_EQ(original.pixels[3], 0x80u);
+
+    std::error_code removeError{};
+    std::filesystem::remove_all(directory, removeError);
+}
+
+TEST(GltfLoader, ParsesPunctualLights)
+{
+    const std::filesystem::path directory =
+        std::filesystem::temp_directory_path() / "mukki_gltf_lights_test";
+    WriteMinimalTriangleBin(directory);
+    const std::filesystem::path gltfPath = directory / "lights.gltf";
+    const std::string json =
+        std::string{"{\"asset\":{\"version\":\"2.0\"},"} +
+        "\"extensionsUsed\":[\"KHR_lights_punctual\"]," +
+        kMinimalGeometryJson + "," +
+        R"("extensions":{"KHR_lights_punctual":{"lights":[
+            {"type":"directional","intensity":0.0,"name":"Sun"},
+            {"type":"point","color":[10.0,2.0,3.0],"intensity":2.5,"range":7.5,"name":"Bulb"},
+            {"type":"spot","color":[1.0,0.5,0.25],"intensity":1.0,"range":12.0,
+             "spot":{"innerConeAngle":0.2,"outerConeAngle":0.6},"name":"Spot"}]}},
+          "meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}],
+          "nodes":[
+            {"name":"SunNode","translation":[1.0,2.0,3.0],
+             "rotation":[0.0,0.70710678,0.0,0.70710678],
+             "extensions":{"KHR_lights_punctual":{"light":0}}},
+            {"name":"BulbNode","translation":[4.0,5.0,6.0],"scale":[2.0,2.0,2.0],
+             "extensions":{"KHR_lights_punctual":{"light":1}}},
+            {"name":"SpotNode","mesh":0,"translation":[-1.0,-2.0,-3.0],
+             "extensions":{"KHR_lights_punctual":{"light":2}}}],
+          "scenes":[{"nodes":[0,1,2]}],"scene":0})";
+    {
+        std::ofstream stream{gltfPath, std::ios::trunc};
+        stream << json;
+    }
+
+    mukki::GltfModel model{};
+    ASSERT_TRUE(mukki::LoadModel(gltfPath, model));
+    ASSERT_EQ(model.lights.size(), 3u);
+
+    const mukki::GltfLight& sun = model.lights[0];
+    EXPECT_EQ(sun.type, mukki::GltfLightType::Directional);
+    EXPECT_EQ(sun.name, "Sun");
+    EXPECT_NEAR(sun.position.x, 1.0f, 1.0e-4f);
+    EXPECT_NEAR(sun.position.y, 2.0f, 1.0e-4f);
+    EXPECT_NEAR(sun.position.z, 3.0f, 1.0e-4f);
+    // A +90 degree Y rotation turns the local -Z light direction toward -X.
+    EXPECT_NEAR(sun.direction.x, -1.0f, 1.0e-4f);
+    EXPECT_NEAR(sun.direction.y, 0.0f, 1.0e-4f);
+    EXPECT_NEAR(sun.direction.z, 0.0f, 1.0e-4f);
+    EXPECT_FLOAT_EQ(sun.intensity, 0.0f);
+    EXPECT_FLOAT_EQ(sun.color.r, 1.0f);
+
+    const mukki::GltfLight& bulb = model.lights[1];
+    EXPECT_EQ(bulb.type, mukki::GltfLightType::Point);
+    EXPECT_EQ(bulb.name, "Bulb");
+    EXPECT_NEAR(bulb.position.x, 4.0f, 1.0e-4f);
+    EXPECT_NEAR(bulb.position.y, 5.0f, 1.0e-4f);
+    EXPECT_NEAR(bulb.position.z, 6.0f, 1.0e-4f);
+    EXPECT_FLOAT_EQ(bulb.color.r, 10.0f);
+    EXPECT_FLOAT_EQ(bulb.color.g, 2.0f);
+    EXPECT_FLOAT_EQ(bulb.color.b, 3.0f);
+    EXPECT_FLOAT_EQ(bulb.intensity, 2.5f);
+    // The node's 2x scale scales the influence range.
+    EXPECT_FLOAT_EQ(bulb.range, 15.0f);
+
+    const mukki::GltfLight& spot = model.lights[2];
+    EXPECT_EQ(spot.type, mukki::GltfLightType::Spot);
+    EXPECT_NEAR(spot.position.x, -1.0f, 1.0e-4f);
+    EXPECT_NEAR(spot.position.y, -2.0f, 1.0e-4f);
+    EXPECT_NEAR(spot.position.z, -3.0f, 1.0e-4f);
+    EXPECT_NEAR(spot.innerConeAngle, 0.2f, 1.0e-4f);
+    EXPECT_NEAR(spot.outerConeAngle, 0.6f, 1.0e-4f);
+    EXPECT_NEAR(spot.direction.z, -1.0f, 1.0e-4f);
+
+    std::error_code removeError{};
+    std::filesystem::remove_all(directory, removeError);
+}
+
 } // namespace

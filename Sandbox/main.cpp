@@ -489,7 +489,10 @@ protected:
             m_renderer->RequestModelLoad(path);
         }
 
-        m_renderer->PollModelLoad();
+        if (m_renderer->PollModelLoad())
+        {
+            ApplyImportedModelLights();
+        }
         ApplySceneProbes();
 
         mukki::FrameView view{};
@@ -1060,6 +1063,31 @@ private:
             lights.push_back(sceneLight.light);
         }
         m_renderer->SetLights(lights);
+    }
+
+    // Imports KHR_lights_punctual fixtures from a standalone glTF model into the scene light list
+    // (replacing fixtures from an earlier model load) and pushes the result to the renderer.
+    void ApplyImportedModelLights()
+    {
+        const std::vector<mukki::Light>& imported = m_renderer->GetModelLights();
+        if (imported.empty())
+        {
+            return;
+        }
+        const auto isImported = [](const mukki::SceneLight& light) {
+            return light.name.rfind("glTF light ", 0) == 0;
+        };
+        m_scene.lights.erase(
+            std::remove_if(m_scene.lights.begin(), m_scene.lights.end(), isImported),
+            m_scene.lights.end());
+        for (std::size_t index = 0; index < imported.size(); ++index)
+        {
+            mukki::SceneLight sceneLight{};
+            sceneLight.name = "glTF light " + std::to_string(index);
+            sceneLight.light = imported[index];
+            m_scene.lights.push_back(sceneLight);
+        }
+        ApplySceneLights();
     }
 
     void ApplySceneProbes()

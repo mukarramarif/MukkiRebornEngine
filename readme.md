@@ -21,22 +21,8 @@ shaders and an ImGui docking UI. Rewrite of an older Vulkan renderer into a prop
 
 ## Setup
 
-Set `VCPKG_ROOT` once so the CMake presets can find the vcpkg toolchain:
-
-```powershell
-# Windows (persistent, restart your terminal afterwards)
-[Environment]::SetEnvironmentVariable('VCPKG_ROOT', 'C:\path\to\vcpkg', 'User')
-```
-
-```sh
-# Linux
-echo 'export VCPKG_ROOT=$HOME/vcpkg' >> ~/.bashrc
-```
-
 Dependencies are declared in `vcpkg.json` and installed automatically in manifest mode on the first
-configure into `build/<preset>/vcpkg_installed`. That first configure can take several minutes while
-vcpkg builds the dependencies. Model import uses `assimp`; its transitive dependency `kubazip` has a
-stale GitHub tarball hash, so `overlay-ports/kubazip` pins the corrected hash.
+configure into `build/<preset>/vcpkg_installed`.
 
 Sample assets live in two submodules (about 1.7 GB and 12 MB, cloned shallow):
 
@@ -44,13 +30,6 @@ Sample assets live in two submodules (about 1.7 GB and 12 MB, cloned shallow):
 git clone --recurse-submodules <repository-url>
 # or, in an existing checkout
 git submodule update --init --depth 1
-```
-
-`ThirdParty/glTF-Sample-Assets` uses a sparse checkout (only
-`Models/DiffuseTransmissionPlant`) to keep the download small; after initializing it run:
-
-```sh
-git -C ThirdParty/glTF-Sample-Assets sparse-checkout set Models/DiffuseTransmissionPlant
 ```
 
 Without the submodules the engine still builds and tests pass, but the demo scenes cannot load their

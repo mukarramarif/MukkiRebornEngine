@@ -58,6 +58,55 @@ float MaximumScale(const glm::mat4& transform)
          glm::length(glm::vec3{transform[2]})});
 }
 
+// Converts KHR_lights_punctual fixtures in fitted model space into engine lights under
+// `transform`. Lights with zero intensity are dropped; only directional lights receive shadow
+// slots (a scene can carry dozens of imported point fixtures).
+std::vector<Light> ConvertGltfLights(
+    const std::vector<GltfLight>& modelLights,
+    const glm::mat4& transform,
+    bool directionalShadows)
+{
+    std::vector<Light> lights{};
+    lights.reserve(modelLights.size());
+    const float scale = MaximumScale(transform);
+    for (const GltfLight& source : modelLights)
+    {
+        if (!(source.intensity > 0.0f))
+        {
+            continue;
+        }
+
+        Light light{};
+        switch (source.type)
+        {
+        case GltfLightType::Directional:
+            light.type = LightType::Directional;
+            break;
+        case GltfLightType::Spot:
+            light.type = LightType::Spot;
+            break;
+        case GltfLightType::Point:
+        default:
+            light.type = LightType::Point;
+            break;
+        }
+        light.position = glm::vec3{transform * glm::vec4{source.position, 1.0f}};
+        const glm::vec3 direction = glm::vec3{transform * glm::vec4{source.direction, 0.0f}};
+        const float directionLength = glm::length(direction);
+        light.direction = directionLength > 1.0e-6f ? direction / directionLength
+                                                    : glm::vec3{0.0f, -1.0f, 0.0f};
+        light.color = source.color;
+        light.intensity = source.intensity;
+        // glTF range 0 means unlimited; the clustered renderer needs a finite cutoff.
+        light.range = (source.range > 0.0f ? source.range : 10.0f) * scale;
+        light.innerConeAngle = source.innerConeAngle;
+        light.outerConeAngle = source.outerConeAngle;
+        light.castShadows = directionalShadows && light.type == LightType::Directional;
+        lights.push_back(light);
+    }
+    return lights;
+}
+
 
 constexpr Vertex kPlaneVertices[] = {
     {{-10.0f, 0.0f, -10.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f}},
@@ -775,6 +824,10 @@ bool DeferredRenderer::LoadModel(const std::filesystem::path& path)
     }
 
     AddModelInstance(*modelIndex, glm::mat4{1.0f});
+    m_modelLights = ConvertGltfLights(
+        m_models[*modelIndex]->lights,
+        glm::scale(glm::mat4{1.0f}, glm::vec3{m_modelScale}),
+        true);
     return true;
 }
 
@@ -1042,6 +1095,22 @@ bool DeferredRenderer::LoadScene(const SceneDescription& scene)
     {
         lights.push_back(sceneLight.light);
     }
+    // KHR_lights_punctual fixtures from the object models follow each object's transform and the
+    // model fit, matching the geometry placement.
+    const glm::mat4 modelScale = glm::scale(glm::mat4{1.0f}, glm::vec3{m_modelScale});
+    for (std::size_t index = 0; index < scene.objects.size(); ++index)
+    {
+        const ModelResources& model = *m_models[modelIndices[index]];
+        if (model.lights.empty())
+        {
+            continue;
+        }
+        const std::vector<Light> imported = ConvertGltfLights(
+            model.lights,
+            modelScale * BuildObjectTransform(scene.objects[index]),
+            true);
+        lights.insert(lights.end(), imported.begin(), imported.end());
+    }
     SetLights(lights);
 
     for (std::size_t index = 0; index < scene.objects.size(); ++index)
@@ -1138,7 +1207,7 @@ bool DeferredRenderer::LoadScene(const SceneDescription& scene)
         "Loaded scene '{}' ({} objects, {} lights, {} vertices)",
         scene.name,
         scene.objects.size(),
-        scene.lights.size(),
+        lights.size(),
         m_modelVertexCount);
     return true;
 }
@@ -1182,6 +1251,10 @@ bool DeferredRenderer::PollModelLoad()
     }
 
     AddModelInstance(*modelIndex, glm::mat4{1.0f});
+    m_modelLights = ConvertGltfLights(
+        m_models[*modelIndex]->lights,
+        glm::scale(glm::mat4{1.0f}, glm::vec3{m_modelScale}),
+        true);
     return true;
 }
 
@@ -1244,6 +1317,23 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
     }
 
     resources->fitMatrix = fit;
+    // KHR_lights_punctual fixtures travel with the model through the fit transform; the instance
+    // transform is applied when the lights are placed in the world.
+    const float fitScale = MaximumScale(fit);
+    resources->lights.reserve(model.lights.size());
+    for (const GltfLight& source : model.lights)
+    {
+        GltfLight light = source;
+        light.position = glm::vec3{fit * glm::vec4{source.position, 1.0f}};
+        const glm::vec3 direction = glm::vec3{fit * glm::vec4{source.direction, 0.0f}};
+        const float directionLength = glm::length(direction);
+        if (directionLength > 1.0e-6f)
+        {
+            light.direction = direction / directionLength;
+        }
+        light.range *= fitScale;
+        resources->lights.push_back(std::move(light));
+    }
     resources->fittedBounds.center = (fittedMin + fittedMax) * 0.5f;
     resources->fittedBounds.radius = glm::length(fittedMax - fittedMin) * 0.5f;
     resources->fittedMin = glm::min(fittedMin, fittedMax);
@@ -2961,6 +3051,7 @@ void DeferredRenderer::ClearModels()
 {
     m_modelCache.clear();
     m_models.clear();
+    m_modelLights.clear();
     m_sceneTerrain.reset();
     m_sceneDecorations.reset();
     m_terrainChunks.clear();

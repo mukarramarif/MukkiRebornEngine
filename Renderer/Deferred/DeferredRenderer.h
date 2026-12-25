@@ -447,6 +447,11 @@ public:
     bool PollModelLoad();
     void UnloadModel();
 
+    // KHR_lights_punctual fixtures imported from the standalone model, in world space. Scene
+    // loads apply their model lights directly to the light list; standalone callers can merge
+    // these into their own light rig after PollModelLoad() reports completion.
+    [[nodiscard]] const std::vector<Light>& GetModelLights() const { return m_modelLights; }
+
     // Uploads an in-memory model that is already authored in world units (procedurally generated
     // terrain), without the automatic fit-and-centre normalization applied to glTF files. Replaces
     // the current models and instances; lights and the ground plane are kept.
@@ -684,6 +689,8 @@ private:
         std::uint64_t triangleCount = 0;
         // Model fitting transform (bounds centering + uniform scale) applied to node transforms.
         glm::mat4 fitMatrix{1.0f};
+        // KHR_lights_punctual fixtures in fitted model space (instance transform not yet applied).
+        std::vector<GltfLight> lights{};
         // Shared immutable animation data; null for models without skins or clips.
         std::shared_ptr<AnimationData> animationData{};
         // Chunked terrain annotation (empty for glTF assets). `terrainLod` drives the runtime LOD
@@ -1365,6 +1372,7 @@ private:
     ShadowSettings m_shadowSettings{};
     ClusterGrid m_clusterGrid{};
     std::string m_modelName{};
+    std::vector<Light> m_modelLights{};
     std::uint64_t m_modelVertexCount = 0;
     std::uint64_t m_modelTriangleCount = 0;
     float m_modelScale = 1.0f;

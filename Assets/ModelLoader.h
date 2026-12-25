@@ -122,6 +122,10 @@ struct GltfMaterial
     int clearcoatTexture = -1;
     int clearcoatRoughnessTexture = -1;
     int clearcoatNormalTexture = -1;
+    // KHR_materials_pbrSpecularGlossiness: the material data above holds the converted values
+    // (diffuse -> base color, specular color -> specular F0, glossiness -> roughness with a derived
+    // metallic-roughness image). The flag records the source work-flow.
+    bool specularGlossiness = false;
     // Emissive. `emissiveFactor` is already scaled by KHR_materials_emissive_strength.
     glm::vec3 emissiveFactor{0.0f};
     int emissiveTexture = -1;
@@ -147,6 +151,28 @@ struct GltfImage
     std::uint32_t width = 0;
     std::uint32_t height = 0;
     std::vector<std::uint8_t> pixels{};
+};
+
+// KHR_lights_punctual light in model space (node world transform already applied). Direction is
+// the direction the light points toward (glTF local -Z rotated by the node transform).
+enum class GltfLightType : std::uint8_t
+{
+    Directional = 0,
+    Point,
+    Spot,
+};
+
+struct GltfLight
+{
+    std::string name{};
+    GltfLightType type = GltfLightType::Point;
+    glm::vec3 position{0.0f};
+    glm::vec3 direction{0.0f, 0.0f, -1.0f};
+    glm::vec3 color{1.0f};
+    float intensity = 1.0f;
+    float range = 0.0f; // metres; 0 = unlimited
+    float innerConeAngle = 0.0f;         // radians
+    float outerConeAngle = 0.7853981634f; // radians (pi / 4 default)
 };
 
 struct GltfNode
@@ -229,6 +255,7 @@ struct GltfModel
     std::vector<GltfNode> nodes{};
     std::vector<GltfSkin> skins{};
     std::vector<GltfAnimation> animations{};
+    std::vector<GltfLight> lights{};
     std::vector<int> rootNodes{};
     glm::vec3 minBounds{0.0f};
     glm::vec3 maxBounds{0.0f};

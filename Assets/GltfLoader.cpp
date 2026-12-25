@@ -28,6 +28,7 @@
 
 #include <glm/common.hpp>
 #include <glm/ext/matrix_transform.hpp>
+#include <glm/geometric.hpp>
 #include <glm/gtc/matrix_inverse.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <glm/gtc/type_ptr.hpp>
@@ -1859,6 +1860,46 @@ bool LoadModelWithTinyGltf(
     }
 
     tinygltf::TinyGLTF context;
+    // Some exporters list alternative encodings (for example .dds next to .png) in the images
+    // array. Skip images stb_image cannot identify instead of failing the whole load; textures
+    // that reference them are simply unbound.
+    context.SetImageLoader(
+        [](tinygltf::Image* image,
+           int imageIndex,
+           std::string* errorsOut,
+           std::string* warningsOut,
+           int requestedWidth,
+           int requestedHeight,
+           const unsigned char* imageBytes,
+           int imageSize,
+           void* userData) -> bool {
+            (void)userData;
+            int width = 0;
+            int height = 0;
+            int components = 0;
+            if (imageBytes == nullptr || imageSize <= 0 ||
+                !stbi_info_from_memory(imageBytes, imageSize, &width, &height, &components))
+            {
+                image->width = 0;
+                image->height = 0;
+                image->component = 0;
+                image->bits = 0;
+                image->pixel_type = 0;
+                image->image.clear();
+                return true;
+            }
+            return tinygltf::LoadImageData(
+                image,
+                imageIndex,
+                errorsOut,
+                warningsOut,
+                requestedWidth,
+                requestedHeight,
+                imageBytes,
+                imageSize,
+                nullptr);
+        },
+        nullptr);
     tinygltf::Model gltf{};
     std::string errors{};
     std::string warnings{};
@@ -1930,6 +1971,7 @@ bool LoadModelWithTinyGltf(
     model.minBounds = glm::vec3{std::numeric_limits<float>::max()};
     model.maxBounds = glm::vec3{std::numeric_limits<float>::lowest()};
 
+    std::size_t skippedImages = 0;
     for (const tinygltf::Image& image : gltf.images)
     {
         GltfImage converted{};
@@ -1943,7 +1985,18 @@ bool LoadModelWithTinyGltf(
         {
             ConvertImageToRgba(image, converted);
         }
+        if (converted.width == 0 || converted.height == 0)
+        {
+            ++skippedImages;
+        }
         model.images.push_back(std::move(converted));
+    }
+    if (skippedImages > 0 && !options.skipImageDecode)
+    {
+        MRE_INFO(
+            "glTF '{}' skipped {} image(s) in an unsupported format",
+            PathToUtf8(path.filename()),
+            skippedImages);
     }
 
     for (const tinygltf::Texture& texture : gltf.textures)
@@ -1959,6 +2012,9 @@ bool LoadModelWithTinyGltf(
         model.textures.push_back(converted);
     }
 
+    // Derived roughness/metalness images for KHR_materials_pbrSpecularGlossiness materials,
+    // keyed by the source specular-glossiness texture index so shared textures are converted once.
+    std::unordered_map<int, int> derivedSpecGlossTextures{};
     for (const tinygltf::Material& material : gltf.materials)
     {
         GltfMaterial converted{};
@@ -2230,6 +2286,111 @@ bool LoadModelWithTinyGltf(
             material.emissiveTexture.extensions, material.emissiveTexture.texCoord);
         noteTransform(converted.emissiveTransform);
 
+        // KHR_materials_pbrSpecularGlossiness: convert to the metallic-roughness representation the
+        // renderer consumes. Diffuse becomes base color, glossiness becomes roughness, and the
+        // specular color is pre-divided by the dielectric F0 so the G-buffer's
+        // min(dielectricF0 * specularColor, 1) recovers it (see gbuffer.frag.slang).
+        if (const tinygltf::Value* specGloss =
+                extensionValue("KHR_materials_pbrSpecularGlossiness"))
+        {
+            converted.specularGlossiness = true;
+            // The specular-glossiness extension replaces the metallic-roughness work-flow.
+            converted.metallicFactor = 0.0f;
+            converted.baseColorFactor = glm::vec4{1.0f};
+            converted.baseColorTexture = -1;
+            converted.baseColorTransform = GltfTextureTransform{};
+            converted.metallicRoughnessTexture = -1;
+            converted.metallicRoughnessTransform = GltfTextureTransform{};
+            converted.specularColorTexture = -1;
+            converted.specularColorTransform = GltfTextureTransform{};
+
+            if (specGloss->Has("diffuseFactor"))
+            {
+                const tinygltf::Value& factor = specGloss->Get("diffuseFactor");
+                if (factor.IsArray() && factor.ArrayLen() == 4)
+                {
+                    converted.baseColorFactor = glm::vec4{
+                        static_cast<float>(factor.Get(0).GetNumberAsDouble()),
+                        static_cast<float>(factor.Get(1).GetNumberAsDouble()),
+                        static_cast<float>(factor.Get(2).GetNumberAsDouble()),
+                        static_cast<float>(factor.Get(3).GetNumberAsDouble())};
+                }
+            }
+            const int diffuseTexture = readTextureIndex(*specGloss, "diffuseTexture");
+            if (diffuseTexture >= 0 && diffuseTexture < static_cast<int>(gltf.textures.size()))
+            {
+                converted.baseColorTexture = diffuseTexture;
+                converted.baseColorTransform =
+                    readValueTransform(specGloss->Get("diffuseTexture"), 0);
+                noteTransform(converted.baseColorTransform);
+            }
+
+            const glm::vec3 specularFactor =
+                readColor(*specGloss, "specularFactor", glm::vec3{1.0f});
+            const float glossinessFactor = readNumber(*specGloss, "glossinessFactor", 1.0f);
+            converted.roughnessFactor = std::clamp(1.0f - glossinessFactor, 0.0f, 1.0f);
+
+            const float ior = std::max(converted.ior, 1.0f);
+            const float dielectricF0 = std::max(
+                ((ior - 1.0f) / (ior + 1.0f)) * ((ior - 1.0f) / (ior + 1.0f)),
+                1.0e-4f);
+            converted.specularFactor = 1.0f;
+            converted.specularTexture = -1;
+            converted.specularColorFactor = specularFactor / dielectricF0;
+
+            const int specGlossTexture = readTextureIndex(*specGloss, "specularGlossinessTexture");
+            if (specGlossTexture >= 0 && specGlossTexture < static_cast<int>(gltf.textures.size()))
+            {
+                converted.specularColorTexture = specGlossTexture;
+                converted.specularColorTransform =
+                    readValueTransform(specGloss->Get("specularGlossinessTexture"), 0);
+                noteTransform(converted.specularColorTransform);
+
+                const auto existing = derivedSpecGlossTextures.find(specGlossTexture);
+                if (existing != derivedSpecGlossTextures.end())
+                {
+                    converted.metallicRoughnessTexture = existing->second;
+                    converted.metallicRoughnessTransform = converted.specularColorTransform;
+                }
+                else if (specGlossTexture < static_cast<int>(model.textures.size()))
+                {
+                    const GltfTexture& source = model.textures[static_cast<std::size_t>(specGlossTexture)];
+                    if (source.imageIndex >= 0 &&
+                        source.imageIndex < static_cast<int>(model.images.size()))
+                    {
+                        const GltfImage& sourceImage =
+                            model.images[static_cast<std::size_t>(source.imageIndex)];
+                        const std::size_t pixelCount =
+                            static_cast<std::size_t>(sourceImage.width) * sourceImage.height;
+                        if (pixelCount > 0 && sourceImage.pixels.size() == pixelCount * 4u)
+                        {
+                            GltfImage roughnessImage = sourceImage;
+                            for (std::size_t pixel = 0; pixel < pixelCount; ++pixel)
+                            {
+                                std::uint8_t* dst = roughnessImage.pixels.data() + pixel * 4u;
+                                // The renderer reads roughness from .g and metalness from .b. The
+                                // specular-glossiness texture stores glossiness in alpha.
+                                dst[0] = 0;
+                                dst[1] = static_cast<std::uint8_t>(255u - dst[3]);
+                                dst[2] = 0;
+                                dst[3] = 255;
+                            }
+                            const int derivedImageIndex = static_cast<int>(model.images.size());
+                            model.images.push_back(std::move(roughnessImage));
+
+                            GltfTexture derivedTexture = source;
+                            derivedTexture.imageIndex = derivedImageIndex;
+                            const int derivedTextureIndex = static_cast<int>(model.textures.size());
+                            model.textures.push_back(derivedTexture);
+                            derivedSpecGlossTextures.emplace(specGlossTexture, derivedTextureIndex);
+                            converted.metallicRoughnessTexture = derivedTextureIndex;
+                            converted.metallicRoughnessTransform = converted.specularColorTransform;
+                        }
+                    }
+                }
+            }
+        }
+
         model.materials.push_back(converted);
     }
 
@@ -2377,6 +2538,59 @@ bool LoadModelWithTinyGltf(
     }
 
     BuildNodes(gltf, model);
+
+    // KHR_lights_punctual: tinygltf parses the light definitions into gltf.lights and each node's
+    // reference into node.light. Instantiate every referenced light in model space using the node's
+    // rest-pose world transform (glTF lights emit along local -Z).
+    for (std::size_t nodeIndex = 0;
+         nodeIndex < gltf.nodes.size() && nodeIndex < model.nodes.size();
+         ++nodeIndex)
+    {
+        const tinygltf::Node& node = gltf.nodes[nodeIndex];
+        if (node.light < 0 || node.light >= static_cast<int>(gltf.lights.size()))
+        {
+            continue;
+        }
+        const tinygltf::Light& source = gltf.lights[static_cast<std::size_t>(node.light)];
+        const glm::mat4& world = model.nodes[nodeIndex].worldTransform;
+
+        GltfLight light{};
+        light.name = source.name;
+        light.position = glm::vec3{world * glm::vec4{0.0f, 0.0f, 0.0f, 1.0f}};
+        const glm::vec3 forward = glm::vec3{world * glm::vec4{0.0f, 0.0f, -1.0f, 0.0f}};
+        const float forwardLength = glm::length(forward);
+        light.direction = forwardLength > 1.0e-6f ? forward / forwardLength
+                                                   : glm::vec3{0.0f, 0.0f, -1.0f};
+        if (source.color.size() >= 3)
+        {
+            light.color = glm::vec3{
+                static_cast<float>(source.color[0]),
+                static_cast<float>(source.color[1]),
+                static_cast<float>(source.color[2])};
+        }
+        light.intensity = static_cast<float>(source.intensity);
+        light.range = static_cast<float>(source.range);
+        if (source.type == "directional")
+        {
+            light.type = GltfLightType::Directional;
+        }
+        else if (source.type == "spot")
+        {
+            light.type = GltfLightType::Spot;
+            light.innerConeAngle = static_cast<float>(source.spot.innerConeAngle);
+            light.outerConeAngle = static_cast<float>(source.spot.outerConeAngle);
+        }
+        else
+        {
+            light.type = GltfLightType::Point;
+        }
+        // The influence range follows the node's world scale, matching how positions scale.
+        const glm::mat3 linear{world};
+        const float worldScale = std::max(
+            {glm::length(linear[0]), glm::length(linear[1]), glm::length(linear[2])});
+        light.range *= worldScale;
+        model.lights.push_back(std::move(light));
+    }
 
     if (options.nodeFilter.empty() && !options.mergeStaticPrimitives)
     {
