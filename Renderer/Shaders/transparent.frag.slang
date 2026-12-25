@@ -39,6 +39,9 @@ struct GpuObjectData
     float4 sheen;
     uint4 sheenTextureIndices;
     uint4 sheenSamplerIndices;
+    float4 clearcoat;
+    uint4 clearcoatTextureIndices;
+    uint4 clearcoatSamplerIndices;
     float4 emissive; // rgb: emissiveFactor (incl. strength)
     uint4 emissiveTextureIndices;
     uint4 emissiveSamplerIndices;
@@ -46,6 +49,7 @@ struct GpuObjectData
     uint4 subsurfaceTextureIndices; // x: diffuseTransmissionTexture, y: color texture
     uint4 subsurfaceSamplerIndices;
     uint4 skinning;
+    uint4 uvTransform;
 };
 
 struct VertexOutput
@@ -62,6 +66,9 @@ struct VertexOutput
 [[vk::binding(1, 0)]] StructuredBuffer<GpuObjectData> gObjects;
 [[vk::binding(0, 1)]] Texture2D gTextures[];
 [[vk::binding(1, 1)]] SamplerState gSamplers[16];
+[[vk::binding(2, 1)]] ByteAddressBuffer gBuffers[];
+
+#include "texture_transform.slang"
 
 // Forward pass for glTF alphaMode = BLEND materials (windows, legacy glass). The G-buffer does not
 // include these surfaces; they are alpha blended over the lit opaque image with the scene depth
@@ -69,9 +76,10 @@ struct VertexOutput
 [shader("fragment")]
 float4 fragmentMain(VertexOutput input) : SV_Target
 {
+    const GpuObjectData object = gObjects[gObject.drawIndex];
     const float4 baseColorSample = gTextures[NonUniformResourceIndex(gObject.textureIndices.x)].Sample(
         gSamplers[NonUniformResourceIndex(gObject.samplerIndices.x)],
-        input.uv);
+        TransformMaterialUv(object.uvTransform, kUvSlotBaseColor, input.uv));
 
     const float alpha = baseColorSample.a * gObject.baseColorFactor.a;
     if (alpha < 0.004)
@@ -84,11 +92,10 @@ float4 fragmentMain(VertexOutput input) : SV_Target
     const float nDotL = max(dot(normal, -gScene.sunDirection.xyz), 0.0);
     const float3 lit = gScene.ambientColor.rgb + gScene.sunColor.rgb * nDotL;
 
-    const GpuObjectData object = gObjects[gObject.drawIndex];
     const float3 emissiveSample =
         gTextures[NonUniformResourceIndex(object.emissiveTextureIndices.x)].Sample(
             gSamplers[NonUniformResourceIndex(object.emissiveSamplerIndices.x)],
-            input.uv).rgb;
+            TransformMaterialUv(object.uvTransform, kUvSlotEmissive, input.uv)).rgb;
     const float3 emissive = object.emissive.rgb * emissiveSample;
 
     return float4(albedo * lit + emissive, alpha);

@@ -3,7 +3,7 @@
 #include <memory>
 #include <vector>
 
-#include "Assets/GltfLoader.h"
+#include "Assets/ModelLoader.h"
 
 namespace mukki
 {

@@ -22,7 +22,63 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   `Renderer/Vulkan/`); `rhi::MergeShaderReflectionBindings` and `rhi::ApplyShaderReflection` build
   descriptor set layouts, vertex input layouts and push constant ranges from the shader interface.
   Only the bindless set (update-after-bind runtime arrays) is declared by hand.
-- The engine will be using tinygltf and ktx libraries for loading glTF and KTX2 assets, respectively. The engine will support PBR materials and textures, as well as animation and skinning. tinygltf is pinned to 2.9.3 via a `vcpkg.json` override and served from `overlay-ports/tinygltf` because the registry port hashes are stale after GitHub regenerated its release tarballs. Sample models live in the shallow `ThirdParty/glTF-Sample-Models` submodule; the Khronos `ThirdParty/glTF-Sample-Assets` submodule is shallow + sparse (`Models/DiffuseTransmissionPlant`) for the SSS demo.
+- Model import: `Assets/ModelLoader.h` defines the engine's internal model IR (`GltfModel`,
+  `GltfVertex`, `GltfNode`, `GltfSkin`, `GltfAnimation`, ...) and `LoadModel(path, model,
+  options)`. `Assets/ModelLoader.cpp` dispatches by file type (`.gltf`/`.glb`, GLB magic or a JSON
+  `asset` block): glTF/GLB goes to `LoadModelWithTinyGltf` (`Assets/GltfLoader.cpp`, tinygltf vcpkg
+  port 2.9.3, pinned by `overlay-ports/tinygltf` because the registry port's tarball hash is stale)
+  and every other format (FBX/OBJ/DAE/...) to `LoadModelWithAssimp` (`Assets/AssimpModelLoader.cpp`,
+  assimp); the backend declarations live in `Assets/ModelLoaderBackends.h`. Both build the same IR
+  (geometry with bone weights and morph deltas, PBR materials, stb_image-decoded textures, node
+  hierarchy/world bounds, skins and animations) and share `mergeStaticPrimitives` and
+  `nodeFilter` support. The tinygltf path parses `KHR_materials_diffuse_transmission`,
+  `KHR_materials_dispersion` and `KHR_materials_clearcoat` directly and expands
+  `EXT_mesh_gpu_instancing` nodes (unless `nodeFilter`/`mergeStaticPrimitives` is set): instance
+  TRS is applied, the shared mesh is simplified with meshopt budgets by instance density (sparse
+  < 16: 120k tris with cloned nodes; medium: 60k; dense >= 128: 1200 tris, up to 800 evenly spaced
+  instances baked into world-space merged primitives per material). Foliage primitives (many small
+  disconnected leaf/blade/needle components) are decimated by dropping whole connected components
+  on a uniform stride instead of `meshopt_simplify`, which would merge vertices over card UV seams
+  and shred alpha masks; smooth geometry still uses `meshopt_simplify`. Primitives no node
+  references are compacted away. `EXT_mesh_opacity_micromap` (pbrt's ray tracing opacity
+  acceleration structure, attached to primitives) is counted and logged, not stored: alpha
+  coverage is already evaluated from the base color alpha textures. Compression and UV
+  extensions: `KHR_draco_mesh_compression` is decoded by tinygltf through the draco vcpkg port
+  (`TINYGLTF_ENABLE_DRACO`); `EXT_meshopt_compression` is decoded before tinygltf parses ASCII
+  glTF (`DecodeMeshoptCompressionJson`: meshoptimizer vertex/index/sequence decoders plus the
+  octahedral/quaternion/exponential/color filters fill the fallback buffers and inject them as
+  data URIs; GLB files with meshopt warn and are not decoded); `KHR_mesh_quantization` normalized
+  byte/short attributes are dequantized in `ReadComponent` (signed types clamp at -1);
+  `KHR_texture_transform` is parsed into `GltfMaterial` per-texture transforms and applied in
+  `gbuffer.frag`, `lighting.frag`, `transparent.frag` and GI `LoadSurface` via a per-material
+  bindless UV transform SSBO (`texture_transform.slang`, slots 0-12; `GpuObjectData`/
+  `GpuGeometryData::uvTransform` holds the buffer slot and material index, 0xFFFFFFFF = identity);
+  only TEXCOORD_0 is loaded (a warning is logged when an asset selects another set).
+  `KHR_materials_pbrSpecularGlossiness` is converted into the metallic-roughness work-flow at load
+  (diffuse -> base color, specular color pre-divided by the ior dielectric F0 so the G-buffer
+  recovers it, glossiness -> roughness) with a derived roughness/metalness image appended per
+  specular-glossiness texture (`.g = 1 - alpha`, `.b = 0`). `KHR_lights_punctual` is parsed by
+  tinygltf into `GltfModel::lights` (node world transform applied, local -Z direction, range
+  scaled by the node scale); `DeferredRenderer` transforms the fixtures with the model fit and
+  instance transform, drops zero-intensity lights, appends them to scene lights in `LoadScene`
+  and exposes the standalone model's lights through `GetModelLights()` for the sandbox to merge
+  into its rig. Images stb_image cannot identify (for example an `.dds` listed next to an `.png`)
+  are skipped by a custom tinygltf image loader instead of failing the load; textures referencing
+  them stay unbound. The
+  assimp path bakes CUBICSPLINE to linear keys, fills animated nodes' TRS keys with rest values so
+  constant rest-pose channels are filtered, converts Z-up sources (3ds Max FBX) to Y-up, skips
+  meshes with no faces (FBX helper/locator geometry) and remaps mesh indices, falls back to
+  `AI_MATKEY_COLOR_DIFFUSE` for base color, and when an FBX export drops its texture links (e.g.
+  flattened `usdPreviewSurface` materials) matches loose `*diffuse*`/`*basecolor*`/`*albedo*`
+  image files in the model directory and nearby `Textures/` folders by the material name's last
+  token. assimp pulls `kubazip`, whose GitHub tarball hash is stale, so `overlay-ports/kubazip`
+  pins the corrected hash. Sample models live in the shallow `ThirdParty/glTF-Sample-Models`
+  submodule; the Khronos `ThirdParty/glTF-Sample-Assets` submodule is shallow + sparse
+  (`Models/DiffuseTransmissionPlant`) for the SSS demo. `Sandbox/Scenes/landscape.scene.json`
+  loads `AssetLibrary/gltf_research_scenes_landscape/landscape/gltf/landscape_extended.gltf`
+  (~17M triangles, relies on the instancing expansion for its meadow grass and trees; the scene
+  object is scaled 10x so the fitted diorama fills the default view; the asset itself is
+  untracked, only the scene JSON is committed).
 - Scenes: authored as JSON with nlohmann/json under `Scene/` (`SceneJson`), compiled offline or
   in-tool into the little-endian `SceneBinary` bytecode (magic `MRES`), and loaded by the engine
   from that bytecode at runtime. `SceneDescription` holds glTF object instances (model path plus
@@ -33,7 +89,8 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   `BuildRotation`) so assets whose local forward axis is not the engine's -Z line up with their
   motion; `Sandbox/Scenes/terrain.scene.json` uses `[0, 90, 0]` for the F-16 asset (nose on +X)
   and the sandbox's `Model rotation (deg)` editor keeps the flying plane in sync. Scene binary v10
-  adds the cloud shadow settings (`shadowEnabled`/`shadowStrength`) to the `clouds` block. A scene
+  adds the cloud shadow settings (`shadowEnabled`/`shadowStrength`) to the `clouds` block and v11
+  adds the terrain `lod` settings (chunk size, level count, distances, skirt depth, RT proxy LOD). A scene
   graph and entity-component-system architecture is still planned.
 - Physics: optional per-object Box3D rigid bodies (`ScenePhysics`: `body` none/static/dynamic,
   `shape` box/sphere/capsule, fitted to the model bounds unless `halfExtents`/`radius`/`height` are
@@ -55,7 +112,7 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   creates one from `DeferredRenderer::GetSceneTerrain()` (scaled by `GetModelScale`) when a scene
   terrain has `collision` enabled, and disables the default floor body. Debug gizmos draw a coarse
   heightfield wireframe.
-- Scene settings (binary v6, terrain v8): optional root `environment` (`map` path resolved against
+- Scene settings (binary v6, terrain v8, decorations v12): optional root `environment` (`map` path resolved against
   `assetRoot` plus `intensity`) and `clouds` (all `CloudSettings` fields) override the renderer on
   scene load; absent blocks leave the current environment/clouds untouched so `--env` and UI edits
   survive older scenes. Root `playerPlane` names the scene object that enters flight mode. Scene
@@ -89,10 +146,16 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   `Application/PlaneController` is the arcade flight model (body-local rates scaled by airspeed,
   bank->turn coupling, auto-level, throttle -> target speed) with tests; the sandbox syncs the
   plane object through `DeferredRenderer::UpdateSceneObjectTransform` and drives a banked chase
-  camera via `Camera::SetView(position, forward, up)`. Crash detection tests the plane sphere
-  against cached building AABBs (`GetSceneObjectFittedBounds`), the floor top and a 12 km boundary;
-  a crash freezes the plane, respawns after ~1.6 s and counts attempts (`R` resets). Flight near
-  plane is 1 m / 25 km at 70 degrees FOV. `DeferredRenderer::SetGroundPlaneExtent`/`SetGroundVisible`
+  camera via `Camera::SetView(position, forward, up)`. The chase camera smooths its pose but is hard
+  capped to the POV offset distance, so the plane stays close at any airspeed (default offset 1.25 m
+  behind / 0.7x above; the `Flight` window's `POV distance` slider spans 0.5-30 m). The offset is
+  also pushed outside the airplane's `GetSceneObjectFittedBounds` box (slab exit + 0.75 m
+  clearance) because the flight-scene plane is instanced at scale 35, where a metre-scale offset
+  would sit inside the fuselage and clip against the near plane. Crash detection
+  tests the plane sphere against cached building AABBs (`GetSceneObjectFittedBounds`), the floor top
+  and a 12 km boundary; a crash freezes the plane, respawns after ~1.6 s and counts attempts (`R`
+  resets). Flight near plane is 0.25 m / 25 km at 70 degrees FOV so the model is not clipped when the
+  camera sits close. `DeferredRenderer::SetGroundPlaneExtent`/`SetGroundVisible`
   scale the built-in ground plane (also updates its shadow cull radius); flight mode uses a 9 km
   extent. Sandbox shutdown calls `Device::WaitIdle` before the UI/renderer release resources.
 - Sandbox UI: ImGui docking is enabled in `Renderer/Vulkan/UiLayer`; `Sandbox/main.cpp` builds a
@@ -161,6 +224,14 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   dielectric bounces with Beer-Lambert absorption and optional 3-channel dispersion. The lighting
   pass scales the surface terms by `(1 - transmission)` and composites the traced dielectric signal,
   so glass is reflected/refracted consistently in reflections, GI and probes.
+  `KHR_materials_clearcoat` is supported: factor/roughness factor and their textures travel through
+  `GpuObjectData`/`GpuGeometryData`; the lighting pass samples them from the object UV
+  (`position.w` object index + `motion.zw` UV, the same path as emissive/subsurface) because the
+  device exposes only 8 color attachments and the G-buffer is full. `EvaluateClearcoat` in
+  `brdf.slang` adds the dielectric coat GGX lobe (F0 0.04) and returns the base-layer attenuation
+  (`1 - clearcoat * F_coat`), used by direct lights, sky IBL and GI hit shading (`gi_shading.slang`
+  samples the coat textures in `LoadSurface`). `clearcoatNormalTexture` is parsed into
+  `GltfMaterial` but not applied (the renderer has no tangent-space normal mapping yet).
 - Debug gizmos: `Renderer/Debug/DebugLines.h` builds CPU line lists (`DebugLines`) for light and
   probe markers; `DeferredRenderer::RecordDebugLines` draws them at the end of the swapchain
   lighting scope with a `PrimitiveTopology::LineList` pipeline (push constant viewProjection, no
@@ -198,6 +269,72 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   culling. The G-buffer and shadow secondary command buffers (recorded on the JobSystem) replay
   meshlet and vertex draws in the same batch, binding each pipeline at most once. The `Scenes`
   window's `Meshlet debug view` (`MRE_MESHLET_DEBUG`) colors each meshlet through the G-buffer.
+- View frustum culling: `Renderer/Deferred/Frustum.h/.cpp` extracts the six clip planes from a
+  view-projection (Vulkan 0..1 depth) and tests world-space spheres. Every raster `DrawItem` carries a
+  mesh-local bounding sphere computed from its primitive vertices at upload (skinned and morphed draws
+  stay unbounded because their posed extents differ from the bind pose); the world sphere is derived
+  from the item's draw matrix, so instance transforms, model scale, animated nodes and terrain LOD
+  switches stay in sync. The main pass culls per item against the camera frustum, each shadow cascade
+  culls casters against its light-space box, and the spot/point range tests reuse the same spheres.
+  `GetVisibleDrawItemCount`/`GetTotalDrawItemCount` feed the sandbox `Stats` HUD, the `Scenes` window
+  has a toggle and `MRE_FRUSTUM_CULL_OFF` disables the pass; `Tests/test_frustum.cpp` covers the math.
+- Procedural grass (GPUOpen "Procedural grass rendering" mesh shader technique): the patch grid
+  streams around the camera in two tiers. `grass_cull.comp.slang` evaluates a world-aligned square
+  of near grid cells sized by `GrassSettings::endDistanceMeters`/`patchSpacingMeters` plus a coarse
+  far meadow grid sized by `farEndDistanceMeters`/`farPatchSpacingMeters`/`farMaxBladesPerPatch`
+  (`GrassFarGridCellCount`, default 10 m patches out to 1000 m), samples the heightfield (heights
+  and biome indices uploaded by `DeferredRenderer`), filters water/slope/biomes, culls by distance
+  and frustum, and writes the visible `GpuGrassPatch` records into one shared list (near region
+  first, far region after) plus two indirect mesh-task commands (`CommandList::MeshTaskIndirectBarrier`;
+  `gIndirect[0]` near, `gIndirect[3]` far). `Renderer/Shaders/grass.slang` holds the shared
+  Bezier-blade helpers, RNG (stable per world cell), push constants (`farParams` and per-draw
+  `tierParams` select the patch-list base, blade cap and width scale), wind and terrain sampling;
+  `grass.mesh.slang` grows up to 32 blades per patch (8 vertices / 6 triangles each, inside the
+  guaranteed 256/256 mesh output limits) grouped into `clumpsPerPatch` tufts tightened by
+  `clumpRadiusScale`, thins the blade count with distance while widening the survivors (the
+  defaults use 2 m patches, 150 m near cull distance and 4 clumps, ~8 blades/m^2 in the full-detail
+  near field; far patches grow up to 4 four-times-wider blades so the meadow silhouette reads from
+  the air out to 1 km), grounds each blade on the heightfield, evaluates the current and previous
+  wind pose for motion vectors, and `grass.frag.slang` writes all eight G-buffer targets
+  (root-to-tip self shadow, meadow noise, ground-normal blended normal). Grass draws through a
+  secondary command buffer inside the G-buffer scope (two indirect mesh draws, near then far) and
+  appends one extra `GpuObjectData` entry so the deferred lighting fetches neutral material data
+  via `position.w`. `DeferredRenderer::SetGrassSettings`/`RebuildGrass` drive it
+  (`LoadScene` builds scene-terrain grass automatically, the sandbox rebuilds standalone
+  landscapes); the `Terrain` window exposes the controls and `Tests/test_grass.cpp` covers the grid
+  determinism. Grass requires mesh shader support and is skipped otherwise.
+- Jet exhaust: procedural afterburner plume for the flight demo. `Renderer/Effects/JetExhaustSettings.h`
+  holds the settings/push constants; `jet_exhaust.vert.slang` builds a cone shell behind the nozzle
+  from `SV_VertexID` (no vertex buffer) with per-vertex flutter, and `jet_exhaust.frag.slang` shades
+  the hot core-to-tail gradient, scrolling turbulence, shock diamonds, flicker and a near-camera
+  fade. It renders additively (`PipelineDesc::additiveBlend`) inside the HDR lighting scope after the
+  transparent pass, depth tested against the G-buffer without writing depth. The sandbox derives the
+  nozzle from the player plane's fitted model bounds (`GetSceneObjectLocalBounds`, tail at the
+  model's -X), builds an exhaust frame whose +Z follows the tail through the scene `modelRotation`,
+  and feeds the flight throttle every frame; the `Flight` window has the plume controls. Hidden
+  while not flying (or crashed).
+- Audio: miniaudio (vcpkg port `miniaudio`, header-only) wrapped in `Audio/` as an engine core
+  module; the sandbox and public headers never expose miniaudio types (the implementation lives in
+  `Audio/Backend/Miniaudio/`). `AudioSettings.h` holds the dB helpers, `AudioGroup`
+  (Master/Sfx/Music/Ambient), `AudioListener` and the clip/voice descriptors; `AudioEngine` is a
+  pimpl with `Init/Shutdown`, `LoadClip` (WAV/FLAC/MP3, decoded to float or streamed), `CreateClip`
+  (procedural PCM for tests/effects), `Play/Stop/Pause/StopAll`, per-voice transform/volume/pitch,
+  listener + group volume/mute, and `Update(dt)` for fades, approximate doppler and retiring
+  finished voices. The API is dB-based; master volume maps to `ma_engine_set_volume`. The `Null`
+  backend drives a real miniaudio null device (via a null-backend context) so sounds still start and
+  finish headlessly; select it with `MRE_AUDIO_OFF` / `--audio-off`. Scene binary v13 adds an
+  optional root `audio` block (`SceneAudioSettings`: enabled/masterVolumeDb/music/ambience tracks)
+  and a per-object `audio` block (`SceneAudio`: clip/loop/volumeDb/pitch/spatialized/
+  min/max distance/autoplay); `SceneJson` parses/serializes both and `SceneBinary` writes them after
+  the decorations block (v4-v12 still decode with defaults). `DeferredRenderer::LoadScene` is
+  renderer-only, so the sandbox applies audio in `ApplySceneAudio` (music/ambience stream + loop,
+  per-object autoplay emitters) and drives the player plane's jet engine voice from the flight
+  throttle in `UpdateJetAudio` (volume -26..0 dB, pitch 0.6..1.5); when `AssetLibrary/audio/
+  jet_engine.wav` is missing it synthesizes a deterministic loop (`BuildProceduralJetLoop`) so the
+  demo has engine audio out of the box. The listener follows the camera each frame with a velocity
+  approximated from the camera displacement, and the plane's source velocity is `forward * speed`,
+  giving approximate doppler. `Tests/test_audio.cpp` covers dB conversion, the null backend,
+  clip/voice/group handling and transform/doppler calls.
 - Bindless: descriptor indexing is a hard device requirement. Textures get a bindless index from the
   device and are bound into a global update-after-bind `SampledImage` array set; shaders sample them
   through `Texture2D textures[]` with `NonUniformResourceIndex`.
@@ -304,18 +441,153 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   emits a world-space Y-up `GltfModel` with the biome albedo as an sRGB base colour texture at
   `TerrainHeightfield::albedoResolution` (2x the grid, clamped to 256-1024) carrying coherent
   low-frequency detail rather than per-vertex white noise, and `DeferredRenderer::LoadGeneratedModel`
-  uploads such an in-memory model without the glTF fit-and-centre normalization. Scene terrain (root
+  uploads such an in-memory model without the glTF fit-and-centre normalization. Terrain rendering
+  uses chunked LOD (`TerrainLodSettings`, `BuildTerrainLodModel`, `LoadGeneratedTerrain`): the
+  heightfield is cut into square chunks meshed once per LOD (vertex stride 2^lod) with crack-hiding
+  skirts, and the renderer picks one LOD per chunk from the camera distance with hysteresis
+  (`TerrainLodForDistance`). Every chunk primitive is meshlet-buildable, so the existing mesh shader
+  and compute meshlet-culling path applies; hidden LOD copies are excluded from the G-buffer,
+  shadow views, object-data compaction and the TLAS. GI/reflections/RT shadows trace a single stable
+  ray tracing proxy primitive at `rayTracingLod` (raster-only chunks build no BLAS), so the TLAS does
+  not churn when the camera changes render LOD. Scene terrain (root
   `terrain`
-  block, binary v8) is generated inside `LoadScene` alongside the glTF objects; the sandbox uses
+  block, binary v8; binary v11 adds the `lod` block) is generated inside `LoadScene` alongside the
+  glTF objects; the sandbox uses
   `GetSceneTerrain` to build a static Box3D heightfield collider and to show the scene terrain in
   the `Terrain` window. The sandbox `Terrain` window regenerates standalone landscapes
   asynchronously on the JobSystem, replaces the scene geometry (keeping lights), hides the ground
   plane, frames the camera and shows a hill-shaded biome preview; the `--terrain` CLI flag generates
   the default standalone landscape at startup. `SampleTerrainHeight` bilinearly samples the
   heightfield for flight crash detection. `Sandbox/Scenes/terrain.scene.json` drops dynamic crates
-  onto an authored terrain. `Tests/test_terrain.cpp` covers determinism, noise ranges, both erosion
-  stages, biome classification, the mesh builder, sampling and the preview; `test_physics.cpp`
-  covers heightfield collisions.
+  onto an authored terrain and authors an explicit LOD block. `Tests/test_terrain.cpp` covers
+  determinism, noise ranges, both erosion stages, biome classification, the mesh builder, LOD
+  the chunked LOD model, sampling and the preview; `test_physics.cpp` covers heightfield
+  collisions.
+- PCG decorations (host-centric graph grammar, phases 0-3): `PCG/PcgCatalog` builds and loads
+  `AssetLibrary/PCG/catalog.json` from the extracted Poly Haven/Quixel assets; the
+  `mukki_pcg_catalog` tool regenerates it. Each entry maps an asset id to its glTF, role
+  (prop/groundcover/landmark), engine biome tags, world-space bounds, material alpha mode and
+  variant/LOD node names (grass = 3 variants x 3 LODs in one glTF). Plain `<folder>/scene.gltf`
+  exports without metadata (tree/, tree2/) are imported with id = folder name, role from the
+  authored bounds (<= 5 m prop, else landmark; both tree exports are authored in centimetres so
+  they are world-scale landmarks), alphaMode = max over the materials, and biomes `forest` for
+  tree ids. Variants may also carry a `nodeFilter` (glTF node subtree names kept when the prop
+  loads; e.g. tree2 keeps `stems` + `leaves` and drops only the SketchUp groundcover meshes, so
+  the maples keep their foliage cards; keeping the branch levels instead left them leafless). The
+  plain `tree/` export is the EZTree kit (seven trees/bushes laid out in one scene): its first
+  variant is the default whole-kit forest ribbon and the extra `Large`/`Medium010`/`Medium011`/
+  `Large001`/`Large009`/`Medium002`/`Bush006` variants isolate each tree shape through
+  `plainVariants` in the catalog importer, with the leaf materials converted to alpha MASK so
+  cutout foliage renders through the opaque G-buffer and shadows. `PCG/PcgTerrainGraph` builds
+  the adaptive quadtree seed graph from a generated heightfield: regions split on biome entropy,
+  height range, slope deviation or a mixed water fraction, bounded by `maxDepth`/`minSizeMeters`;
+  leaves carry sampled statistics and boundaries between leaves carry the shared edge segments
+  (T-junctions produce one segment per touching pair). Sampling floors to the containing
+  heightfield cell so cliffs and biome boundaries never smear neighbouring leaves. To support the
+  tools, `GltfLoadOptions.skipImageDecode` loads glTF geometry without PNG decode,
+  `GltfLoadOptions.nodeFilter` keeps only the named node subtrees (world transforms are baked
+  before filtering; dropped nodes' primitives are pruned and skins/animations cleared) and
+  `GltfNode` carries world-space bounds.
+  Grammar (`.pcgg`, phases 2-3): `PCG/PcgLexer`/`PcgParser`/`PcgValidator` parse and validate
+  programs (`catalog "..."`, `rule Name : hostType { match { host: ... guard field op value }
+  replace { nodes; edge a -type-> b } embed { host.adjacent|contains -> node } }`) with line:col
+  errors; guards cover `biome in {set}`, comparisons with `deg|m|m2` units, water bools, ranges
+  and `patchA.*`/`patchB.*` fields on boundary hosts. Nodes are terminal `scatter|cluster|asset|skip`
+  (asset args: `id`, `source`, `variant` weighted list, `scale`/`yaw`/`align`/`sink`, run-wide
+  `limit`, `clearance`, `gi|castShadows|collision`). `clearance` is a run-wide spatial hash
+  (`ClearanceGrid` in `PcgRewriter.cpp`) that rejects anchors closer than the clearance radius
+  (or the existing entry's radius) to any previously accepted asset, so separate tree/log/mound
+  nodes never stack on top of each other. `PCG/PcgRewriter::RunPcgDecorations` runs the program over
+  the graph: hosts are the leaves (`patch`) and boundary segments (`boundary`, canonicalised so
+  `patchA` is the wetter leaf and `patchB` the drier one, so asymmetric water guards match every
+  shoreline segment); the first matching rule in declaration order rewrites each host once.
+  Field mappings: patch `biome`=dominant, `slope`/`height`=mean, `water`=fraction (bool >= 0.5),
+  `area`=m2, `normalY`=cos(mean slope); boundary own fields average the two leaves, `length` is the
+  segment length. `scatter(host)` fills the patch on an exact grid at max(sqrt(1/density), spacing);
+  `scatter(along host)` walks a boundary segment with per-step spacing (ranges draw per step) and a
+  perpendicular jitter biased toward the drier leaf; `cluster(host, radius, count)` drops cluster
+  centres; embeds add curve anchors along the host's adjacent segments (patch: its emitted
+  North/East borders; boundary: the endpoint-sharing segments) or, for `contains` on a boundary
+  host, an area scatter over the drier leaf. Anchors reject outside the terrain, at/below water,
+  steeper than 60 degrees, or closer than the node spacing (curve anchors only; corner duplicates
+  between embedded segments dedup). Emission samples the bilinear surface height (exact) and the
+  nearest-vertex normal, applies the bottom-pivot transform (sink/scale/yaw/align) and the
+  per-instance flags; deterministic SplitMix streams are keyed (seed, host, rule) so placement is
+  reproducible. The match phase runs first (first rule wins per host), then the application phase
+  walks the matched hosts in a deterministic seed-shuffled order (so limit-thinned assets spread
+  over the map instead of piling into the first-processed corner) and
+  hands each host its share of the remaining asset limits (`quota = ceil(remaining / remaining
+  applications)`), so `limit` thins the placement evenly across the terrain instead of truncating
+  it to the first-processed hosts. Budgets (`PcgDecorationBudgets`: rewrites/nodes/instances/anchors-per-node)
+  guarantee termination; region-host rules are rejected
+  (the quadtree stage is built in). Stats per rule cover hosts evaluated/applied, anchors,
+  emitted instances and rejections by reason. `mukki_pcg_catalog --check <program.pcgg>` validates
+  a program, `--graph <scene.json>` previews the quadtree, and `--decorate <scene.json> --program
+  <program.pcgg>` runs the full pipeline and can dump the instances as JSON;
+  `Sandbox/PCG/terrain.pcgg` is the demo grammar.
+  Scene integration (binary v12): an optional root `decorations` block (`SceneDecorations`:
+  enabled/catalog/program or inline source/seed/budgets, paths resolved against `assetRoot`)
+  authorizes a scene's decoration grammar. `PrepareSceneDecorations` (used by `mukki_scene_compiler`
+  and the sandbox's JSON compile path) validates the program against the catalog and embeds the
+  source into the binary, so the engine never reads a .pcgg at runtime. `DeferredRenderer::LoadScene`
+  runs the pipeline over the scene heightfield (warnings, not failures, when the catalog is missing)
+  and exposes the result through `GetSceneDecorations()`; the sandbox `PCG` window edits the
+  program/catalog/seed/budgets, toggles rules, re-runs the pipeline on the JobSystem and shows
+  per-rule stats plus debug gizmos (instance markers, patch borders) through the new
+  `SetPcgDebugLines`/`SetPcgGizmoView` renderer API.
+  Rendering (phase 5): `PCG/PcgBatching::BuildDecorationModels` turns the instances into
+  render-ready models - props stay CPU instances (`PcgPropInstance`, absolute glTF path +
+  bottom-pivot transform with yaw/scale/align tilt; models and BLASes are shared through the
+  model cache; the variant's `nodeFilter` travels with the prop and landmarks keep their authored
+  world scale through `ModelFitMode::OriginPivot` instead of the 2.5-unit prop fit) and
+  groundcover merges into world-space batches per (asset, variant, 128 m cell)
+  from the variant's lowest LOD node (the grass cross-quad billboards) with the material forced
+  to alpha MASK (the catalog grass is authored BLEND). `DeferredRenderer::ApplyDecorations`
+  appends them after the scene objects (tracked by `m_firstDecorationInstance` so re-applying
+  truncates the previous set) within the kMaxObjectData draw budget (65536;
+  `kMaxDecorationProps` 24000/`kMaxDecorationBatches`/`kDecorationCellMeters`); `LoadScene` applies
+  the scene's embedded grammar and the PCG window applies its re-runs. The grammar's per-instance
+  `castShadows`/`gi` flags are applied to the draw items: `castShadows == false` skips the draw in
+  every shadow view and `gi == false` keeps it out of the TLAS (no GI/reflection/RT-shadow
+  contribution), so the 200k grass tufts no longer pay shadow or trace cost (the merged
+  groundcover instance aggregates the flags with an OR). The renderer's `kMaxObjectData` is 65536
+  and `rhi::kMaxBindlessBuffers` 16384 to fit the dense batches, the LOD copies and the tree/prop
+  variety. Static props are
+  uploaded with `GltfLoadOptions::mergeStaticPrimitives` (baked node transforms, one primitive per
+  material; the sugar maple drops from 110 draw items to 2, bark plus leaf cards) and landmarks
+  additionally request
+  static LODs (`ModelLodRequest` in `LoadModelResources`): `Assets/ModelLod.cpp` simplifies the
+  merged model three times with meshoptimizer (`BuildModelLod`; LOD primitive `rayTracing = false`
+  so only LOD 0 joins the TLAS; per-LOD error budget grows 0.06/0.20/0.60 so foliage cards actually
+  reduce, and `ModelLodRequest::maxBaseTriangles` pre-simplifies heavy scans once before upload
+  (16k for landmarks, 8k for props) while keeping LOD 0 traced), `UploadModel` shares LOD 0's materials for the extra draw item
+  lists (`ModelResources::lodDrawItems`/`lodDistances`), and `AddModelInstance` adds hidden copies
+  per instance that `UpdateStaticLods` toggles by camera distance through `StaticLodForDistance`
+  (hysteresis; LOD copies render through the same meshlet/mesh-shader and frustum/shadow culling
+  as LOD 0). Follow-ups: per-cell groundcover LOD selection, static prop colliders.
+  Poly Haven tree/rock packs and Quixel/Fab snow items live under `AssetLibrary/PCG` (metadata JSON
+  layout, one 1k glTF per asset): `pine_sapling_small` (3 variants, conifer), `quiver_tree_01`,
+  `quiver_tree_02` (dry-zone trees), `dead_tree_trunk_02` (prop log), plus the added
+  `othonna_cerarioides`/`searsia_lucida` (7 variants each), `shrub_02` (4), `fir_sapling` (3),
+  tree stumps and dead trunks (`tree_stump_01/02`, `dead_tree_trunk`, `dead_quiver_trunk`), and
+  rocks (`namaqualand_boulder_02/03/05`, `rock_moss_set_01/02` with 6-7 shapes each, and the
+  `rock_face_01`/`namaqualand_cliff_01/02`/`mountainside` outcrops). Two Quixel Megascans snow
+  props from Fab were added as `xfsgaggab` (Snow Pile 02) and `vcyiedgfa` (Snow Embankment 02)
+  with `license.txt` noting the Fab listing. `ImportPcgCatalog` derives variants from node names
+  (`_VarA`/`_VarB`, `<id>_a`, `<id>_rock01` suffixes), sets each non-groundcover variant's
+  `nodeFilter` to its main node (keeping multi-variant packs separate and the loader's `_meshN`
+  split children in the same variant), excludes tree-category assets from the groundcover role, and
+  maps `desert biome` to grassland+rock. The terrain grammar is mixed green-biome woodland: mature
+  and young sugar maples, single pines plus tight conifer groves, six EZTree understory variants and
+  bushes, Searsia/Othonna/fir species, dead logs, stumps, quiver trees/shrubs, mossy mounds,
+  boulders, mossy rock sets and cliff outcrops, a `GreenBoundary` rule softening forest/meadow and
+  same-biome edges, snow piles/embankments, and groundcover clumps. All asset nodes carry
+  `clearance` so trees/logs/mounds stay apart (the demo keeps ~5.5k trees/bushes with min spacing
+  > 3 m). `Sandbox/Scenes/terrain.scene.json` runs the demo grammar with ~138k instances (120k
+  grass tufts in ~2.4k merged batches, rocks, snow, mounds, ~4.5k mixed trees/understory with LODs
+  and two forest-ribbon landmarks); `BuildDecorationModels` and the scene decoration result release easily rebuilt
+  data (the instance list) after batching and `LoadScene` catches `std::bad_alloc` so a dense
+  run degrades to no decorations instead of crashing.
 - Image based lighting: `Renderer/Lighting/Environment.h/.cpp` defines a parametric gradient sky
   (`EnvironmentSettings`); `ComputeEnvironmentSh` numerically projects it onto SH L2 with the
   Lambert band factors folded in (diffuse = `albedo * EvaluateSkySh`), and `BuildEnvironmentBrdfLut`
@@ -394,6 +666,39 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   pass samples it. The GI/reflection SVGF history validation compares against the current-frame
   G-buffer, which is only valid for near-static pixels: moving pixels trust the motion vector and
   use a reduced sample-count cap so disocclusion ghosting clears in a few frames.
+- Water: a fullscreen compute pass (`Renderer/Shaders/water.comp.slang`, shared math in
+  `water.slang`) runs after the HDR lighting scope and blends into `composite.frag.slang`. The
+  surface footprint comes from the terrain heightfield (`gHeights`), coverage is stable at range,
+  and `WaterSettings`/`WaterUniform` (`Renderer/Water/WaterSettings.h`, `WaterSurface.h/.cpp`)
+  carry the authored JSON/binary v16 `water` block plus the sandbox `Water` window sliders. Waves
+  are a spectral FFT ocean (`Renderer/Water/OceanSimulation.h/.cpp`, CPU-side Tessendorf JONSWAP-
+  like wind sea + swell with Stockham-style FFT over height/slope/Jacobian foam fields, `Tests/
+  test_ocean.cpp`) blended with seven wind-spread analytic components with deep-water dispersion
+  (`omega = sqrt(g k)`), Gerstner-like choppiness, two-layer animated detail normals and a
+  displaced surface intersection with distance fades to avoid far-field shimmer; `spectralWavesEnabled`
+  (JSON/binary v16) toggles the FFT field, whose patch size follows the wind-speed dominant
+  wavelength and tiles in the shader with wrapped bilinear sampling. The CPU mirror has tests in
+  `Tests/test_water.cpp`. Distant shimmer is suppressed by a world-space pixel-footprint filter
+  (`WaterFootprint` / `WaterWaveFilter` in `water.slang`): each analytic wave component, the fbm
+  swell, the FFT ocean slopes (per-texel), both detail-normal layers, foam noise and screen-space
+  reflection confidence fade as their wavelength/texel approaches the footprint, the normal flattens
+  toward up, and the filtered slope variance is baked into roughness so far-field specular stays a
+  broad smooth highlight. Water is a
+  volume: above water the refracted scene is attenuated/in-scattered along the surface-to-bed path
+  (`WaterVolumeRadiance`), `surfaceOpacity` alpha-blends the translucent top layer, and an
+  underwater camera gets full-scene volume fog plus the underside surface (Snell's window, total
+  internal reflection and SSR). Foam forms only where a crest crashes (`WaterWaveBreaking` combines
+  Gerstner crest compression with crest height; recent past-time samples let it dissolve into a
+  trail); the shallow shoreline band only boosts broken-wave foam. Caustics are applied to
+  underwater receivers in `lighting.frag.slang`/`gi_shading.slang` via `WaterCausticPattern`.
+  `Sandbox/Scenes/water.scene.json` demos it; the `Water` window exposes the controls (including
+  `Spectral waves (FFT)`) and a `Dive below surface` button. SSR rejects hits below the water plane
+  (`rejectBelowY`) and the refraction offset is bounded and validated (must be underwater, behind
+  the water bed depth and not sky) so the submerged lake bed does not smear into the surface.
+  `VkCommandList::EndRendering` targets shader-read stages `eFragmentShader | eComputeShader` for
+  the color/depth attachments because the water, GI, reflection and SSS compute passes read the
+  attachments immediately after a render scope; missing the compute stage produced blocky
+  ray-traced GI/reflection artifacts on water.
 - Profiling: Tracy (on-demand). Use the `MRE_PROFILE_*` macros from `Utilities/Profiling.h` for CPU
   zones and `rhi::CommandList::BeginGpuZone/EndGpuZone` for GPU pass zones. Enabled via the
   `*-tracy` CMake presets (`MRE_ENABLE_TRACY=ON`, `VCPKG_MANIFEST_FEATURES=tracy`); connect with the

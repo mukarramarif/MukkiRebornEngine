@@ -1,0 +1,63 @@
+{
+  "name": "Water Test",
+  "assetRoot": "../../ThirdParty/glTF-Sample-Models/2.0",
+  "terrain": {
+    "enabled": true,
+    "seed": 7,
+    "resolution": 96,
+    "sizeMeters": 2048.0,
+    "maxHeightMeters": 200.0,
+    "continentFrequency": 1.6,
+    "mountainFrequency": 5.0,
+    "octaves": 6,
+    "lacunarity": 2.0,
+    "persistence": 0.5,
+    "ridgeSharpness": 1.6,
+    "mountainCoverage": 0.43,
+    "domainWarp": 0.35,
+    "hydraulicErosion": true,
+    "hydraulicDropletDensity": 0.3,
+    "thermalErosion": true,
+    "thermalIterations": 10,
+    "waterLevel": 0.3,
+    "beachBand": 0.03,
+    "snowLine": 0.65,
+    "treeLine": 0.52,
+    "rockSlope": 0.42,
+    "forestMoisture": 0.56,
+    "collision": false,
+    "friction": 0.8,
+    "lod": {
+      "enabled": true,
+      "chunkCells": 48,
+      "levels": 4,
+      "distanceMeters": 500.0,
+      "distanceScale": 2.0,
+      "rayTracingLod": 0
+    }
+  },
+  "water": {
+    "enabled": true,
+    "useTerrainWaterLevel": true,
+    "windDirectionDegrees": 30.0,
+    "windSpeed": 2.0,
+    "waveScale": 0.1,
+    "waveAmplitude": 0.35,
+    "waveChoppiness": 0.4,
+    "surfaceOpacity": 0.72,
+    "underwaterFogDensity": 1.0,
+    "foamThresholdMeters": 0.6,
+    "causticsEnabled": true
+  },
+  "objects": [],
+  "lights": [
+    {
+      "name": "Sun",
+      "type": "directional",
+      "direction": [-0.45, -1.0, -0.35],
+      "color": [1.0, 0.96, 0.9],
+      "intensity": 3.0,
+      "castShadows": true
+    }
+  ]
+}

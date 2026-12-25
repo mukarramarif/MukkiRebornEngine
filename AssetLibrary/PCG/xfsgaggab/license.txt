@@ -1,0 +1,8 @@
+Model Information:
+* title:	Snow Pile
+* source:	https://www.fab.com/listings/1f1f8a8f-2b0b-4ddf-aa80-5c0578e3b46c
+* author:	Quixel Megascans (Epic Games)
+
+Model License:
+* license type:	Fab Standard License (free Quixel Megascans asset on Fab)
+* requirements:	Keep this notice with the asset; see the listing for the full terms.

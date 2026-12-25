@@ -17,6 +17,9 @@ namespace mukki
 
 [[noreturn]] void OnAssertFailed(const char* expression, std::string_view message, const std::source_location& location);
 
+// Two-argument overload for asserts without a message.
+[[noreturn]] void OnAssertFailed(const char* expression, const std::source_location& location);
+
 } // namespace mukki
 
 #if defined(MRE_DISABLE_ASSERTS) || defined(NDEBUG)
@@ -29,7 +32,7 @@ namespace mukki
         if (!(expr)) [[unlikely]]                                                                                      \
         {                                                                                                              \
             ::mukki::OnAssertFailed(                                                                                   \
-                #expr, __VA_OPT__(std::format(__VA_ARGS__)), std::source_location::current());                         \
+                #expr __VA_OPT__(,) __VA_OPT__(std::format(__VA_ARGS__)), std::source_location::current());            \
         }                                                                                                              \
     } while (false)
 #define MRE_VERIFY(expr, ...)                                                                                          \

@@ -26,22 +26,8 @@ https://github.com/user-attachments/assets/78b79053-3ed6-4d1a-850c-03a4e3dcfa5d
 
 ## Setup
 
-Set `VCPKG_ROOT` once so the CMake presets can find the vcpkg toolchain:
-
-```powershell
-# Windows (persistent, restart your terminal afterwards)
-[Environment]::SetEnvironmentVariable('VCPKG_ROOT', 'C:\path\to\vcpkg', 'User')
-```
-
-```sh
-# Linux
-echo 'export VCPKG_ROOT=$HOME/vcpkg' >> ~/.bashrc
-```
-
 Dependencies are declared in `vcpkg.json` and installed automatically in manifest mode on the first
-configure into `build/<preset>/vcpkg_installed`. That first configure can take several minutes while
-vcpkg builds the dependencies. `tinygltf` is pinned to 2.9.3 because the 3.0.0 port hash no longer
-matches GitHub's regenerated tarball.
+configure into `build/<preset>/vcpkg_installed`.
 
 Sample assets live in two submodules (about 1.7 GB and 12 MB, cloned shallow):
 
@@ -49,13 +35,6 @@ Sample assets live in two submodules (about 1.7 GB and 12 MB, cloned shallow):
 git clone --recurse-submodules <repository-url>
 # or, in an existing checkout
 git submodule update --init --depth 1
-```
-
-`ThirdParty/glTF-Sample-Assets` uses a sparse checkout (only
-`Models/DiffuseTransmissionPlant`) to keep the download small; after initializing it run:
-
-```sh
-git -C ThirdParty/glTF-Sample-Assets sparse-checkout set Models/DiffuseTransmissionPlant
 ```
 
 Without the submodules the engine still builds and tests pass, but the demo scenes cannot load their
@@ -672,7 +651,7 @@ in-memory edits to `<exe>\scenes\<name>.mres`, and `Save JSON` dumps them back t
 ## Layout
 
 - `Application/` - windowing, input, keybinds, camera, ImGui styles
-- `Assets/` - asset loading (glTF via tinygltf, KTX2 planned)
+- `Assets/` - asset loading (glTF/FBX via assimp, KTX2 planned)
 - `Core/` - engine core (version, time)
 - `Physics/` - Box3D rigid body world (single threaded, fixed-step accumulator)
 - `Renderer/RHI/` - vendor-agnostic render hardware interface (device, command lists, resources)
@@ -686,7 +665,7 @@ in-memory edits to `<exe>\scenes\<name>.mres`, and `Save JSON` dumps them back t
 - `Scene/` - scene description, JSON authoring (nlohmann/json) and `MRES` bytecode
 - `Tools/` - command line tools (`mukki_scene_compiler`)
 - `ThirdParty/` - submodules (glTF sample models, glTF sample assets)
-- `overlay-ports/` - local vcpkg ports (tinygltf, box3d)
+- `overlay-ports/` - local vcpkg ports (box3d, kubazip)
 - `Utilities/` - logging, asserts, future containers and allocators
 - `Tests/` - GoogleTest unit tests
 - `Sandbox/` - sandbox executable and `Scenes/demo.scene.json`

@@ -41,6 +41,9 @@ struct GiUniform
     float4 skyHorizon;
     float4 skyGround;
     float4 skyMap;         // x: bindless index, y: sampler index, z: has map, w: unused
+    float4 waterLevelBounds; // x: water level, yz: footprint min, w: active
+    float4 waterFootprint;   // xy: footprint max, z: caustics enabled, w: caustic strength
+    float4 waterCaustics;    // x: caustic scale, y: caustic speed, z: time, w: unused
 };
 
 struct GpuGeometryData
@@ -57,12 +60,16 @@ struct GpuGeometryData
     float4 sheen;               // rgb: sheenColorFactor, a: sheenRoughnessFactor
     uint4 sheenTextureIndices;  // x: sheenColorTexture, y: sheenRoughnessTexture
     uint4 sheenSamplerIndices;
+    float4 clearcoat;           // x: clearcoatFactor, y: clearcoatRoughnessFactor
+    uint4 clearcoatTextureIndices; // x: clearcoatTexture, y: clearcoatRoughnessTexture
+    uint4 clearcoatSamplerIndices;
     float4 emissive;            // rgb: emissiveFactor (incl. strength)
     uint4 emissiveTextureIndices; // x: emissiveTexture
     uint4 emissiveSamplerIndices; // x: emissive sampler
     float4 subsurface;            // rgb: diffuseTransmissionColor, a: factor
     uint4 subsurfaceTextureIndices; // x: diffuseTransmissionTexture, y: color texture
     uint4 subsurfaceSamplerIndices;
+    uint4 uvTransform;            // x: bindless UV transform buffer (0xFFFFFFFF = identity), y: material index
 };
 
 struct GpuGiProbe

@@ -1,6 +1,12 @@
 #include "Scene/SceneDescription.h"
 
+#include "PCG/PcgParser.h"
+#include "PCG/PcgValidator.h"
+#include "Utilities/PathUtils.h"
+
 #include <cmath>
+#include <fstream>
+#include <iterator>
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/trigonometric.hpp>
@@ -68,6 +74,62 @@ std::filesystem::path ResolveModelPath(const SceneDescription& scene, const Scen
         return modelPath;
     }
     return scene.assetRoot / modelPath;
+}
+
+bool PrepareSceneDecorations(SceneDescription& scene, std::string& error)
+{
+    error.clear();
+    if (!scene.decorations.enabled)
+    {
+        return true;
+    }
+
+    SceneDecorations& decorations = scene.decorations;
+    const auto resolve = [&scene](const std::filesystem::path& path) {
+        return path.is_absolute() || scene.assetRoot.empty() ? path : scene.assetRoot / path;
+    };
+
+    PcgCatalog catalog{};
+    if (!LoadPcgCatalog(resolve(decorations.catalogPath), catalog, error))
+    {
+        error = "decorations catalog: " + error;
+        return false;
+    }
+
+    std::string source = decorations.programSource;
+    if (source.empty() && !decorations.programPath.empty())
+    {
+        std::ifstream stream{resolve(decorations.programPath), std::ios::binary};
+        if (!stream)
+        {
+            error = "failed to open the decorations program '" +
+                    PathToUtf8(decorations.programPath) + "'";
+            return false;
+        }
+        source.assign(
+            std::istreambuf_iterator<char>{stream},
+            std::istreambuf_iterator<char>{});
+    }
+    if (source.empty())
+    {
+        error = "the decorations block requires a 'program' file or an inline 'source'";
+        return false;
+    }
+
+    PcgAst ast{};
+    if (!ParsePcgProgram(source, ast, error))
+    {
+        error = "decorations program: " + error;
+        return false;
+    }
+    if (!ValidatePcgProgram(ast, catalog, error))
+    {
+        error = "decorations program: " + error;
+        return false;
+    }
+
+    decorations.programSource = std::move(source);
+    return true;
 }
 
 } // namespace mukki

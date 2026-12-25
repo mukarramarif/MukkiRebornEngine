@@ -5,6 +5,8 @@
 #include "brdf.slang"
 #include "sheen_brdf.slang"
 #include "sky.slang"
+#include "water.slang"
+#include "texture_transform.slang"
 
 // Environment-aware sky radiance for rays that miss the scene (loaded equirect map or gradient).
 // Falls back to the flat sky color when image based lighting is disabled.
@@ -253,6 +255,8 @@ struct SurfaceSample
     float attenuationDistance;
     float3 sheenColor;
     float sheenRoughness;
+    float clearcoatFactor;
+    float clearcoatRoughness;
     float3 emissive;
     float3 subsurfaceColor;
     float subsurfaceFactor;
@@ -315,46 +319,69 @@ SurfaceSample LoadSurface(
     const float2 uv1 = LoadFloat2(vertexBuffer, i1 * stride + 24u);
     const float2 uv2 = LoadFloat2(vertexBuffer, i2 * stride + 24u);
     const float2 uv = uv0 * w0 + uv1 * barycentrics.x + uv2 * barycentrics.y;
+    const uint4 uvTransform = geometry.uvTransform;
+    const float2 baseColorUv = TransformMaterialUv(uvTransform, kUvSlotBaseColor, uv);
+    const float2 transmissionUv = TransformMaterialUv(uvTransform, kUvSlotTransmission, uv);
+    const float2 thicknessUv = TransformMaterialUv(uvTransform, kUvSlotThickness, uv);
+    const float2 sheenColorUv = TransformMaterialUv(uvTransform, kUvSlotSheenColor, uv);
+    const float2 sheenRoughnessUv = TransformMaterialUv(uvTransform, kUvSlotSheenRoughness, uv);
+    const float2 clearcoatUv = TransformMaterialUv(uvTransform, kUvSlotClearcoat, uv);
+    const float2 clearcoatRoughnessUv =
+        TransformMaterialUv(uvTransform, kUvSlotClearcoatRoughness, uv);
+    const float2 emissiveUv = TransformMaterialUv(uvTransform, kUvSlotEmissive, uv);
+    const float2 subsurfaceUv = TransformMaterialUv(uvTransform, kUvSlotDiffuseTransmission, uv);
+    const float2 subsurfaceColorUv =
+        TransformMaterialUv(uvTransform, kUvSlotDiffuseTransmissionColor, uv);
 
     const float4 baseColorSample =
         gTextures[NonUniformResourceIndex(geometry.textureIndices.x)].SampleLevel(
             gSamplers[NonUniformResourceIndex(geometry.samplerIndices.x)],
-            uv,
+            baseColorUv,
             0.0);
     const float transmissionSample =
         gTextures[NonUniformResourceIndex(geometry.volumeTextureIndices.x)].SampleLevel(
             gSamplers[NonUniformResourceIndex(geometry.volumeSamplerIndices.x)],
-            uv,
+            transmissionUv,
             0.0).r;
     const float thicknessSample =
         gTextures[NonUniformResourceIndex(geometry.volumeTextureIndices.y)].SampleLevel(
             gSamplers[NonUniformResourceIndex(geometry.volumeSamplerIndices.y)],
-            uv,
+            thicknessUv,
             0.0).g;
     const float3 sheenColorSample =
         gTextures[NonUniformResourceIndex(geometry.sheenTextureIndices.x)].SampleLevel(
             gSamplers[NonUniformResourceIndex(geometry.sheenSamplerIndices.x)],
-            uv,
+            sheenColorUv,
             0.0).rgb;
     const float sheenRoughnessSample =
         gTextures[NonUniformResourceIndex(geometry.sheenTextureIndices.y)].SampleLevel(
             gSamplers[NonUniformResourceIndex(geometry.sheenSamplerIndices.y)],
-            uv,
+            sheenRoughnessUv,
             0.0).a;
+    const float clearcoatSample =
+        gTextures[NonUniformResourceIndex(geometry.clearcoatTextureIndices.x)].SampleLevel(
+            gSamplers[NonUniformResourceIndex(geometry.clearcoatSamplerIndices.x)],
+            clearcoatUv,
+            0.0).r;
+    const float clearcoatRoughnessSample =
+        gTextures[NonUniformResourceIndex(geometry.clearcoatTextureIndices.y)].SampleLevel(
+            gSamplers[NonUniformResourceIndex(geometry.clearcoatSamplerIndices.y)],
+            clearcoatRoughnessUv,
+            0.0).g;
     const float3 emissiveSample =
         gTextures[NonUniformResourceIndex(geometry.emissiveTextureIndices.x)].SampleLevel(
             gSamplers[NonUniformResourceIndex(geometry.emissiveSamplerIndices.x)],
-            uv,
+            emissiveUv,
             0.0).rgb;
     const float subsurfaceFactorSample =
         gTextures[NonUniformResourceIndex(geometry.subsurfaceTextureIndices.x)].SampleLevel(
             gSamplers[NonUniformResourceIndex(geometry.subsurfaceSamplerIndices.x)],
-            uv,
+            subsurfaceUv,
             0.0).a;
     const float3 subsurfaceColorSample =
         gTextures[NonUniformResourceIndex(geometry.subsurfaceTextureIndices.y)].SampleLevel(
             gSamplers[NonUniformResourceIndex(geometry.subsurfaceSamplerIndices.y)],
-            uv,
+            subsurfaceColorUv,
             0.0).rgb;
 
     SurfaceSample surface;
@@ -378,6 +405,8 @@ SurfaceSample LoadSurface(
     surface.attenuationDistance = geometry.attenuation.a;
     surface.sheenColor = geometry.sheen.rgb * sheenColorSample;
     surface.sheenRoughness = saturate(geometry.sheen.a * sheenRoughnessSample);
+    surface.clearcoatFactor = saturate(geometry.clearcoat.x * clearcoatSample);
+    surface.clearcoatRoughness = saturate(geometry.clearcoat.y * clearcoatRoughnessSample);
     surface.emissive = geometry.emissive.rgb * emissiveSample;
     surface.subsurfaceColor = geometry.subsurface.rgb * subsurfaceColorSample;
     surface.subsurfaceFactor = saturate(geometry.subsurface.a * subsurfaceFactorSample);
@@ -469,7 +498,9 @@ float3 ShadeOpaqueSurface(
     // add their emitted radiance regardless of lighting. Subsurface materials move part of the
     // diffuse lobe into the back-lit diffuse transmission term added below.
     const float3 diffuseAlbedo = surface.baseColor * (1.0 - surface.subsurfaceFactor);
-    float3 radiance = diffuseAlbedo * GiIrradianceOverPi(normal) + surface.emissive;
+    const float clearcoatAmbientWeight = 1.0 - surface.clearcoatFactor * 0.04;
+    float3 radiance =
+        diffuseAlbedo * GiIrradianceOverPi(normal) * clearcoatAmbientWeight + surface.emissive;
 
     if (sunActive)
     {
@@ -522,36 +553,79 @@ float3 ShadeOpaqueSurface(
             visibility /= float(sampleCount);
         }
 
-        const float3 sunRadiance =
-            gGi.sunColor.rgb * gGi.sunDirectionIntensity.w * visibility;
-        radiance += EvaluateCookTorrance(
-            diffuseAlbedo,
-            f0,
-            surface.metalness,
-            roughness,
-            normal,
-            viewDirection,
-            sunDirection,
-            sunRadiance);
-        if (surface.subsurfaceFactor > 0.0)
+        // Sun caustics on underwater receivers (mirrors the deferred lighting pass).
+        float causticFactor = 1.0;
+        if (gGi.waterLevelBounds.w > 0.5 && gGi.waterFootprint.z > 0.5 &&
+            gGi.waterFootprint.w > 0.0)
         {
-            radiance += SubsurfaceTransmissionRadiance(
-                surface.subsurfaceColor,
-                surface.subsurfaceFactor,
-                surface.metalness,
-                rawSunNdotL,
-                sunRadiance);
+            const float waterLevel = gGi.waterLevelBounds.x;
+            const float2 minXz = gGi.waterLevelBounds.yz;
+            const float2 maxXz = gGi.waterFootprint.xy;
+            if (hitPosition.y < waterLevel && hitPosition.x >= minXz.x &&
+                hitPosition.x <= maxXz.x && hitPosition.z >= minXz.y &&
+                hitPosition.z <= maxXz.y && sunDirection.y > 0.05)
+            {
+                const float depth = waterLevel - hitPosition.y;
+                const float2 surfaceXz =
+                    hitPosition.xz + sunDirection.xz * (depth / sunDirection.y);
+                const float time = gGi.waterCaustics.z * gGi.waterCaustics.y;
+                const float pattern =
+                    WaterCausticPattern(surfaceXz * (0.02 * gGi.waterCaustics.x), time);
+                const float cameraDistance = distance(gGi.cameraPosition.xyz, hitPosition);
+                const float depthFade =
+                    (1.0 / (1.0 + depth * 0.08)) * saturate(1.0 - cameraDistance / 900.0);
+                causticFactor = 1.0 + gGi.waterFootprint.w * pattern * depthFade;
+            }
         }
-        if (any(surface.sheenColor > 1e-5))
+
+        const float3 sunRadiance =
+            gGi.sunColor.rgb * gGi.sunDirectionIntensity.w * visibility * causticFactor;
+        float clearcoatBaseAttenuation = 1.0;
+        float3 clearcoatRadiance = float3(0.0);
+        if (sunNdotL > 0.0)
         {
-            radiance += EvaluateSheenBRDF(
-                surface.sheenColor,
-                surface.sheenRoughness,
+            clearcoatRadiance = EvaluateClearcoat(
+                surface.clearcoatFactor,
+                surface.clearcoatRoughness,
                 normal,
                 viewDirection,
                 sunDirection,
                 sunRadiance,
-                sunNdotL);
+                sunNdotL,
+                clearcoatBaseAttenuation);
+        }
+        radiance += EvaluateCookTorrance(
+                        diffuseAlbedo,
+                        f0,
+                        surface.metalness,
+                        roughness,
+                        normal,
+                        viewDirection,
+                        sunDirection,
+                        sunRadiance) *
+                    clearcoatBaseAttenuation;
+        radiance += clearcoatRadiance;
+        if (surface.subsurfaceFactor > 0.0)
+        {
+            radiance += SubsurfaceTransmissionRadiance(
+                           surface.subsurfaceColor,
+                           surface.subsurfaceFactor,
+                           surface.metalness,
+                           rawSunNdotL,
+                           sunRadiance) *
+                       clearcoatBaseAttenuation;
+        }
+        if (any(surface.sheenColor > 1e-5))
+        {
+            radiance += EvaluateSheenBRDF(
+                           surface.sheenColor,
+                           surface.sheenRoughness,
+                           normal,
+                           viewDirection,
+                           sunDirection,
+                           sunRadiance,
+                           sunNdotL) *
+                       clearcoatBaseAttenuation;
         }
     }
 
@@ -606,34 +680,53 @@ float3 ShadeOpaqueSurface(
 
             const float3 lightRadiance =
                 light.color.rgb * light.directionIntensity.w * attenuation * cone * visibility;
-            radiance += EvaluateCookTorrance(
-                diffuseAlbedo,
-                f0,
-                surface.metalness,
-                roughness,
-                normal,
-                viewDirection,
-                lightDirection,
-                lightRadiance);
-            if (backLit)
+            const float lightNdotL = max(rawNdotL, 0.0);
+            float lightCoatAttenuation = 1.0;
+            float3 lightCoatRadiance = float3(0.0);
+            if (lightNdotL > 0.0)
             {
-                radiance += SubsurfaceTransmissionRadiance(
-                    surface.subsurfaceColor,
-                    surface.subsurfaceFactor,
-                    surface.metalness,
-                    rawNdotL,
-                    lightRadiance);
-            }
-            if (any(surface.sheenColor > 1e-5))
-            {
-                radiance += EvaluateSheenBRDF(
-                    surface.sheenColor,
-                    surface.sheenRoughness,
+                lightCoatRadiance = EvaluateClearcoat(
+                    surface.clearcoatFactor,
+                    surface.clearcoatRoughness,
                     normal,
                     viewDirection,
                     lightDirection,
                     lightRadiance,
-                    saturate(rawNdotL));
+                    lightNdotL,
+                    lightCoatAttenuation);
+            }
+            radiance += EvaluateCookTorrance(
+                            diffuseAlbedo,
+                            f0,
+                            surface.metalness,
+                            roughness,
+                            normal,
+                            viewDirection,
+                            lightDirection,
+                            lightRadiance) *
+                        lightCoatAttenuation;
+            radiance += lightCoatRadiance;
+            if (backLit)
+            {
+                radiance += SubsurfaceTransmissionRadiance(
+                                surface.subsurfaceColor,
+                                surface.subsurfaceFactor,
+                                surface.metalness,
+                                rawNdotL,
+                                lightRadiance) *
+                            lightCoatAttenuation;
+            }
+            if (any(surface.sheenColor > 1e-5))
+            {
+                radiance += EvaluateSheenBRDF(
+                                surface.sheenColor,
+                                surface.sheenRoughness,
+                                normal,
+                                viewDirection,
+                                lightDirection,
+                                lightRadiance,
+                                lightNdotL) *
+                            lightCoatAttenuation;
             }
         }
     }

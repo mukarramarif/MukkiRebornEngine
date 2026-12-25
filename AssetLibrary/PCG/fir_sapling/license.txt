@@ -1,0 +1,7 @@
+Model Information:
+* title:	Fir Sapling
+* source:	https://polyhaven.com/a/fir_sapling
+* author:	Poly Haven contributors
+
+Model License:
+* license type:	CC0 1.0 Universal (public domain)

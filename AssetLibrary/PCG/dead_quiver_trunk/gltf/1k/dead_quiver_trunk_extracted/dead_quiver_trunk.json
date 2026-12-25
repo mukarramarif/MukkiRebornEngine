@@ -1,0 +1,15 @@
+{
+  "id": "dead_quiver_trunk",
+  "name": "Dead Quiver Trunk",
+  "categories": [
+    "nature",
+    "props"
+  ],
+  "semanticTags": {
+    "environment": [
+      "desert biome",
+      "grassland biome"
+    ],
+    "maxSize": 4.0
+  }
+}

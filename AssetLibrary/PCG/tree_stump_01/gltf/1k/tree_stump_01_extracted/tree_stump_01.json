@@ -1,0 +1,15 @@
+{
+  "id": "tree_stump_01",
+  "name": "Tree Stump 01",
+  "categories": [
+    "nature",
+    "props"
+  ],
+  "semanticTags": {
+    "environment": [
+      "forest biome",
+      "rural"
+    ],
+    "maxSize": 3.0
+  }
+}

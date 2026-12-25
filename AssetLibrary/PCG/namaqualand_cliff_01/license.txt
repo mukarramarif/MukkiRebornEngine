@@ -1,0 +1,7 @@
+Model Information:
+* title:	Namaqualand Cliff 01
+* source:	https://polyhaven.com/a/namaqualand_cliff_01
+* author:	Poly Haven contributors
+
+Model License:
+* license type:	CC0 1.0 Universal (public domain)

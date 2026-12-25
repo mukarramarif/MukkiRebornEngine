@@ -1,0 +1,15 @@
+{
+  "id": "othonna_cerarioides",
+  "name": "Othonna Cerarioides",
+  "categories": [
+    "nature",
+    "trees"
+  ],
+  "semanticTags": {
+    "environment": [
+      "desert biome",
+      "grassland biome"
+    ],
+    "maxSize": 10.0
+  }
+}

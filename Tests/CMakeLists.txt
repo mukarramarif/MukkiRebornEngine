@@ -3,12 +3,15 @@ find_package(GTest CONFIG REQUIRED)
 add_executable(mukki_tests
     test_animation.cpp
     test_async_gltf_loader.cpp
+    test_audio.cpp
     test_camera.cpp
     test_cloud_noise.cpp
     test_cluster_grid.cpp
     test_engine.cpp
     test_environment.cpp
+    test_frustum.cpp
     test_gi_atrous_schedule.cpp
+    test_grass.cpp
     test_gi_probes.cpp
     test_gltf_loader.cpp
     test_hdr_loader.cpp
@@ -17,7 +20,14 @@ add_executable(mukki_tests
     test_light_selection.cpp
     test_log.cpp
     test_meshlet_builder.cpp
+    test_model_lod.cpp
+    test_ocean.cpp
     test_path_utils.cpp
+    test_pcg_catalog.cpp
+    test_pcg_batching.cpp
+    test_pcg_parser.cpp
+    test_pcg_rewriter.cpp
+    test_pcg_terrain_graph.cpp
     test_physics.cpp
     test_plane_controller.cpp
     test_resources.cpp
@@ -29,9 +39,11 @@ add_executable(mukki_tests
     test_subsurface.cpp
     test_terrain.cpp
     test_vk_conversions.cpp
+    test_water.cpp
 )
 target_compile_definitions(mukki_tests PRIVATE MRE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/..")
 target_link_libraries(mukki_tests PRIVATE mukki::engine GTest::gtest_main)
+mre_copy_tracy_runtime(mukki_tests)
 
 include(GoogleTest)
 gtest_discover_tests(mukki_tests)

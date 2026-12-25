@@ -1,0 +1,15 @@
+{
+  "id": "vcyiedgfa",
+  "name": "Snow Embankment 02",
+  "categories": [
+    "nature",
+    "snow"
+  ],
+  "semanticTags": {
+    "environment": [
+      "tundra biome",
+      "taiga biome"
+    ],
+    "maxSize": 4.0
+  }
+}

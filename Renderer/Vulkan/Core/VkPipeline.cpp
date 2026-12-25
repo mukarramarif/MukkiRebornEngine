@@ -181,13 +181,23 @@ VkPipeline::VkPipeline(const vk::raii::Device& device, const rhi::PipelineDesc& 
 
     const vk::PipelineColorBlendAttachmentState colorBlendAttachment = vk::PipelineColorBlendAttachmentState{}
                                                                            .setBlendEnable(desc.blend)
-                                                                           .setSrcColorBlendFactor(vk::BlendFactor::eSrcAlpha)
+                                                                           .setSrcColorBlendFactor(
+                                                                               desc.additiveBlend
+                                                                                   ? vk::BlendFactor::eOne
+                                                                                   : vk::BlendFactor::eSrcAlpha)
                                                                            .setDstColorBlendFactor(
-                                                                               vk::BlendFactor::eOneMinusSrcAlpha)
+                                                                               desc.additiveBlend
+                                                                                   ? vk::BlendFactor::eOne
+                                                                                   : vk::BlendFactor::eOneMinusSrcAlpha)
                                                                            .setColorBlendOp(vk::BlendOp::eAdd)
-                                                                           .setSrcAlphaBlendFactor(vk::BlendFactor::eOne)
+                                                                           .setSrcAlphaBlendFactor(
+                                                                               desc.additiveBlend
+                                                                                   ? vk::BlendFactor::eOne
+                                                                                   : vk::BlendFactor::eOne)
                                                                            .setDstAlphaBlendFactor(
-                                                                               vk::BlendFactor::eOneMinusSrcAlpha)
+                                                                               desc.additiveBlend
+                                                                                   ? vk::BlendFactor::eOne
+                                                                                   : vk::BlendFactor::eOneMinusSrcAlpha)
                                                                            .setAlphaBlendOp(vk::BlendOp::eAdd)
                                                                            .setColorWriteMask(
                                                                                vk::ColorComponentFlagBits::eR |

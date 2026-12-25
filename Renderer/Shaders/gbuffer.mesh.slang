@@ -49,6 +49,9 @@ struct GpuObjectData
     float4 sheen;
     uint4 sheenTextureIndices;
     uint4 sheenSamplerIndices;
+    float4 clearcoat;
+    uint4 clearcoatTextureIndices;
+    uint4 clearcoatSamplerIndices;
     float4 emissive;
     uint4 emissiveTextureIndices;
     uint4 emissiveSamplerIndices;
@@ -56,6 +59,7 @@ struct GpuObjectData
     uint4 subsurfaceTextureIndices;
     uint4 subsurfaceSamplerIndices;
     uint4 skinning;
+    uint4 uvTransform;
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<SceneUniform> gScene;

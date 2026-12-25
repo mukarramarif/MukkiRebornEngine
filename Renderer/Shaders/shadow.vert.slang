@@ -35,6 +35,9 @@ struct GpuObjectData
     float4 sheen;
     uint4 sheenTextureIndices;
     uint4 sheenSamplerIndices;
+    float4 clearcoat;
+    uint4 clearcoatTextureIndices;
+    uint4 clearcoatSamplerIndices;
     float4 emissive;
     uint4 emissiveTextureIndices;
     uint4 emissiveSamplerIndices;
@@ -42,6 +45,7 @@ struct GpuObjectData
     uint4 subsurfaceTextureIndices;
     uint4 subsurfaceSamplerIndices;
     uint4 skinning; // x: joint offset, y: previous joint offset, z: joint count, w: 1 = skinned
+    uint4 uvTransform;
 };
 
 // Must match mukki::DeferredRenderer::GpuMorphData.

@@ -1,0 +1,15 @@
+{
+  "id": "fir_sapling",
+  "name": "Fir Sapling",
+  "categories": [
+    "nature",
+    "trees"
+  ],
+  "semanticTags": {
+    "environment": [
+      "taiga biome",
+      "forest biome"
+    ],
+    "maxSize": 12.0
+  }
+}

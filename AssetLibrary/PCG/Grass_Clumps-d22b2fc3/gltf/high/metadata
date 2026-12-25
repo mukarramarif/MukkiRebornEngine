@@ -1,0 +1,167 @@
+{
+	"assetNamespace": "fab",
+	"listing":
+	{
+		"averageRating": 5,
+		"createdAt": "",
+		"description": "<p><strong>Maps:</strong> Normal Cavity Specular Basecolor Translucency Bump Displacement Opacity Roughness</p><p> </p><p><span>Create high-quality 3D experiences and worlds with Quixel Megascans. Browse thousands of photorealistic assets and environments, including materials, 3D assets, plants, decals, and more available </span><a target=\"_blank\" href=\"https://www.fab.com/sellers/Quixel\" rel=\"noopener noreferrer nofollow\"><span><u>here</u></span></a><span> on Fab.</span></p><p></p><p><span>For any questions or support regarding Quixel content, please get in touch </span><a target=\"_blank\" href=\"https://support.fab.com/s/?ProductOrigin=1PC\" rel=\"noopener noreferrer nofollow\"><span><u>here</u></span></a><span>.</span></p>",
+		"isAiForbidden": false,
+		"isAiGenerated": false,
+		"lastUpdatedAt": "",
+		"listingType": "3d-model",
+		"media": "https://media.fab.com/image_previews/gallery_images/7e56aae2-d81a-49e4-89c3-45de5e57be81/5aaa929b-05b8-445b-8880-4a6c92f1ed4c.jpeg",
+		"publishedAt": "2026-11-07T09:35:04.412742Z",
+		"reviewCount": 1,
+		"thumbnail": "https://media.fab.com/image_previews/gallery_images/da9cc3b4-32f3-4105-8d89-4b5988435745/67fa0e53-b730-4211-aed9-9634e36ceead.jpeg",
+		"title": "Grass Clumps",
+		"uid": "d22b2fc3-9389-4d39-894c-5369a7e49ddf",
+		"updatedAt": "",
+		"user":
+		{
+			"coverImageUrl": "https://cdn1.epicgames.com/fab/seller/o-cbf5bbfdb340d6a839b5520cb31328/cover/67dbdb8f.jpg",
+			"profileImageUrl": "https://cdn1.epicgames.com/fab/seller/o-cbf5bbfdb340d6a839b5520cb31328/profile/39e5dabd.png",
+			"sellerName": "Quixel Megascans",
+			"uid": "45ea3429-f62c-4f17-aa15-5bb9dfcd0079"
+		},
+		"tags": [
+			{
+				"name": "Lawn",
+				"slug": "lawn",
+				"uid": "0232e4c1-3078-4c85-9e3b-6cadb212daf1"
+			},
+			{
+				"name": "Garden",
+				"slug": "garden",
+				"uid": "1f405a73-7135-4e7d-a7b2-61e5c33faebf"
+			},
+			{
+				"name": "Grass",
+				"slug": "grass",
+				"uid": "3377d4ed-aa0f-458d-a9a8-6a8c2a40dc77"
+			},
+			{
+				"name": "Green",
+				"slug": "green",
+				"uid": "38657bda-cbb3-496e-a759-63d621634c91"
+			},
+			{
+				"name": "Ground",
+				"slug": "ground",
+				"uid": "3baab37a-91ee-4554-acbb-3a54f62d165e"
+			},
+			{
+				"name": "Brown",
+				"slug": "brown",
+				"uid": "46a6c557-ab50-4a88-adef-444cf625e8e2"
+			},
+			{
+				"name": "Grassland",
+				"slug": "grassland",
+				"uid": "51e154d7-a314-4401-b04e-13ee74ee332d"
+			},
+			{
+				"name": "Dry",
+				"slug": "dry",
+				"uid": "57bdc10e-4b1d-405c-95ac-9acaf22d3618"
+			},
+			{
+				"name": "Blade",
+				"slug": "blade",
+				"uid": "5e604525-d801-4295-a85f-ca151accd677"
+			},
+			{
+				"name": "Tuft",
+				"slug": "tuft",
+				"uid": "a2938b13-46fb-4c74-9351-2784ef02dae7"
+			},
+			{
+				"name": "Patch",
+				"slug": "patch",
+				"uid": "ae4bcaf4-8fda-441e-a02c-d4a9b0624eae"
+			},
+			{
+				"name": "Cluster",
+				"slug": "cluster",
+				"uid": "ba1a36e7-1c3b-4900-acc2-2ff827185724"
+			},
+			{
+				"name": "Field",
+				"slug": "field",
+				"uid": "c64fe52b-90d3-4ace-baf7-f29fb0b37a86"
+			},
+			{
+				"name": "Meadow",
+				"slug": "meadow",
+				"uid": "c723f05d-021b-4960-b2ad-44bc317f0667"
+			},
+			{
+				"name": "Dead",
+				"slug": "dead",
+				"uid": "f39577a0-c1c8-43b1-b85c-44bd22e4865c"
+			}
+		],
+		"category":
+		{
+			"name": "Plants",
+			"path": "nature-plants/plants",
+			"slug": "nature-plants--plants",
+			"uid": "0960b146-a638-41e5-9d36-6ac525ff2861"
+		},
+		"assetFormats": [
+			{
+				"assetFormatType":
+				{
+					"name": "FBX",
+					"groupName": "3D Exchange Formats",
+					"code": "fbx",
+					"icon": "cube",
+					"extensions": [
+						"fbx"
+					]
+				}
+			},
+			{
+				"assetFormatType":
+				{
+					"name": "Additional files",
+					"groupName": "Other Formats",
+					"code": "additional-files",
+					"icon": "file",
+					"extensions": [
+						"zip"
+					]
+				}
+			},
+			{
+				"assetFormatType":
+				{
+					"name": "GLTF",
+					"groupName": "3D Exchange Formats",
+					"code": "gltf",
+					"icon": "cube",
+					"extensions": [
+						"gltf"
+					]
+				}
+			}
+		],
+		"_PluginMetas":
+		{
+			"apiDataVersion": "0.0.1",
+			"entitlementUid": "",
+			"cacheSize": 0,
+			"downloaded": []
+		}
+	},
+	"target": "",
+	"quality": "high",
+	"format": "gltf",
+	"fileId": "0ee80e08-93cd-4c45-a57e-78e118290b2e",
+	"platformIncluded": "",
+	"distributionPointBaseUrls": [],
+	"distributionMethod": "",
+	"entitlementUid": "",
+	"invertedNormal": false,
+	"isConverted": false,
+	"isQuixel": true
+}

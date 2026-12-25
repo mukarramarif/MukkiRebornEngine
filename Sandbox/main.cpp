@@ -4,7 +4,10 @@
 #include "Application/Keybinds.h"
 #include "Application/PlaneController.h"
 #include "Application/Window.h"
+#include "Audio/AudioEngine.h"
 #include "Core/JobSystem.h"
+#include "PCG/PcgParser.h"
+#include "PCG/PcgValidator.h"
 #include "Physics/PhysicsWorld.h"
 #include "Renderer/Debug/DebugLines.h"
 #include "Renderer/Deferred/DeferredRenderer.h"
@@ -66,8 +69,47 @@ const char* LightTypeLabel(mukki::LightType type)
     return "point";
 }
 
-// Chase camera offset in airplane local space (behind = +Z, above = +Y, in metres).
-constexpr glm::vec3 kChaseLocalOffset{0.0f, 1.4f, 2.0f};
+// Chase camera offset in airplane local space (behind = +Z, above = +Y, in metres). The POV
+// distance slider scales this offset so the camera can sit close behind the plane or far away.
+constexpr float kChaseHeightRatio = 0.7f;
+constexpr float kMinFlightCameraDistance = 0.5f;
+constexpr float kMaxFlightCameraDistance = 30.0f;
+// The chase camera smooths its pose but is capped so it can never trail far behind the plane: at
+// 140 m/s the previous exponential smoothing lagged by tens of metres, which made the plane tiny.
+constexpr float kChaseFollowRate = 25.0f;      // 1/s
+constexpr float kChaseMaxDistanceScale = 1.15f;
+// Clearance kept between the camera and the airplane's bounds so the camera never sits inside the
+// model regardless of the instance scale (the flight scene plane is authored 35x).
+constexpr float kChaseBoundsMargin = 0.75f;
+// Flight near plane. The chase camera sits ~1.5 m from the plane, so a metre-scale near plane
+// would clip the model when the POV distance is at its minimum.
+constexpr float kFlightNearPlane = 0.25f;
+constexpr float kFlightFarPlane = 25000.0f;
+
+// Fallback jet loop (filtered brown noise + rumble) used when the authored clip is missing, so the
+// flight demo still has engine audio out of the box. Deterministic, one second, stereo 48 kHz.
+std::vector<float> BuildProceduralJetLoop(std::uint32_t sampleRate, std::uint32_t channels)
+{
+    std::vector<float> samples(static_cast<std::size_t>(sampleRate) * channels);
+    std::uint32_t state = 0x12345678u;
+    float brown = 0.0f;
+    for (std::uint32_t frame = 0; frame < sampleRate; ++frame)
+    {
+        state = state * 1664525u + 1013904223u;
+        const float white = (static_cast<float>(state & 0xFFFFFFu) / 8388608.0f) - 1.0f;
+        brown = std::clamp(brown * 0.992f + white * 0.045f, -1.0f, 1.0f);
+
+        const float phase = static_cast<float>(frame) / static_cast<float>(sampleRate);
+        const float turbine = 0.35f * std::sin(phase * 6.2831853f * 55.0f) +
+                              0.20f * std::sin(phase * 6.2831853f * 108.0f);
+        const float value = brown * 0.6f + turbine * 0.4f;
+        for (std::uint32_t channel = 0; channel < channels; ++channel)
+        {
+            samples[static_cast<std::size_t>(frame) * channels + channel] = value * 0.5f;
+        }
+    }
+    return samples;
+}
 
 
 void DrawTexturePreview(const char* label, ImTextureID textureId, float width, float aspect)
@@ -93,7 +135,8 @@ public:
         bool terrainDemo,
         bool shadowMaskView,
         bool staticCamera,
-        bool hideUi)
+        bool hideUi,
+        bool audioOff)
         : m_maxFrames(maxFrames)
         , m_shaderDirectory(std::move(shaderDirectory))
         , m_requestedModel(std::move(requestedModel))
@@ -103,6 +146,7 @@ public:
         , m_shadowMaskView(shadowMaskView)
         , m_staticCamera(staticCamera)
         , m_hideUi(hideUi)
+        , m_audioOff(audioOff)
     {
     }
 
@@ -184,7 +228,9 @@ protected:
         }
         m_hasSavedLayout = iniContents.find("[Window][GI & Lights]") != std::string::npos &&
                            iniContents.find("[Window][Flight]") != std::string::npos &&
-                           iniContents.find("[Window][Terrain]") != std::string::npos;
+                           iniContents.find("[Window][Terrain]") != std::string::npos &&
+                           iniContents.find("[Window][Water]") != std::string::npos &&
+                           iniContents.find("[Window][PCG]") != std::string::npos;
         m_iniPath = mukki::PathToUtf8(iniPath);
         ImGui::GetIO().IniFilename = m_iniPath.c_str();
 
@@ -193,6 +239,8 @@ protected:
         {
             MRE_WARN("Failed to initialize the physics world; physics is disabled");
         }
+
+        InitAudio();
 
         if (!m_requestedEnvironment.empty())
         {
@@ -285,18 +333,21 @@ protected:
                 m_controller.Update(m_camera, cameraInput, deltaTime);
             }
         }
+        UpdateJetExhaust();
         m_frameTimeMs = deltaTime * 1000.0f;
 
         m_physics.Step(deltaTime);
         SyncDynamicBodies();
         m_renderer->UpdateAnimations(deltaTime);
         PollTerrainGeneration();
+        PollPcgDecorations();
         if (m_terrainPreviewDirty)
         {
             m_terrainPreviewDirty = false;
             UpdateTerrainPreviewTexture();
         }
         UpdateProbeReadback(deltaTime);
+        UpdateAudio(deltaTime);
         if (m_renderer->ArePhysicsGizmosEnabled())
         {
             mukki::DebugLines lines{};
@@ -329,8 +380,28 @@ protected:
         }
 
         ++m_frameCount;
+        if (m_maxFrames > 0 && m_frameCount > kBenchmarkWarmupFrames)
+        {
+            const double frameMs = static_cast<double>(m_frameTimeMs);
+            m_benchmarkSumMs += frameMs;
+            m_benchmarkMaxMs = std::max(m_benchmarkMaxMs, frameMs);
+            ++m_benchmarkSamples;
+        }
         if (m_maxFrames > 0 && m_frameCount >= m_maxFrames)
         {
+            if (m_benchmarkSamples > 0)
+            {
+                MRE_INFO(
+                    "Benchmark: avg {:.2f} ms, max {:.2f} ms over {} frames ({} frame budget); "
+                    "draw items {}/{} visible, grass cells {}",
+                    m_benchmarkSumMs / static_cast<double>(m_benchmarkSamples),
+                    m_benchmarkMaxMs,
+                    m_benchmarkSamples,
+                    m_benchmarkTargetMs,
+                    m_renderer->GetVisibleDrawItemCount(),
+                    m_renderer->GetTotalDrawItemCount(),
+                    m_renderer->GetGrassGridCellCount());
+            }
             RequestExit();
         }
     }
@@ -389,6 +460,14 @@ protected:
             {
                 DrawTerrainWindow();
             }
+            if (m_showWaterWindow)
+            {
+                DrawWaterWindow();
+            }
+            if (m_showPcgWindow)
+            {
+                DrawPcgWindow();
+            }
             if (m_showFlightWindow)
             {
                 DrawFlightWindow();
@@ -410,7 +489,10 @@ protected:
             m_renderer->RequestModelLoad(path);
         }
 
-        m_renderer->PollModelLoad();
+        if (m_renderer->PollModelLoad())
+        {
+            ApplyImportedModelLights();
+        }
         ApplySceneProbes();
 
         mukki::FrameView view{};
@@ -455,6 +537,7 @@ protected:
         ReleaseTerrainTextures();
         m_ui.Shutdown();
         m_physics.Shutdown();
+        m_audio.Shutdown();
         m_renderer.reset();
         m_device.reset();
     }
@@ -595,6 +678,8 @@ private:
                 ImGui::MenuItem("Objects & Physics", nullptr, &m_showObjectsPhysicsWindow);
                 ImGui::MenuItem("Volumetrics", nullptr, &m_showVolumetricsWindow);
                 ImGui::MenuItem("Terrain", nullptr, &m_showTerrainWindow);
+                ImGui::MenuItem("Water", nullptr, &m_showWaterWindow);
+                ImGui::MenuItem("PCG", nullptr, &m_showPcgWindow);
                 ImGui::MenuItem("Flight", nullptr, &m_showFlightWindow);
                 ImGui::MenuItem("G-buffer", nullptr, &m_showGBuffer);
                 ImGui::MenuItem("ImGui demo", nullptr, &m_showDemoWindow);
@@ -609,6 +694,11 @@ private:
         }
 
         ImGui::Text("Frame time: %.2f ms", static_cast<double>(m_frameTimeMs));
+        ImGui::Text(
+            "Draw items: %u / %u (frustum culled)",
+            m_renderer->GetVisibleDrawItemCount(),
+            m_renderer->GetTotalDrawItemCount());
+        ImGui::Text("Grass grid cells: %u", m_renderer->GetGrassGridCellCount());
         ImGui::Text(
             "Camera: %.2f, %.2f, %.2f",
             static_cast<double>(m_camera.GetPosition().x),
@@ -749,6 +839,17 @@ private:
             ImGui::SetTooltip("Colors each meshlet; culled meshlets are not drawn.");
         }
 
+        ImGui::SeparatorText("Culling");
+        bool frustumCulling = m_renderer->IsFrustumCullingEnabled();
+        if (ImGui::Checkbox("View frustum culling", &frustumCulling))
+        {
+            m_renderer->SetFrustumCullingEnabled(frustumCulling);
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("Culls raster draw items and shadow cascade casters outside the view.");
+        }
+
         ImGui::Separator();
         ImGui::Text("Objects: %zu   Lights: %zu", m_scene.objects.size(), m_scene.lights.size());
         ImGui::Text("Vertices: %llu", static_cast<unsigned long long>(m_renderer->GetModelVertexCount()));
@@ -788,7 +889,15 @@ private:
         if (!mukki::SceneJson::Load(jsonPath, authored, error))
         {
             m_sceneStatus = "JSON: " + error;
-            MRE_ERROR("{}", m_sceneStatus);
+            MRE_ERROR("{} (scene: {})", m_sceneStatus, mukki::PathToUtf8(jsonPath));
+            return false;
+        }
+
+        // Validate the decorations block against its catalog and embed the program source.
+        if (!mukki::PrepareSceneDecorations(authored, error))
+        {
+            m_sceneStatus = "decorations: " + error;
+            MRE_ERROR("{} (scene: {})", m_sceneStatus, mukki::PathToUtf8(jsonPath));
             return false;
         }
 
@@ -844,6 +953,11 @@ private:
             m_terrainStatus.clear();
         }
 
+        if (m_scene.terrain.enabled)
+        {
+            ApplyTerrainGiDefaults();
+        }
+
         // Apply the authored animation settings (clip, autoplay, loop, speed, start time).
         for (std::size_t index = 0; index < m_scene.objects.size(); ++index)
         {
@@ -868,6 +982,7 @@ private:
         ResetFloorFromSceneBounds();
         RebuildPhysics();
         PrepareFlight();
+        ApplySceneAudio();
         ApplyCameraPerspective();
         if (m_scene.terrain.enabled && !m_flightEnabled)
         {
@@ -880,6 +995,12 @@ private:
                         std::to_string(m_physics.GetBodyCount()) + " bodies" +
                         (m_scene.terrain.enabled ? ", terrain" : "") + ")";
         MRE_INFO("{}", m_sceneStatus);
+
+        // The scene's embedded decoration grammar seeds the PCG editor and runs the pipeline.
+        if (m_scene.decorations.enabled)
+        {
+            PrimePcgFromScene();
+        }
         return true;
     }
 
@@ -942,6 +1063,31 @@ private:
             lights.push_back(sceneLight.light);
         }
         m_renderer->SetLights(lights);
+    }
+
+    // Imports KHR_lights_punctual fixtures from a standalone glTF model into the scene light list
+    // (replacing fixtures from an earlier model load) and pushes the result to the renderer.
+    void ApplyImportedModelLights()
+    {
+        const std::vector<mukki::Light>& imported = m_renderer->GetModelLights();
+        if (imported.empty())
+        {
+            return;
+        }
+        const auto isImported = [](const mukki::SceneLight& light) {
+            return light.name.rfind("glTF light ", 0) == 0;
+        };
+        m_scene.lights.erase(
+            std::remove_if(m_scene.lights.begin(), m_scene.lights.end(), isImported),
+            m_scene.lights.end());
+        for (std::size_t index = 0; index < imported.size(); ++index)
+        {
+            mukki::SceneLight sceneLight{};
+            sceneLight.name = "glTF light " + std::to_string(index);
+            sceneLight.light = imported[index];
+            m_scene.lights.push_back(sceneLight);
+        }
+        ApplySceneLights();
     }
 
     void ApplySceneProbes()
@@ -1228,7 +1374,11 @@ private:
         const float aspect = GetWindow().GetAspectRatio();
         if (m_flightEnabled)
         {
-            m_camera.SetPerspective(glm::radians(70.0f), aspect, 1.0f, 25000.0f);
+            m_camera.SetPerspective(
+                glm::radians(70.0f),
+                aspect,
+                kFlightNearPlane,
+                kFlightFarPlane);
         }
         else if (m_terrainActive && !m_terrain.Empty())
         {
@@ -1253,9 +1403,74 @@ private:
         m_crashTimer = 0.0f;
         m_flightStatus = "flying";
 
-        const glm::quat orientation = m_plane.GetOrientation();
-        m_chaseCameraPosition = m_plane.GetPosition() + orientation * kChaseLocalOffset;
+        // Sync the object first so ChaseCameraOffset sees the respawn pose when it sizes the offset
+        // against the airplane bounds.
         SyncPlaneObject();
+        const glm::quat orientation = m_plane.GetOrientation();
+        m_chaseCameraPosition = m_plane.GetPosition() + orientation * ChaseCameraOffset();
+    }
+
+    // Local-space chase camera offset for the current POV distance. The offset is pushed out past
+    // the airplane's world bounds so the camera always sits just outside the model: a metre-scale
+    // offset would otherwise end up inside the fuselage of the 35x scaled flight-scene plane.
+    glm::vec3 ChaseCameraOffset() const
+    {
+        const float distance =
+            std::clamp(m_flightCameraDistance, kMinFlightCameraDistance, kMaxFlightCameraDistance);
+        glm::vec3 offset{0.0f, distance * kChaseHeightRatio, distance};
+        if (m_planeObjectIndex < 0 || m_renderer == nullptr)
+        {
+            return offset;
+        }
+
+        glm::vec3 boundsMin{0.0f};
+        glm::vec3 boundsMax{0.0f};
+        if (!m_renderer->GetSceneObjectFittedBounds(
+                static_cast<std::size_t>(m_planeObjectIndex),
+                boundsMin,
+                boundsMax))
+        {
+            return offset;
+        }
+
+        // Slab test of the ray from the plane origin along the offset direction; tFar is the
+        // distance at which the ray leaves the airplane's bounds.
+        const glm::vec3 direction = glm::normalize(m_plane.GetOrientation() * offset);
+        const glm::vec3 half = (boundsMax - boundsMin) * 0.5f;
+        const glm::vec3 origin = m_plane.GetPosition() - (boundsMin + boundsMax) * 0.5f;
+        float tNear = 0.0f;
+        float tFar = 1.0e30f;
+        bool reached = true;
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            if (std::abs(direction[axis]) < 1.0e-4f)
+            {
+                if (std::abs(origin[axis]) > half[axis])
+                {
+                    reached = false;
+                    break;
+                }
+                continue;
+            }
+            float t1 = (-half[axis] - origin[axis]) / direction[axis];
+            float t2 = (half[axis] - origin[axis]) / direction[axis];
+            if (t1 > t2)
+            {
+                std::swap(t1, t2);
+            }
+            tNear = std::max(tNear, t1);
+            tFar = std::min(tFar, t2);
+        }
+
+        if (reached && tFar >= tNear && tFar > 0.0f)
+        {
+            const float clearance = tFar + kChaseBoundsMargin;
+            if (distance < clearance)
+            {
+                offset = glm::normalize(offset) * clearance;
+            }
+        }
+        return offset;
     }
 
     void SetFlightEnabled(bool enabled)
@@ -1354,6 +1569,33 @@ private:
             }
         }
 
+        m_jetExhaustPrepared = false;
+        if (m_planeObjectIndex >= 0 && m_renderer != nullptr)
+        {
+            // Exhaust frame: local +Z points along the model's tail (-X end, which the scene's
+            // modelRotation aligns with the controller's backward direction).
+            glm::mat4 basis{1.0f};
+            basis[0] = glm::vec4{0.0f, 0.0f, 1.0f, 0.0f};
+            basis[1] = glm::vec4{0.0f, 1.0f, 0.0f, 0.0f};
+            basis[2] = glm::vec4{-1.0f, 0.0f, 0.0f, 0.0f};
+            m_jetExhaustBasis = basis;
+
+            // Nozzle at the middle of the tail cross-section of the fitted model.
+            glm::vec3 localMin{0.0f};
+            glm::vec3 localMax{0.0f};
+            if (m_renderer->GetSceneObjectLocalBounds(
+                    static_cast<std::size_t>(m_planeObjectIndex),
+                    localMin,
+                    localMax))
+            {
+                m_jetExhaustNozzle = glm::vec3{
+                    (localMin.z + localMax.z) * 0.5f,
+                    (localMin.y + localMax.y) * 0.5f,
+                    -localMin.x};
+            }
+            m_jetExhaustPrepared = true;
+        }
+
         CacheCollisionBounds();
         if (m_planeObjectIndex >= 0)
         {
@@ -1365,6 +1607,7 @@ private:
     {
         m_flightEnabled = false;
         m_planeObjectIndex = -1;
+        m_jetExhaustPrepared = false;
         m_crashed = false;
         m_crashTimer = 0.0f;
         m_flightStatus.clear();
@@ -1445,16 +1688,279 @@ private:
     void UpdateChaseCamera(float deltaTime)
     {
         const glm::quat orientation = m_plane.GetOrientation();
-        const glm::vec3 desired = m_plane.GetPosition() + orientation * kChaseLocalOffset;
-        const float blend = 1.0f - std::exp(-6.0f * deltaTime);
+        const glm::vec3 offset = ChaseCameraOffset();
+        const glm::vec3 planePosition = m_plane.GetPosition();
+        const glm::vec3 desired = planePosition + orientation * offset;
+        const float blend = 1.0f - std::exp(-kChaseFollowRate * deltaTime);
         m_chaseCameraPosition = glm::mix(m_chaseCameraPosition, desired, blend);
 
+        // Never let the camera trail beyond the chase offset. The smoothing only softens the motion;
+        // the cap keeps the plane at a constant distance even at the plane's maximum airspeed.
+        const glm::vec3 toCamera = m_chaseCameraPosition - planePosition;
+        const float distance = glm::length(toCamera);
+        const float maxDistance = glm::length(offset) * kChaseMaxDistanceScale;
+        if (distance > maxDistance && distance > 0.0f)
+        {
+            m_chaseCameraPosition = planePosition + toCamera * (maxDistance / distance);
+        }
+
         const glm::vec3 lookTarget =
-            m_plane.GetPosition() + orientation * glm::vec3{0.0f, 1.2f, -10.0f};
+            planePosition + orientation * glm::vec3{0.0f, 1.2f, -10.0f};
         const glm::vec3 forward = lookTarget - m_chaseCameraPosition;
         if (glm::length(forward) > 1.0e-3f)
         {
             m_camera.SetView(m_chaseCameraPosition, forward, orientation * glm::vec3{0.0f, 1.0f, 0.0f});
+        }
+    }
+
+    void UpdateJetExhaust()
+    {
+        mukki::JetExhaustSettings exhaust{};
+        if (m_flightEnabled && m_jetExhaustEnabled && m_jetExhaustPrepared && !m_crashed)
+        {
+            exhaust.enabled = true;
+            exhaust.transform =
+                glm::translate(glm::mat4{1.0f}, m_plane.GetPosition()) *
+                glm::mat4_cast(m_plane.GetOrientation()) *
+                glm::mat4_cast(m_planeModelRotation) *
+                m_jetExhaustBasis;
+            exhaust.nozzleOffset = m_jetExhaustNozzle + m_jetExhaustOffset;
+            exhaust.throttle = m_plane.GetThrottle();
+            exhaust.lengthMeters = m_jetExhaustLength;
+            exhaust.radiusMeters = m_jetExhaustRadius;
+            exhaust.intensity = m_jetExhaustIntensity;
+            exhaust.coreColor = m_jetExhaustColor;
+            exhaust.outerColorScale = 0.25f;
+        }
+
+        if (m_renderer != nullptr)
+        {
+            m_renderer->SetJetExhaust(exhaust);
+        }
+    }
+
+    std::filesystem::path ResolveSceneAsset(const std::string& path) const
+    {
+        std::filesystem::path asset = mukki::PathFromUtf8(path);
+        if (asset.is_absolute())
+        {
+            return asset;
+        }
+        return m_scene.assetRoot / asset;
+    }
+
+    void InitAudio()
+    {
+        mukki::AudioSettings settings{};
+        settings.backend = m_audioOff ? mukki::AudioBackend::Null : mukki::AudioBackend::Auto;
+        settings.maxVoices = 64;
+        if (!m_audio.Init(settings))
+        {
+            MRE_WARN("Failed to initialize audio; running silent");
+            return;
+        }
+        m_previousListenerPosition = m_camera.GetPosition();
+    }
+
+    void ApplySceneAudio()
+    {
+        // Tear down the previous scene's audio so re-loads don't leak clips or voices.
+        m_audio.StopAll(0.0f);
+        m_audio.ReleaseClip(m_musicClip);
+        m_audio.ReleaseClip(m_ambienceClip);
+        m_audio.ReleaseClip(m_jetClip);
+        for (const mukki::AudioClipHandle clip : m_sceneAudioClips)
+        {
+            m_audio.ReleaseClip(clip);
+        }
+        m_sceneAudioClips.clear();
+        m_musicClip = mukki::kInvalidAudioClip;
+        m_ambienceClip = mukki::kInvalidAudioClip;
+        m_jetClip = mukki::kInvalidAudioClip;
+        m_jetVoice = mukki::kInvalidAudioVoice;
+        m_jetAudioPrepared = false;
+        m_jetLoop = true;
+        m_jetEngineRunning = false;
+        m_jetVolumeDb = 0.0f;
+
+        if (!m_audio.IsInitialized() || !m_scene.hasAudio || !m_scene.audio.enabled)
+        {
+            return;
+        }
+
+        m_audio.SetGroupVolumeDb(mukki::AudioGroup::Master, m_scene.audio.masterVolumeDb);
+
+        if (!m_scene.audio.music.clip.empty())
+        {
+            mukki::AudioClipDesc desc{};
+            desc.path = ResolveSceneAsset(m_scene.audio.music.clip);
+            desc.stream = true;
+            desc.loop = m_scene.audio.music.loop;
+            desc.group = mukki::AudioGroup::Music;
+            m_musicClip = m_audio.LoadClip(desc);
+            if (m_musicClip != mukki::kInvalidAudioClip)
+            {
+                mukki::AudioVoiceDesc voice{};
+                voice.clip = m_musicClip;
+                voice.group = mukki::AudioGroup::Music;
+                voice.spatialized = false;
+                voice.loop = m_scene.audio.music.loop;
+                voice.volumeDb = m_scene.audio.music.volumeDb;
+                m_audio.Play(voice);
+            }
+        }
+
+        if (!m_scene.audio.ambience.clip.empty())
+        {
+            mukki::AudioClipDesc desc{};
+            desc.path = ResolveSceneAsset(m_scene.audio.ambience.clip);
+            desc.stream = true;
+            desc.loop = m_scene.audio.ambience.loop;
+            desc.group = mukki::AudioGroup::Ambient;
+            m_ambienceClip = m_audio.LoadClip(desc);
+            if (m_ambienceClip != mukki::kInvalidAudioClip)
+            {
+                mukki::AudioVoiceDesc voice{};
+                voice.clip = m_ambienceClip;
+                voice.group = mukki::AudioGroup::Ambient;
+                voice.spatialized = false;
+                voice.loop = m_scene.audio.ambience.loop;
+                voice.volumeDb = m_scene.audio.ambience.volumeDb;
+                m_audio.Play(voice);
+            }
+        }
+
+        for (std::size_t index = 0; index < m_scene.objects.size(); ++index)
+        {
+            const mukki::SceneAudio& audio = m_scene.objects[index].audio;
+            if (audio.clip.empty())
+            {
+                continue;
+            }
+
+            mukki::AudioClipDesc desc{};
+            desc.path = ResolveSceneAsset(audio.clip);
+            desc.stream = audio.loop;
+            desc.loop = audio.loop;
+            desc.group = mukki::AudioGroup::Sfx;
+
+            const bool isPlane = static_cast<int>(index) == m_planeObjectIndex;
+            bool loop = audio.loop;
+            mukki::AudioClipHandle clip = mukki::kInvalidAudioClip;
+            if (!isPlane || std::filesystem::exists(desc.path))
+            {
+                clip = m_audio.LoadClip(desc);
+            }
+            if (clip == mukki::kInvalidAudioClip && isPlane)
+            {
+                // No authored jet asset: synthesize a loop so the demo still has engine audio.
+                const mukki::AudioSettings settings = m_audio.GetSettings();
+                const std::vector<float> samples =
+                    BuildProceduralJetLoop(settings.sampleRate, settings.channels);
+                desc.path.clear();
+                clip = m_audio.CreateClip(desc, samples, settings.channels, settings.sampleRate);
+                loop = true;
+            }
+            if (clip == mukki::kInvalidAudioClip)
+            {
+                continue;
+            }
+            m_sceneAudioClips.push_back(clip);
+
+            if (isPlane)
+            {
+                m_jetClip = clip;
+                m_jetLoop = loop;
+                m_jetVolumeDb = audio.volumeDb;
+                m_jetAudioPrepared = true;
+                continue;
+            }
+
+            if (audio.autoplay)
+            {
+                mukki::AudioVoiceDesc voice{};
+                voice.clip = clip;
+                voice.group = mukki::AudioGroup::Sfx;
+                voice.spatialized = audio.spatialized;
+                voice.loop = audio.loop;
+                voice.volumeDb = audio.volumeDb;
+                voice.pitch = audio.pitch;
+                voice.minDistanceMeters = audio.minDistanceMeters;
+                voice.maxDistanceMeters = audio.maxDistanceMeters;
+                voice.position = m_scene.objects[index].position;
+                m_audio.Play(voice);
+            }
+        }
+    }
+
+    void UpdateAudio(float deltaTime)
+    {
+        if (!m_audio.IsInitialized())
+        {
+            return;
+        }
+
+        const glm::vec3 position = m_camera.GetPosition();
+        const glm::vec3 velocity =
+            deltaTime > 1.0e-4f ? (position - m_previousListenerPosition) / deltaTime : glm::vec3{0.0f};
+        m_previousListenerPosition = position;
+
+        mukki::AudioListener listener{};
+        listener.position = position;
+        listener.forward = m_camera.GetForward();
+        listener.up = m_camera.GetUp();
+        listener.velocity = velocity;
+        m_audio.SetListener(listener);
+
+        UpdateJetAudio();
+        m_audio.Update(deltaTime);
+    }
+
+    void UpdateJetAudio()
+    {
+        if (!m_jetAudioPrepared || m_jetClip == mukki::kInvalidAudioClip)
+        {
+            return;
+        }
+
+        const bool shouldRun = m_flightEnabled && !m_crashed;
+        if (shouldRun && !m_jetEngineRunning)
+        {
+            // Engine start (spawn or respawn). A looped clip keeps running; a one-shot ignition
+            // fires once and the plane goes quiet until the next respawn.
+            mukki::AudioVoiceDesc desc{};
+            desc.clip = m_jetClip;
+            desc.group = mukki::AudioGroup::Sfx;
+            desc.spatialized = true;
+            desc.loop = m_jetLoop;
+            desc.volumeDb = m_jetLoop ? -26.0f : m_jetVolumeDb;
+            desc.pitch = m_jetLoop ? 0.6f : 1.0f;
+            desc.minDistanceMeters = 5.0f;
+            desc.maxDistanceMeters = 400.0f;
+            desc.position = m_plane.GetPosition();
+            m_jetVoice = m_audio.Play(desc);
+            m_jetEngineRunning = true;
+        }
+        else if (!shouldRun)
+        {
+            if (m_jetVoice != mukki::kInvalidAudioVoice)
+            {
+                m_audio.Stop(m_jetVoice, 0.25f);
+                m_jetVoice = mukki::kInvalidAudioVoice;
+            }
+            m_jetEngineRunning = false;
+        }
+
+        if (m_jetVoice != mukki::kInvalidAudioVoice)
+        {
+            const glm::vec3 velocity = m_plane.GetForward() * m_plane.GetSpeed();
+            m_audio.SetVoiceTransform(m_jetVoice, m_plane.GetPosition(), velocity);
+            if (m_jetLoop)
+            {
+                const float throttle = m_plane.GetThrottle();
+                m_audio.SetVoiceVolumeDb(m_jetVoice, -26.0f + throttle * 26.0f);
+                m_audio.SetVoicePitch(m_jetVoice, 0.6f + throttle * 0.9f);
+            }
         }
     }
 
@@ -1511,29 +2017,39 @@ private:
             ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
         if (!m_layoutInitialized)
         {
-            m_layoutInitialized = true;
-            if (!m_hasSavedLayout)
+            if (m_hasSavedLayout || BuildDefaultLayout(dockspaceId))
             {
-                BuildDefaultLayout(dockspaceId);
+                m_layoutInitialized = true;
             }
         }
-        if (m_resetLayoutRequested)
+        if (m_resetLayoutRequested && BuildDefaultLayout(dockspaceId))
         {
             m_resetLayoutRequested = false;
-            BuildDefaultLayout(dockspaceId);
         }
     }
 
     // Typed tab groups: Stats/Scenes/G-buffer on the left, the lighting/objects/volumetrics
     // editors tabbed together on the right.
-    void BuildDefaultLayout(ImGuiID dockspaceId)
+    // Returns false when the viewport has no usable size yet (e.g. the window is still minimized),
+    // so the caller retries on a later frame instead of asserting inside DockBuilder.
+    bool BuildDefaultLayout(ImGuiID dockspaceId)
     {
+        ImVec2 size = ImGui::GetMainViewport()->WorkSize;
+        if (size.x <= 0.0f || size.y <= 0.0f)
+        {
+            size = ImGui::GetIO().DisplaySize;
+        }
+        if (size.x <= 0.0f || size.y <= 0.0f)
+        {
+            return false;
+        }
+
         ImGui::DockBuilderRemoveNode(dockspaceId);
         ImGui::DockBuilderAddNode(
             dockspaceId,
             static_cast<ImGuiDockNodeFlags>(
                 ImGuiDockNodeFlags_DockSpace | ImGuiDockNodeFlags_PassthruCentralNode));
-        ImGui::DockBuilderSetNodeSize(dockspaceId, ImGui::GetMainViewport()->WorkSize);
+        ImGui::DockBuilderSetNodeSize(dockspaceId, size);
 
         ImGuiID leftNode = 0;
         ImGuiID mainNode = 0;
@@ -1546,8 +2062,11 @@ private:
         ImGui::DockBuilderDockWindow("Objects & Physics", mainNode);
         ImGui::DockBuilderDockWindow("Volumetrics", mainNode);
         ImGui::DockBuilderDockWindow("Terrain", mainNode);
+        ImGui::DockBuilderDockWindow("Water", mainNode);
+        ImGui::DockBuilderDockWindow("PCG", mainNode);
         ImGui::DockBuilderDockWindow("Flight", mainNode);
         ImGui::DockBuilderFinish(dockspaceId);
+        return true;
     }
 
     void DrawGiLightsWindow()
@@ -1714,6 +2233,25 @@ private:
         ImGui::End();
     }
 
+    // Ray traced GI and reflections use a camera-relative ray budget. The default (40 m) is tuned
+    // for object-scale scenes; landscapes need a larger radius so terrain bounce and contact
+    // occlusion reach the hills around the camera. The UI slider still owns the final value.
+    void ApplyTerrainGiDefaults()
+    {
+        if (m_renderer == nullptr || m_terrain.Empty())
+        {
+            return;
+        }
+
+        mukki::GiSettings gi = m_renderer->GetGiSettings();
+        gi.maxDistance = std::clamp(m_terrain.settings.sizeMeters * 0.02f, 40.0f, 200.0f);
+        m_renderer->SetGiSettings(gi);
+
+        mukki::ReflectionSettings reflections = m_renderer->GetReflectionSettings();
+        reflections.maxDistance = std::max(reflections.maxDistance, gi.maxDistance);
+        m_renderer->SetReflectionSettings(reflections);
+    }
+
     void BeginTerrainGeneration()
     {
         if (m_terrainFuture.valid())
@@ -1755,8 +2293,8 @@ private:
             return;
         }
 
-        mukki::GltfModel model = mukki::BuildTerrainModel(m_terrain);
-        if (!m_renderer->LoadGeneratedModel("terrain", std::move(model)))
+        mukki::TerrainLodModel terrain = mukki::BuildTerrainLodModel(m_terrain);
+        if (!m_renderer->LoadGeneratedTerrain("terrain", std::move(terrain)))
         {
             m_terrainStatus = "failed to upload the generated terrain";
             MRE_ERROR("{}", m_terrainStatus);
@@ -1779,22 +2317,51 @@ private:
 
         m_renderer->SetModelScale(1.0f);
         m_renderer->SetGroundVisible(false);
+        m_renderer->RebuildGrass(m_terrain);
         m_terrainActive = true;
         UpdateTerrainPreviewTexture();
         m_terrainPreviewDirty = false;
         FrameTerrain();
+        ApplyTerrainGiDefaults();
 
         char status[256];
-        std::snprintf(
-            status,
-            sizeof(status),
-            "generated %ux%u grid (%u vertices) in %.2f s",
-            m_terrain.resolution,
-            m_terrain.resolution,
-            m_terrain.VertexCount(),
-            m_terrain.stats.generationSeconds);
+        if (m_terrain.settings.lod.enabled)
+        {
+            const std::uint32_t chunkCells =
+                std::max(m_terrain.settings.lod.chunkCells, 8u);
+            const std::uint32_t chunkSide =
+                (m_terrain.resolution + chunkCells - 1u) / chunkCells;
+            std::snprintf(
+                status,
+                sizeof(status),
+                "generated %ux%u grid (%u vertices), %u chunks x %u LODs in %.2f s",
+                m_terrain.resolution,
+                m_terrain.resolution,
+                m_terrain.VertexCount(),
+                chunkSide * chunkSide,
+                m_terrain.settings.lod.lodCount,
+                m_terrain.stats.generationSeconds);
+        }
+        else
+        {
+            std::snprintf(
+                status,
+                sizeof(status),
+                "generated %ux%u grid (%u vertices) in %.2f s",
+                m_terrain.resolution,
+                m_terrain.resolution,
+                m_terrain.VertexCount(),
+                m_terrain.stats.generationSeconds);
+        }
         m_terrainStatus = status;
         MRE_INFO("{}", m_terrainStatus);
+
+        // The standalone terrain replaces the scene geometry; keep the scene's decoration block
+        // running so the landscape stays dressed.
+        if (m_scene.decorations.enabled && !m_pcgProgramText.empty())
+        {
+            RunPcgDecorations();
+        }
     }
 
     void RemoveTerrain()
@@ -1915,6 +2482,475 @@ private:
         m_controller.SyncFromCamera(m_camera);
     }
 
+    // ---------------------------------------------------------------- PCG decorations
+
+    // Outcome of one decoration run: the patch graph, the instances (or the error) and the
+    // render-ready models.
+    struct PcgRunOutcome
+    {
+        mukki::PcgTerrainGraph graph{};
+        mukki::PcgDecorationResult result{};
+        mukki::PcgDecorationModels models{};
+        std::string error{};
+    };
+
+    // Seeds the PCG editor from the loaded scene's embedded decoration grammar. The renderer has
+    // already applied the scene's own decorations; the window re-runs replace them.
+    void PrimePcgFromScene()
+    {
+        m_pcgProgramText = m_scene.decorations.programSource;
+        m_pcgCatalogPath = mukki::PathToUtf8(m_scene.decorations.catalogPath);
+        m_pcgSeed = m_scene.decorations.seed;
+        m_pcgBudgets = m_scene.decorations.budgets;
+        m_pcgStatus.clear();
+    }
+
+    // Parses and validates the editor state on the main thread (fast); the graph build and the
+    // rewrite run happen on the JobSystem.
+    void RunPcgDecorations()
+    {
+        if (m_pcgFuture.valid())
+        {
+            m_pcgStatus = "decorations are already running";
+            return;
+        }
+        if (m_terrain.Empty())
+        {
+            m_pcgStatus = "no terrain to decorate; load a terrain scene or generate one first";
+            return;
+        }
+
+        mukki::PcgCatalog catalog{};
+        mukki::PcgAst ast{};
+        std::string error{};
+        if (!mukki::LoadPcgCatalog(mukki::PathFromUtf8(m_pcgCatalogPath), catalog, error) ||
+            !mukki::ParsePcgProgram(m_pcgProgramText, ast, error) ||
+            !mukki::ValidatePcgProgram(ast, catalog, error))
+        {
+            m_pcgStatus = error;
+            return;
+        }
+
+        m_pcgRuleEnabled.resize(ast.rules.size(), true);
+        const mukki::TerrainHeightfield heightfield = m_terrain;
+        const std::uint64_t seed = m_pcgSeed;
+        const mukki::PcgDecorationBudgets budgets = m_pcgBudgets;
+        const std::vector<bool> enabledRules = m_pcgRuleEnabled;
+        m_pcgStatus = "running decorations...";
+        m_pcgFuture = m_jobSystem.Submit(
+            [ast = std::move(ast),
+             catalog = std::move(catalog),
+             heightfield = std::move(heightfield),
+             seed,
+             budgets,
+             enabledRules = std::move(enabledRules)]() mutable {
+                // The per-rule toggles filter the program (already validated above).
+                ast.rules.erase(
+                    std::remove_if(
+                        ast.rules.begin(),
+                        ast.rules.end(),
+                        [&enabledRules, &ast](const mukki::PcgRule& rule) {
+                            const std::size_t index = static_cast<std::size_t>(&rule - ast.rules.data());
+                            return !enabledRules[index];
+                        }),
+                    ast.rules.end());
+
+                const mukki::PcgTerrainGraph graph =
+                    mukki::BuildTerrainGraph(heightfield, mukki::PcgQuadtreeSettings{});
+                mukki::PcgDecorationSettings settings{};
+                settings.seed = seed;
+                settings.budgets = budgets;
+
+                PcgRunOutcome outcome{};
+                outcome.graph = graph;
+                if (!mukki::RunPcgDecorations(
+                        ast,
+                        catalog,
+                        graph,
+                        heightfield,
+                        settings,
+                        outcome.result,
+                        outcome.error))
+                {
+                    outcome.result = mukki::PcgDecorationResult{};
+                    return outcome;
+                }
+
+                // Build the render-ready models (props + merged groundcover batches) so the
+                // renderer can apply them when the run completes.
+                if (!mukki::BuildDecorationModels(
+                        outcome.result.instances,
+                        catalog,
+                        mukki::DeferredRenderer::kMaxDecorationProps,
+                        mukki::DeferredRenderer::kMaxDecorationBatches,
+                        mukki::DeferredRenderer::kDecorationCellMeters,
+                        outcome.models,
+                        outcome.error))
+                {
+                    outcome.result = mukki::PcgDecorationResult{};
+                    return outcome;
+                }
+                return outcome;
+            });
+    }
+
+    void PollPcgDecorations()
+    {
+        if (!m_pcgFuture.valid())
+        {
+            return;
+        }
+        if (m_pcgFuture.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+        {
+            return;
+        }
+
+        PcgRunOutcome outcome = m_pcgFuture.get();
+        if (!outcome.error.empty())
+        {
+            m_pcgStatus = outcome.error;
+            m_pcgOutcome = std::move(outcome);
+            return;
+        }
+
+        char status[256];
+        std::snprintf(
+            status,
+            sizeof(status),
+            "%llu instances in %.2f s (%llu rewrites, %llu hosts without a rule%s)",
+            static_cast<unsigned long long>(outcome.result.stats.totalInstances),
+            outcome.result.stats.seconds,
+            static_cast<unsigned long long>(outcome.result.stats.rewrites),
+            static_cast<unsigned long long>(outcome.result.stats.hostsWithoutRule),
+            outcome.result.stats.budgetExhausted ? ", budgets exhausted" : "");
+        m_pcgStatus = status;
+        m_pcgOutcome = std::move(outcome);
+        UpdatePcgDebugLines();
+
+        // Replace the rendered decoration set with the run's models.
+        if (m_renderer != nullptr)
+        {
+            m_renderer->ApplyDecorations(m_pcgOutcome->models);
+        }
+        if (m_renderer != nullptr && !m_pcgOutcome->models.warning.empty())
+        {
+            MRE_WARN("PCG: {}", m_pcgOutcome->models.warning);
+        }
+    }
+
+    // Rebuilds the PCG gizmos (instance markers and patch borders) from the last run.
+    void UpdatePcgDebugLines()
+    {
+        mukki::DebugLines lines{};
+        if (m_renderer == nullptr || !m_pcgOutcome.has_value())
+        {
+            m_renderer->SetPcgDebugLines(std::move(lines));
+            return;
+        }
+
+        const PcgRunOutcome& outcome = *m_pcgOutcome;
+        if (m_showPcgBorders)
+        {
+            constexpr std::uint32_t kMaxBorderLines = 8192u;
+            const std::size_t stride = std::max<std::size_t>(
+                1u,
+                (outcome.graph.boundaries.size() + kMaxBorderLines - 1u) / kMaxBorderLines);
+            for (std::size_t index = 0; index < outcome.graph.boundaries.size(); index += stride)
+            {
+                const mukki::PcgBoundary& boundary = outcome.graph.boundaries[index];
+                float heightA = 0.0f;
+                float heightB = 0.0f;
+                mukki::SampleTerrainHeight(m_terrain, boundary.from, heightA);
+                mukki::SampleTerrainHeight(m_terrain, boundary.to, heightB);
+                lines.AddLine(
+                    glm::vec3{boundary.from.x, heightA + 2.0f, boundary.from.y},
+                    glm::vec3{boundary.to.x, heightB + 2.0f, boundary.to.y},
+                    glm::vec4{0.35f, 0.65f, 1.0f, 1.0f});
+            }
+        }
+
+        if (m_showPcgMarkers)
+        {
+            constexpr std::uint32_t kMaxInstanceMarkers = 8192u;
+            const std::vector<mukki::DecorationInstance>& instances =
+                outcome.result.instances;
+            const std::size_t stride = std::max<std::size_t>(
+                1u,
+                (instances.size() + kMaxInstanceMarkers - 1u) / kMaxInstanceMarkers);
+            const glm::vec4 palette[4]{
+                {0.3f, 0.9f, 0.4f, 1.0f},
+                {0.9f, 0.75f, 0.3f, 1.0f},
+                {0.9f, 0.9f, 0.9f, 1.0f},
+                {0.4f, 0.6f, 0.9f, 1.0f}};
+            for (std::size_t index = 0; index < instances.size(); index += stride)
+            {
+                const mukki::DecorationInstance& instance = instances[index];
+                const glm::vec4 color = palette[instance.ruleIndex % 4u];
+                lines.AddCross(instance.position, 0.75f, color);
+            }
+        }
+        m_renderer->SetPcgDebugLines(std::move(lines));
+    }
+
+    void DrawPcgWindow()
+    {
+        ImGui::Begin("PCG", &m_showPcgWindow);
+
+        ImGui::TextWrapped(
+            "Host-centric graph grammar over the adaptive quadtree: rules match patch or "
+            "boundary hosts, scatter/cluster/asset nodes emit decorations. The scene's "
+            "embedded program seeds this editor.");
+
+        if (m_renderer != nullptr && m_renderer->GetSceneDecorations().has_value())
+        {
+            ImGui::Text(
+                "scene decorations: %llu instances",
+                static_cast<unsigned long long>(
+                    m_renderer->GetSceneDecorations()->stats.totalInstances));
+        }
+
+        ImGui::InputText(
+            "Catalog",
+            m_pcgCatalogPath.data(),
+            m_pcgCatalogPath.size() + 1u,
+            ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::InputScalar("Seed", ImGuiDataType_U64, &m_pcgSeed);
+        ImGui::DragScalar(
+            "Max instances",
+            ImGuiDataType_U32,
+            &m_pcgBudgets.maxInstances,
+            1.0f,
+            nullptr,
+            nullptr,
+            "%u");
+        ImGui::DragScalar(
+            "Max anchors per node",
+            ImGuiDataType_U32,
+            &m_pcgBudgets.maxAnchorsPerNode,
+            1.0f,
+            nullptr,
+            nullptr,
+            "%u");
+
+        ImGui::InputTextMultiline(
+            "Program (.pcgg)",
+            m_pcgProgramText.data(),
+            m_pcgProgramText.size() + 1u,
+            ImVec2{-1.0f, 220.0f});
+
+        const bool running = m_pcgFuture.valid();
+        if (running)
+        {
+            ImGui::BeginDisabled();
+        }
+        if (ImGui::Button("Run decorations"))
+        {
+            RunPcgDecorations();
+        }
+        if (running)
+        {
+            ImGui::EndDisabled();
+        }
+        if (!m_pcgStatus.empty())
+        {
+            ImGui::TextWrapped("%s", m_pcgStatus.c_str());
+        }
+
+        // Per-rule toggles apply to the next run.
+        if (m_pcgOutcome.has_value() && !m_pcgRuleEnabled.empty())
+        {
+            const mukki::PcgDecorationStats& stats = m_pcgOutcome->result.stats;
+            for (std::size_t index = 0; index < stats.rules.size() && index < m_pcgRuleEnabled.size();
+                 ++index)
+            {
+                const mukki::PcgRuleStats& rule = stats.rules[index];
+                bool enabled = m_pcgRuleEnabled[index];
+                if (ImGui::Checkbox(rule.ruleName.c_str(), &enabled))
+                {
+                    m_pcgRuleEnabled[index] = enabled;
+                }
+                ImGui::SameLine();
+                ImGui::Text(
+                    "applied %llu  emitted %llu",
+                    static_cast<unsigned long long>(rule.applications),
+                    static_cast<unsigned long long>(rule.instancesEmitted));
+            }
+        }
+
+        bool markers = m_showPcgMarkers;
+        bool borders = m_showPcgBorders;
+        if (ImGui::Checkbox("Show instance markers", &markers))
+        {
+            m_showPcgMarkers = markers;
+            UpdatePcgDebugLines();
+        }
+        if (ImGui::Checkbox("Show patch borders", &borders))
+        {
+            m_showPcgBorders = borders;
+            UpdatePcgDebugLines();
+        }
+        if (ImGui::Checkbox("Gizmos visible", &m_showPcgGizmosView))
+        {
+            if (m_renderer != nullptr)
+            {
+                m_renderer->SetPcgGizmoView(m_showPcgGizmosView);
+            }
+        }
+
+        ImGui::End();
+    }
+
+    // Places the camera in the deepest point of the terrain water volume so the underwater path
+    // can be explored without flying blind.
+    void DiveCameraUnderwater()
+    {
+        if (m_renderer == nullptr || m_terrain.Empty() || m_terrain.resolution == 0u)
+        {
+            return;
+        }
+        const mukki::WaterSettings& water = m_renderer->GetWaterSettings();
+        // Terrain water coordinates are authored in the heightfield's raw world units (the water
+        // shader samples the same unscaled heightfield).
+        const float level = water.useTerrainWaterLevel
+                                ? m_terrain.waterLevelMeters + water.surfaceOffsetMeters
+                                : water.levelMeters;
+        const std::uint32_t resolution = m_terrain.resolution;
+        const std::uint32_t side = resolution + 1u;
+        float deepest = level;
+        std::uint32_t bestX = 0u;
+        std::uint32_t bestZ = 0u;
+        for (std::uint32_t z = 0u; z <= resolution; ++z)
+        {
+            for (std::uint32_t x = 0u; x <= resolution; ++x)
+            {
+                const float height = m_terrain.heights[static_cast<std::size_t>(z) * side + x];
+                if (height < deepest)
+                {
+                    deepest = height;
+                    bestX = x;
+                    bestZ = z;
+                }
+            }
+        }
+        if (level - deepest < 0.25f)
+        {
+            m_sceneStatus = "no water depth to dive into";
+            return;
+        }
+        const float size = m_terrain.settings.sizeMeters;
+        const float x =
+            ((static_cast<float>(bestX) + 0.5f) / static_cast<float>(side) - 0.5f) * size;
+        const float z =
+            ((static_cast<float>(bestZ) + 0.5f) / static_cast<float>(side) - 0.5f) * size;
+        const float eyeHeight = level - std::clamp((level - deepest) * 0.5f, 0.25f, 6.0f);
+        m_camera.SetPosition(glm::vec3{x, eyeHeight, z});
+        m_controller.SyncFromCamera(m_camera);
+    }
+
+    void DrawWaterWindow()
+    {
+        ImGui::Begin("Water", &m_showWaterWindow);
+        if (m_renderer == nullptr)
+        {
+            ImGui::TextUnformatted("Renderer unavailable");
+            ImGui::End();
+            return;
+        }
+
+        mukki::WaterSettings water = m_renderer->GetWaterSettings();
+        bool changed = false;
+        if (ImGui::Button("Dive below surface"))
+        {
+            DiveCameraUnderwater();
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("Places the camera in the deepest part of the water volume.");
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("Fly below the surface to traverse underwater");
+        changed |= ImGui::Checkbox("Enabled", &water.enabled);
+        changed |= ImGui::Checkbox("Use terrain water level", &water.useTerrainWaterLevel);
+        if (water.useTerrainWaterLevel)
+        {
+            changed |= ImGui::SliderFloat("Surface offset (m)", &water.surfaceOffsetMeters, 0.0f, 10.0f, "%.2f");
+        }
+        else
+        {
+            changed |= ImGui::SliderFloat("Level (m)", &water.levelMeters, -500.0f, 1000.0f, "%.1f");
+        }
+
+        ImGui::SeparatorText("Appearance");
+        changed |= ImGui::ColorEdit3("Absorption", &water.absorptionColor.x);
+        changed |= ImGui::SliderFloat("Scattering density", &water.scatteringDensity, 0.0f, 0.5f, "%.3f");
+        changed |= ImGui::ColorEdit3("Scattering", &water.scatteringColor.x);
+        changed |= ImGui::SliderFloat("Roughness", &water.roughness, 0.02f, 0.6f, "%.2f");
+        changed |= ImGui::SliderFloat("Reflection", &water.reflectionStrength, 0.0f, 2.0f, "%.2f");
+        changed |= ImGui::SliderFloat("Refraction", &water.refractionStrength, 0.0f, 2.0f, "%.2f");
+        changed |= ImGui::SliderFloat("IOR", &water.ior, 1.0f, 2.0f, "%.3f");
+        changed |= ImGui::SliderFloat("Surface opacity", &water.surfaceOpacity, 0.05f, 1.0f, "%.2f");
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("Translucency of the top layer; lower lets the scene underneath show through.");
+        }
+
+        ImGui::SeparatorText("Underwater volume");
+        changed |= ImGui::SliderFloat("Underwater fog", &water.underwaterFogDensity, 0.0f, 3.0f, "%.2f");
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("Scales water absorption and in-scattering when the camera is below the surface.");
+        }
+
+        ImGui::SeparatorText("Waves");
+        changed |= ImGui::Checkbox("Spectral waves (FFT)", &water.spectralWavesEnabled);
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip(
+                "Samples a spectral FFT wind-sea height/slope/foam field for near and mid range waves.");
+        }
+        changed |= ImGui::SliderFloat("Wind direction (deg)", &water.windDirectionDegrees, 0.0f, 360.0f, "%.0f");
+        changed |= ImGui::SliderFloat("Wind speed", &water.windSpeed, 0.0f, 10.0f, "%.2f");
+        changed |= ImGui::SliderFloat("Wave scale", &water.waveScale, 0.01f, 0.5f, "%.3f");
+        changed |= ImGui::SliderFloat("Wave amplitude", &water.waveAmplitude, 0.0f, 1.5f, "%.2f");
+        changed |= ImGui::SliderFloat("Choppiness", &water.waveChoppiness, 0.0f, 1.0f, "%.2f");
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip(
+                "Gerstner crest sharpening. Higher values compress crests further; waves only crash and form foam past the breaking threshold.");
+        }
+        changed |= ImGui::SliderFloat("Detail normals", &water.detailNormalStrength, 0.0f, 1.0f, "%.2f");
+
+        ImGui::SeparatorText("Breaking wave foam");
+        changed |= ImGui::Checkbox("Foam", &water.foamEnabled);
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("Foam only forms once a wave crest crashes (Gerstner crest compression).");
+        }
+        changed |= ImGui::SliderFloat("Shore foam band (m)", &water.foamThresholdMeters, 0.0f, 5.0f, "%.2f");
+        changed |= ImGui::SliderFloat("Foam intensity", &water.foamIntensity, 0.0f, 1.0f, "%.2f");
+
+        ImGui::SeparatorText("Caustics");
+        changed |= ImGui::Checkbox("Caustics", &water.causticsEnabled);
+        changed |= ImGui::SliderFloat("Caustic strength", &water.causticStrength, 0.0f, 4.0f, "%.2f");
+        changed |= ImGui::SliderFloat("Caustic scale", &water.causticScale, 0.1f, 4.0f, "%.2f");
+        changed |= ImGui::SliderFloat("Caustic speed", &water.causticSpeed, 0.0f, 4.0f, "%.2f");
+
+        ImGui::SeparatorText("Debug");
+        int debugView = static_cast<int>(water.debugView);
+        const char* debugItems[] = {"Off", "Normals", "Thickness", "Breaking"};
+        if (ImGui::Combo("View", &debugView, debugItems, IM_ARRAYSIZE(debugItems)))
+        {
+            water.debugView = static_cast<std::uint32_t>(debugView);
+            changed = true;
+        }
+
+        if (changed)
+        {
+            m_renderer->SetWaterSettings(water);
+        }
+        ImGui::End();
+    }
+
     void DrawTerrainWindow()
     {
         ImGui::Begin("Terrain", &m_showTerrainWindow);
@@ -1954,6 +2990,49 @@ private:
             50.0f,
             2000.0f,
             "%.0f");
+
+        if (ImGui::CollapsingHeader("Level of detail", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            mukki::TerrainLodSettings& lod = m_terrainSettings.lod;
+            ImGui::Checkbox("Chunked LOD", &lod.enabled);
+            ImGui::BeginDisabled(!lod.enabled);
+            int chunkCells = static_cast<int>(lod.chunkCells);
+            if (ImGui::SliderInt("Chunk cells", &chunkCells, 8, 256))
+            {
+                lod.chunkCells = static_cast<std::uint32_t>(chunkCells);
+            }
+            int lodCount = static_cast<int>(lod.lodCount);
+            if (ImGui::SliderInt("LOD levels", &lodCount, 1, static_cast<int>(mukki::kMaxTerrainLods)))
+            {
+                lod.lodCount = static_cast<std::uint32_t>(lodCount);
+                lod.rayTracingLod = std::min(lod.rayTracingLod, lod.lodCount - 1u);
+            }
+            ImGui::SliderFloat("LOD 1 distance (m)", &lod.distanceMeters, 50.0f, 8000.0f, "%.0f");
+            ImGui::SliderFloat("LOD distance scale", &lod.distanceScale, 1.25f, 4.0f, "%.2f");
+            ImGui::SliderFloat("Skirt depth (m)", &lod.skirtDepthMeters, 0.0f, 200.0f, "%.0f");
+            ImGui::SameLine();
+            ImGui::TextDisabled("0 = auto");
+            int rayTracingLod = static_cast<int>(lod.rayTracingLod);
+            if (lod.lodCount > 1u)
+            {
+                if (ImGui::SliderInt(
+                        "GI proxy LOD",
+                        &rayTracingLod,
+                        0,
+                        static_cast<int>(lod.lodCount) - 1))
+                {
+                    lod.rayTracingLod = static_cast<std::uint32_t>(rayTracingLod);
+                }
+            }
+            else
+            {
+                lod.rayTracingLod = 0u;
+                ImGui::TextDisabled("GI proxy LOD: 0 (single level)");
+            }
+            ImGui::TextDisabled(
+                "Chunks use mesh shader culling; the GI/RT proxy stays at a fixed LOD.");
+            ImGui::EndDisabled();
+        }
 
         if (ImGui::CollapsingHeader("Mountains & greenland", ImGuiTreeNodeFlags_DefaultOpen))
         {
@@ -2106,6 +3185,69 @@ private:
             }
         }
 
+        ImGui::SeparatorText("Procedural grass (mesh shader)");
+        mukki::GrassSettings grass = m_renderer->GetGrassSettings();
+        bool grassStructuralChanged = false;
+        bool grassEnabled = grass.enabled;
+        if (ImGui::Checkbox("Enable grass", &grassEnabled))
+        {
+            grass.enabled = grassEnabled;
+            grassStructuralChanged = true;
+        }
+        ImGui::Text(
+            "Streamed grid cells: %u near + %u far",
+            m_renderer->GetGrassGridCellCount(),
+            m_renderer->GetGrassFarGridCellCount());
+        ImGui::TextDisabled("The grid follows the camera; blades are grown per patch in the mesh shader.");
+
+        ImGui::SliderFloat("Patch spacing (m)", &grass.patchSpacingMeters, 1.0f, 12.0f, "%.1f");
+        grassStructuralChanged |= ImGui::IsItemDeactivatedAfterEdit();
+        ImGui::SliderFloat("Patch radius (m)", &grass.patchRadiusMeters, 0.5f, 10.0f, "%.1f");
+        grassStructuralChanged |= ImGui::IsItemDeactivatedAfterEdit();
+        ImGui::SliderFloat("Blade height (m)", &grass.bladeHeightMeters, 0.1f, 2.0f, "%.2f");
+        grassStructuralChanged |= ImGui::IsItemDeactivatedAfterEdit();
+        ImGui::SliderFloat("Slope limit (deg)", &grass.slopeLimitDegrees, 5.0f, 80.0f, "%.0f");
+        grassStructuralChanged |= ImGui::IsItemDeactivatedAfterEdit();
+        int grassSeed = static_cast<int>(grass.seed);
+        if (ImGui::DragInt("Grass seed", &grassSeed, 1.0f, 0, 999999))
+        {
+            grass.seed = static_cast<std::uint32_t>(std::max(grassSeed, 0));
+            grassStructuralChanged |= ImGui::IsItemDeactivatedAfterEdit();
+        }
+
+        ImGui::SliderFloat("Blade width (m)", &grass.bladeWidthMeters, 0.005f, 0.12f, "%.3f");
+        ImGui::SliderFloat("Cull distance (m)", &grass.endDistanceMeters, 20.0f, 400.0f, "%.0f");
+        grassStructuralChanged |= ImGui::IsItemDeactivatedAfterEdit();
+        ImGui::SliderFloat("Far cull distance (m)", &grass.farEndDistanceMeters, 200.0f, 2000.0f, "%.0f");
+        grassStructuralChanged |= ImGui::IsItemDeactivatedAfterEdit();
+        ImGui::SliderFloat("Far patch spacing (m)", &grass.farPatchSpacingMeters, 4.0f, 32.0f, "%.0f");
+        grassStructuralChanged |= ImGui::IsItemDeactivatedAfterEdit();
+        ImGui::SliderFloat("Far blade width scale", &grass.farWidthScale, 0.5f, 10.0f, "%.1f");
+        int farBlades = static_cast<int>(grass.farMaxBladesPerPatch);
+        if (ImGui::SliderInt("Far blades per patch", &farBlades, 2, 8))
+        {
+            grass.farMaxBladesPerPatch = static_cast<std::uint32_t>(std::max(farBlades, 1));
+        }
+        int clumps = static_cast<int>(grass.clumpsPerPatch);
+        if (ImGui::SliderInt("Clumps per patch", &clumps, 1, 8))
+        {
+            grass.clumpsPerPatch = static_cast<std::uint32_t>(std::max(clumps, 1));
+        }
+        ImGui::SliderFloat("Clump tightness", &grass.clumpRadiusScale, 0.05f, 1.0f, "%.2f");
+        ImGui::SetItemTooltip("Smaller values pull the blades into tighter tufts.");
+        ImGui::SliderFloat("LOD start", &grass.lodStartFraction, 0.0f, 0.9f, "%.2f");
+        ImGui::SliderFloat("Wind strength", &grass.windStrength, 0.0f, 0.6f, "%.2f");
+        ImGui::SliderFloat("Wind speed", &grass.windSpeed, 0.0f, 4.0f, "%.2f");
+        ImGui::SliderAngle("Wind direction", &grass.windDirectionRadians, 0.0f, 360.0f);
+        ImGui::ColorEdit3("Grass color", &grass.baseColor.x);
+        ImGui::SliderFloat("Grass roughness", &grass.roughness, 0.05f, 1.0f, "%.2f");
+
+        m_renderer->SetGrassSettings(grass);
+        if (grassStructuralChanged && m_renderer != nullptr && !m_terrain.Empty())
+        {
+            m_renderer->RebuildGrass(m_terrain);
+        }
+
         ImGui::End();
     }
 
@@ -2154,6 +3296,28 @@ private:
         {
             m_plane.GetSettings() = settings;
         }
+
+        ImGui::SeparatorText("Camera");
+        ImGui::SliderFloat(
+            "POV distance (m)",
+            &m_flightCameraDistance,
+            kMinFlightCameraDistance,
+            kMaxFlightCameraDistance,
+            "%.1f");
+        ImGui::SetItemTooltip(
+            "Desired chase distance; the camera is pushed outside the airplane's bounds automatically.");
+
+        ImGui::SeparatorText("Afterburner");
+        ImGui::Checkbox("Engine exhaust", &m_jetExhaustEnabled);
+        ImGui::SliderFloat("Plume length (m)", &m_jetExhaustLength, 0.2f, 12.0f, "%.1f");
+        ImGui::SliderFloat("Plume radius (m)", &m_jetExhaustRadius, 0.02f, 2.0f, "%.2f");
+        ImGui::SliderFloat("Plume intensity", &m_jetExhaustIntensity, 0.0f, 5.0f, "%.2f");
+        ImGui::ColorEdit3(
+            "Plume color",
+            &m_jetExhaustColor.x,
+            ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float);
+        ImGui::DragFloat3("Nozzle nudge", &m_jetExhaustOffset.x, 0.02f, -3.0f, 3.0f);
+        ImGui::TextDisabled("Throttle drives the plume length and brightness.");
 
         ImGui::SeparatorText("Controls");
         ImGui::TextUnformatted("Mouse: pitch / roll (captured cursor)");
@@ -3654,6 +4818,18 @@ private:
     mukki::vulkan::UiLayer m_ui{};
     mukki::PhysicsWorld m_physics{};
     mukki::SceneDescription m_scene{};
+    mukki::AudioEngine m_audio{};
+    bool m_audioOff = false;
+    mukki::AudioClipHandle m_musicClip = mukki::kInvalidAudioClip;
+    mukki::AudioClipHandle m_ambienceClip = mukki::kInvalidAudioClip;
+    mukki::AudioClipHandle m_jetClip = mukki::kInvalidAudioClip;
+    mukki::AudioVoiceHandle m_jetVoice = mukki::kInvalidAudioVoice;
+    bool m_jetAudioPrepared = false;
+    bool m_jetLoop = true;
+    bool m_jetEngineRunning = false;
+    float m_jetVolumeDb = 0.0f;
+    std::vector<mukki::AudioClipHandle> m_sceneAudioClips{};
+    glm::vec3 m_previousListenerPosition{0.0f};
     FloorSettings m_floor{};
     std::uint32_t m_groundBody = 0;
     mukki::PlaneController m_plane{};
@@ -3668,6 +4844,18 @@ private:
     float m_flightStickY = 0.0f;
     float m_flightMouseGain = 0.006f;
     float m_flightStickReturn = 2.5f;
+    float m_flightCameraDistance = 1.25f;
+
+    // Procedural afterburner plume driven by the flight throttle (DeferredRenderer::SetJetExhaust).
+    bool m_jetExhaustEnabled = true;
+    float m_jetExhaustLength = 1.4f;
+    float m_jetExhaustRadius = 0.22f;
+    float m_jetExhaustIntensity = 1.2f;
+    glm::vec3 m_jetExhaustColor{4.0f, 2.6f, 1.2f};
+    glm::vec3 m_jetExhaustOffset{0.0f};
+    glm::mat4 m_jetExhaustBasis{1.0f};
+    glm::vec3 m_jetExhaustNozzle{0.0f, 0.78f, 1.2f};
+    bool m_jetExhaustPrepared = false;
     float m_crashTimer = 0.0f;
     int m_planeObjectIndex = -1;
     int m_crashCount = 0;
@@ -3706,6 +4894,11 @@ private:
     std::vector<std::filesystem::path> m_environmentMaps{};
     std::string m_sceneStatus{};
     float m_frameTimeMs = 0.0f;
+    // Headless benchmark summary logged when `--frames` finishes (skips warmup frames).
+    double m_benchmarkSumMs = 0.0;
+    double m_benchmarkMaxMs = 0.0;
+    int m_benchmarkSamples = 0;
+    int m_benchmarkTargetMs = 30;
     int m_selectedLight = 0;
     int m_selectedObject = 0;
     int m_selectedProbe = -1;
@@ -3717,6 +4910,7 @@ private:
     int m_sceneFileIndex = 0;
     int m_maxFrames = 0;
     int m_frameCount = 0;
+    inline static constexpr int kBenchmarkWarmupFrames = 15;
     bool m_terrainDemo = false;
     bool m_shadowMaskView = false;
     bool m_staticCamera = false;
@@ -3731,7 +4925,22 @@ private:
     bool m_showObjectsPhysicsWindow = true;
     bool m_showVolumetricsWindow = true;
     bool m_showTerrainWindow = true;
+    bool m_showWaterWindow = true;
+    bool m_showPcgWindow = true;
     bool m_showFlightWindow = true;
+
+    // PCG decoration pipeline state (the PCG window).
+    std::string m_pcgProgramText{};
+    std::string m_pcgCatalogPath = "AssetLibrary/PCG/catalog.json";
+    std::uint64_t m_pcgSeed = 1337ull;
+    mukki::PcgDecorationBudgets m_pcgBudgets{};
+    std::string m_pcgStatus{};
+    std::vector<bool> m_pcgRuleEnabled{};
+    std::future<PcgRunOutcome> m_pcgFuture{};
+    std::optional<PcgRunOutcome> m_pcgOutcome{};
+    bool m_showPcgMarkers = false;
+    bool m_showPcgBorders = false;
+    bool m_showPcgGizmosView = false;
     bool m_showGBuffer = true;
     bool m_showDemoWindow = false;
     bool m_layoutInitialized = false;
@@ -3755,6 +4964,7 @@ int main(int argc, char** argv)
     bool shadowMaskView = false;
     bool staticCamera = false;
     bool hideUi = false;
+    bool audioOff = false;
     for (int i = 1; i < argc; ++i)
     {
         if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc)
@@ -3777,6 +4987,10 @@ int main(int argc, char** argv)
         {
             hideUi = true;
         }
+        else if (std::strcmp(argv[i], "--audio-off") == 0)
+        {
+            audioOff = true;
+        }
         else if (std::strcmp(argv[i], "--model") == 0 && i + 1 < argc)
         {
             requestedModel = argv[i + 1];
@@ -3798,6 +5012,12 @@ int main(int argc, char** argv)
         }
     }
 
+    // Respect the headless override in addition to the CLI flag (used by CI / tests).
+    if (std::getenv("MRE_AUDIO_OFF") != nullptr)
+    {
+        audioOff = true;
+    }
+
     mukki::Log::Init(mukki::LogConfig{});
 
     int exitCode = EXIT_SUCCESS;
@@ -3815,7 +5035,8 @@ int main(int argc, char** argv)
             terrainDemo,
             shadowMaskView,
             staticCamera,
-            hideUi};
+            hideUi,
+            audioOff};
         if (!app.Init(mukki::WindowDesc{}))
         {
             MRE_CRITICAL("Failed to initialize the application");

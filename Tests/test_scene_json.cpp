@@ -46,6 +46,16 @@ constexpr const char* kSceneText = R"({
     "collision": true,
     "friction": 0.65
   },
+  "decorations": {
+    "enabled": true,
+    "catalog": "pcg/catalog.json",
+    "program": "pcg/terrain.pcgg",
+    "seed": 777,
+    "budgets": {
+      "maxInstances": 12345,
+      "maxAnchorsPerNode": 4096
+    }
+  },
   "objects": [
     {
       "name": "Box",
@@ -197,6 +207,16 @@ TEST(SceneJson, ParsesObjectsAndLights)
     EXPECT_TRUE(scene.terrain.collision);
     EXPECT_FLOAT_EQ(scene.terrain.friction, 0.65f);
 
+    EXPECT_TRUE(scene.decorations.enabled);
+    EXPECT_EQ(scene.decorations.catalogPath, std::filesystem::path{"pcg/catalog.json"});
+    EXPECT_EQ(scene.decorations.programPath, std::filesystem::path{"pcg/terrain.pcgg"});
+    EXPECT_TRUE(scene.decorations.programSource.empty());
+    EXPECT_EQ(scene.decorations.seed, 777ull);
+    EXPECT_EQ(scene.decorations.budgets.maxInstances, 12345u);
+    EXPECT_EQ(scene.decorations.budgets.maxAnchorsPerNode, 4096u);
+    EXPECT_EQ(scene.decorations.budgets.maxRewrites, 200000u);
+    EXPECT_EQ(scene.decorations.budgets.maxNodes, 1000000u);
+
     ASSERT_EQ(scene.probes.size(), 2u);
     EXPECT_EQ(scene.probes[0].name, "Center");
     EXPECT_FLOAT_EQ(scene.probes[0].position.y, 2.5f);
@@ -317,6 +337,17 @@ TEST(SceneJson, RoundTripsThroughSerialization)
     EXPECT_EQ(reloaded.terrain.collision, scene.terrain.collision);
     EXPECT_FLOAT_EQ(reloaded.terrain.friction, scene.terrain.friction);
 
+    EXPECT_EQ(reloaded.decorations.enabled, scene.decorations.enabled);
+    EXPECT_EQ(reloaded.decorations.catalogPath, scene.decorations.catalogPath);
+    EXPECT_EQ(reloaded.decorations.programPath, scene.decorations.programPath);
+    EXPECT_EQ(reloaded.decorations.seed, scene.decorations.seed);
+    EXPECT_EQ(
+        reloaded.decorations.budgets.maxInstances,
+        scene.decorations.budgets.maxInstances);
+    EXPECT_EQ(
+        reloaded.decorations.budgets.maxAnchorsPerNode,
+        scene.decorations.budgets.maxAnchorsPerNode);
+
     for (std::size_t index = 0; index < scene.probes.size(); ++index)
     {
         EXPECT_EQ(reloaded.probes[index].name, scene.probes[index].name);
@@ -418,6 +449,19 @@ TEST(SceneJson, RejectsInvalidInput)
     EXPECT_FALSE(mukki::SceneJson::Parse(R"({"terrain": []})", base, scene, error));
 
     EXPECT_FALSE(mukki::SceneJson::Parse(
+        R"({"decorations": {"catalog": "c.json", "seed": 1, "budgets": {"maxInstances": 0}}})",
+        base,
+        scene,
+        error));
+
+    EXPECT_FALSE(mukki::SceneJson::Parse(
+        R"({"decorations": {"seed": 1}})",
+        base,
+        scene,
+        error));
+    EXPECT_NE(error.find("catalog"), std::string::npos);
+
+    EXPECT_FALSE(mukki::SceneJson::Parse(
         R"({"terrain": {"resolution": 4}})",
         base,
         scene,
@@ -460,6 +504,69 @@ TEST(SceneJson, SceneSettingsAreOptional)
     EXPECT_TRUE(enabled.terrain.enabled);
     EXPECT_EQ(enabled.terrain.settings.resolution, mukki::TerrainSettings{}.resolution);
     EXPECT_TRUE(enabled.terrain.collision);
+}
+
+TEST(SceneJson, ParsesAndRoundTripsTerrainLodSettings)
+{
+    mukki::SceneDescription scene{};
+    std::string error{};
+    ASSERT_TRUE(mukki::SceneJson::Parse(
+        R"({
+          "terrain": {
+            "lod": {
+              "enabled": true,
+              "chunkCells": 32,
+              "levels": 3,
+              "distanceMeters": 700.0,
+              "distanceScale": 2.5,
+              "skirtDepthMeters": 12.0,
+              "rayTracingLod": 2
+            }
+          }
+        })",
+        TestBaseDirectory(),
+        scene,
+        error))
+        << error;
+
+    EXPECT_TRUE(scene.terrain.settings.lod.enabled);
+    EXPECT_EQ(scene.terrain.settings.lod.chunkCells, 32u);
+    EXPECT_EQ(scene.terrain.settings.lod.lodCount, 3u);
+    EXPECT_FLOAT_EQ(scene.terrain.settings.lod.distanceMeters, 700.0f);
+    EXPECT_FLOAT_EQ(scene.terrain.settings.lod.distanceScale, 2.5f);
+    EXPECT_FLOAT_EQ(scene.terrain.settings.lod.skirtDepthMeters, 12.0f);
+    EXPECT_EQ(scene.terrain.settings.lod.rayTracingLod, 2u);
+
+    const std::string serialized = mukki::SceneJson::Serialize(scene);
+    EXPECT_NE(serialized.find("\"lod\""), std::string::npos);
+
+    mukki::SceneDescription reloaded{};
+    ASSERT_TRUE(mukki::SceneJson::Parse(serialized, TestBaseDirectory(), reloaded, error))
+        << error;
+    EXPECT_EQ(reloaded.terrain.settings.lod.chunkCells, scene.terrain.settings.lod.chunkCells);
+    EXPECT_EQ(reloaded.terrain.settings.lod.lodCount, scene.terrain.settings.lod.lodCount);
+    EXPECT_FLOAT_EQ(
+        reloaded.terrain.settings.lod.distanceMeters,
+        scene.terrain.settings.lod.distanceMeters);
+    EXPECT_EQ(
+        reloaded.terrain.settings.lod.rayTracingLod,
+        scene.terrain.settings.lod.rayTracingLod);
+
+    EXPECT_FALSE(mukki::SceneJson::Parse(
+        R"({"terrain": {"lod": []}})",
+        TestBaseDirectory(),
+        scene,
+        error));
+    EXPECT_FALSE(mukki::SceneJson::Parse(
+        R"({"terrain": {"lod": {"levels": 0}}})",
+        TestBaseDirectory(),
+        scene,
+        error));
+    EXPECT_FALSE(mukki::SceneJson::Parse(
+        R"({"terrain": {"lod": {"levels": 4, "rayTracingLod": 4}}})",
+        TestBaseDirectory(),
+        scene,
+        error));
 }
 
 } // namespace

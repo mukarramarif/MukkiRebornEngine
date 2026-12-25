@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -18,18 +19,27 @@
 #include "Animation/AnimationData.h"
 #include "Animation/PoseEvaluator.h"
 #include "Assets/AsyncGltfLoader.h"
+#include "PCG/PcgBatching.h"
+#include "PCG/PcgRewriter.h"
 #include "Renderer/BufferManager.h"
 #include "Renderer/Debug/DebugLines.h"
 #include "Renderer/Deferred/GBuffer.h"
+#include "Renderer/Effects/JetExhaustSettings.h"
 #include "Renderer/FrameView.h"
 #include "Renderer/Clouds/CloudSettings.h"
 #include "Renderer/GlobalIllumination/GiTypes.h"
+#include "Renderer/Grass/GrassSettings.h"
 #include "Renderer/Lighting/ClusterGrid.h"
 #include "Renderer/Lighting/Environment.h"
 #include "Renderer/Lighting/Light.h"
 #include "Renderer/Lighting/ShadowCascade.h"
 #include "Renderer/RHI/CommandList.h"
 #include "Renderer/RHI/Resources.h"
+#include <glm/vec2.hpp>
+
+#include "Renderer/Water/OceanSimulation.h"
+#include "Renderer/Water/WaterSettings.h"
+#include "Terrain/TerrainMesh.h"
 #include "Terrain/TerrainTypes.h"
 
 namespace mukki
@@ -37,6 +47,44 @@ namespace mukki
 
 class JobSystem;
 struct SceneDescription;
+struct SceneDecorations;
+
+// How UploadModel normalizes a model's origin before instancing.
+enum class ModelFitMode : std::uint8_t
+{
+    // Geometry stays in authored world space (merged groundcover batches).
+    None = 0,
+    // Centre XZ, bottom at y = 0 and scale to the 2.5-unit engine convention (scene objects
+    // and ordinary decoration props).
+    ScaleToFit,
+    // Centre XZ and bottom at y = 0 without scaling (world-scale landmarks like the forest
+    // ribbon keep their authored size).
+    OriginPivot,
+};
+
+// One simplified static LOD uploaded alongside a prop model (LOD 1..n). `model` shares the base
+// model's material indices (its own materials/images/textures are ignored) and its primitives are
+// raster-only, so only LOD 0 enters the ray tracing scene. `distanceMeters` is the camera distance
+// at which this LOD becomes active.
+struct ModelLodUpload
+{
+    GltfModel model{};
+    float distanceMeters = 0.0f;
+};
+
+// How LoadModelResources prepares a static prop model: optional primitive merging (baked node
+// transforms, one primitive per material) and static LODs generated with meshoptimizer.
+struct ModelLodRequest
+{
+    bool mergePrimitives = false;
+    std::vector<float> ratios{};
+    std::vector<float> distancesMeters{};
+    std::uint64_t minTriangles = 2000;
+    // Simplifies the merged base geometry before upload when the source is heavier than this
+    // (0 = no cap). High-resolution scans (Poly Haven trees are 300k-400k triangles) are reduced
+    // once at load so LOD 0 itself is renderable across a dense forest.
+    std::uint32_t maxBaseTriangles = 0;
+};
 
 struct SceneUniform
 {
@@ -94,6 +142,9 @@ struct GpuObjectData
     glm::vec4 sheen{0.0f};              // rgb: sheenColorFactor, a: sheenRoughnessFactor
     glm::uvec4 sheenTextureIndices{0u}; // x: sheenColorTexture, y: sheenRoughnessTexture
     glm::uvec4 sheenSamplerIndices{0u}; // x: sheen color sampler, y: sheen roughness sampler
+    glm::vec4 clearcoat{0.0f};          // x: clearcoatFactor, y: clearcoatRoughnessFactor
+    glm::uvec4 clearcoatTextureIndices{0u}; // x: clearcoatTexture, y: clearcoatRoughnessTexture
+    glm::uvec4 clearcoatSamplerIndices{0u};
     glm::vec4 emissive{0.0f};           // rgb: emissiveFactor (incl. strength)
     glm::uvec4 emissiveTextureIndices{0u}; // x: emissiveTexture
     glm::uvec4 emissiveSamplerIndices{0u}; // x: emissive sampler
@@ -102,6 +153,9 @@ struct GpuObjectData
     glm::uvec4 subsurfaceSamplerIndices{0u};
     // Skinning: x: current joint palette offset, y: previous offset, z: joint count, w: 1 = skinned.
     glm::uvec4 skinning{0u};
+    // KHR_texture_transform: x: bindless material UV transform buffer (0xFFFFFFFF = identity),
+    // y: material index.
+    glm::uvec4 uvTransform{0xFFFFFFFFu, 0u, 0u, 0u};
 };
 
 // Per draw item morph state, indexed by ObjectPushConstants::drawIndex. Must match GpuMorphData
@@ -221,6 +275,13 @@ public:
     [[nodiscard]] std::uint64_t GetMeshletCount() const { return m_meshletCount; }
     [[nodiscard]] std::uint64_t GetMeshletTriangleCount() const { return m_meshletTriangleCount; }
 
+    // View frustum culling of raster draw items. Enabled by default; the MRE_FRUSTUM_CULL_OFF
+    // environment variable disables it for comparisons. The counters report the last Render call.
+    void SetFrustumCullingEnabled(bool enabled) { m_frustumCullingEnabled = enabled; }
+    [[nodiscard]] bool IsFrustumCullingEnabled() const { return m_frustumCullingEnabled; }
+    [[nodiscard]] std::uint32_t GetVisibleDrawItemCount() const { return m_lastVisibleDrawItemCount; }
+    [[nodiscard]] std::uint32_t GetTotalDrawItemCount() const { return m_lastTotalDrawItemCount; }
+
     // Built-in ground plane (20x20 world units around the origin when the extent is 10) used as
     // the default floor. The extent scales it uniformly about the origin and follows into the
     // shadow culling radius and the ray traced instance transform.
@@ -245,11 +306,24 @@ public:
         glm::vec3& outMin,
         glm::vec3& outMax) const;
 
+    // Fitted model-space bounds of an instantiated scene object (before the object transform), used
+    // to place procedural effects such as the jet exhaust on the authored model.
+    [[nodiscard]] bool GetSceneObjectLocalBounds(
+        std::size_t objectIndex,
+        glm::vec3& outMin,
+        glm::vec3& outMax) const;
+
     // Extra world space debug lines appended to the gizmo pass after lights and probes (physics
     // colliders). The lines are only drawn while SetPhysicsGizmoView(true) is set.
     void SetPhysicsDebugLines(DebugLines lines) { m_physicsDebugLines = std::move(lines); }
     void SetPhysicsGizmoView(bool enabled) { m_showPhysicsGizmos = enabled; }
     [[nodiscard]] bool ArePhysicsGizmosEnabled() const { return m_showPhysicsGizmos; }
+
+    // Extra world space debug lines for the PCG window (decoration markers, patch borders).
+    // Drawn only while SetPcgGizmoView(true) is set.
+    void SetPcgDebugLines(DebugLines lines) { m_pcgDebugLines = std::move(lines); }
+    void SetPcgGizmoView(bool enabled) { m_showPcgGizmos = enabled; }
+    [[nodiscard]] bool ArePcgGizmosEnabled() const { return m_showPcgGizmos; }
 
     // Replaces the lit image with a heatmap of the clustered light counts for debugging.
     void SetClusterDebugView(bool enabled) { m_clusterDebugView = enabled; }
@@ -341,6 +415,31 @@ public:
     // Nubis-style volumetric clouds rendered over the sky.
     void SetCloudSettings(const CloudSettings& settings);
     [[nodiscard]] const CloudSettings& GetCloudSettings() const { return m_cloudSettings; }
+
+    // Procedural mesh-shader grass over the generated terrain. The patch grid streams around the
+    // camera, so changing the settings or supplying a heightfield (`RebuildGrass`) only refreshes
+    // the terrain sampling buffers. Scenes with a terrain block build it automatically.
+    // `GetGrassGridCellCount` reports the number of candidate grid cells evaluated per frame.
+    void SetGrassSettings(const GrassSettings& settings);
+    [[nodiscard]] const GrassSettings& GetGrassSettings() const { return m_grassSettings; }
+    void RebuildGrass(const TerrainHeightfield& heightfield);
+    void ClearGrass();
+    [[nodiscard]] std::uint32_t GetGrassGridCellCount() const { return m_grassGridCellCount; }
+    [[nodiscard]] std::uint32_t GetGrassFarGridCellCount() const { return m_grassFarGridCellCount; }
+    [[nodiscard]] bool IsGrassActive() const { return m_grassActive; }
+
+    // Lit water surface over the generated terrain. Phase 0 wires the settings and scene plumbing
+    // (level/footprint derived from the heightfield); the shading pass arrives in a later phase.
+    void SetWaterSettings(const WaterSettings& settings) { m_waterSettings = settings; }
+    [[nodiscard]] const WaterSettings& GetWaterSettings() const { return m_waterSettings; }
+    void RebuildWater(const TerrainHeightfield& heightfield);
+    void ClearWater();
+    [[nodiscard]] bool IsWaterActive() const;
+
+    // Procedural afterburner plume drawn additively over the lit image. The caller supplies the
+    // plane transform whose local +Z follows the exhaust direction. Disabled by default.
+    void SetJetExhaust(const JetExhaustSettings& settings) { m_jetExhaust = settings; }
+    [[nodiscard]] const JetExhaustSettings& GetJetExhaust() const { return m_jetExhaust; }
     [[nodiscard]] bool IsCloudActive() const;
 
     bool LoadModel(const std::filesystem::path& path);
@@ -348,10 +447,27 @@ public:
     bool PollModelLoad();
     void UnloadModel();
 
+    // KHR_lights_punctual fixtures imported from the standalone model, in world space. Scene
+    // loads apply their model lights directly to the light list; standalone callers can merge
+    // these into their own light rig after PollModelLoad() reports completion.
+    [[nodiscard]] const std::vector<Light>& GetModelLights() const { return m_modelLights; }
+
     // Uploads an in-memory model that is already authored in world units (procedurally generated
     // terrain), without the automatic fit-and-centre normalization applied to glTF files. Replaces
     // the current models and instances; lights and the ground plane are kept.
     bool LoadGeneratedModel(std::string name, GltfModel model);
+
+    // Chunked-LOD terrain variant of LoadGeneratedModel. The generated model carries one ray
+    // tracing proxy primitive plus one mesh per chunk and LOD; the renderer selects exactly one
+    // render LOD per chunk from the camera distance and leaves the proxy in the TLAS for GI,
+    // reflections and ray traced shadows. Primitive flags decide which path each mesh feeds.
+    bool LoadGeneratedTerrain(std::string name, TerrainLodModel terrain);
+
+    // Decoration batching budgets shared with the sandbox PCG window (draw items must stay
+    // below the kMaxObjectData budget).
+    inline static constexpr std::uint32_t kMaxDecorationProps = 24000;
+    inline static constexpr std::uint32_t kMaxDecorationBatches = 4000;
+    inline static constexpr float kDecorationCellMeters = 256.0f;
 
     // Loads every glTF object and light from a scene description. Models referenced more than once
     // are loaded and uploaded only once. Replaces the current models and lights; the ground plane
@@ -366,6 +482,20 @@ public:
     {
         return m_sceneTerrain.has_value() ? &*m_sceneTerrain : nullptr;
     }
+
+    // Result of the PCG decoration pipeline from the most recent LoadScene. Empty when the scene
+    // does not decorate its terrain or the pipeline failed (a warning is logged in that case).
+    [[nodiscard]] const std::optional<PcgDecorationResult>& GetSceneDecorations() const
+    {
+        return m_sceneDecorations;
+    }
+
+    // Replaces the rendered decoration set: props become instances of their cached glTF models
+    // and the merged groundcover batches upload as one static world-space model. The instances
+    // are appended after the scene objects so removing and reapplying them is safe. The models
+    // are taken by mutable reference so the groundcover geometry can be uploaded without a
+    // second ~100 MB copy.
+    void ApplyDecorations(PcgDecorationModels& models);
 
     [[nodiscard]] bool IsInitialized() const { return m_initialized; }
     [[nodiscard]] bool IsModelLoading() const { return m_asyncLoader.IsLoading(); }
@@ -388,6 +518,23 @@ private:
         std::uint32_t firstIndex = 0;
         ObjectPushConstants pushConstants{};
         const rhi::AccelerationStructure* blas = nullptr;
+        // Rendering path flags. Terrain LOD chunks are raster-only, the ray tracing proxy is
+        // tracing-only, and `visible` selects the active LOD of each terrain chunk.
+        bool raster = true;
+        bool rayTracing = true;
+        bool visible = true;
+        // Per-draw visibility flags. `castShadows == false` skips the draw in every shadow view;
+        // `gi == false` keeps it out of the TLAS (no GI/reflection/RT-shadow contribution).
+        // Decorations author these per instance (grass disables both).
+        bool castShadows = true;
+        bool gi = true;
+        // Local-space bounding sphere for view frustum culling. The center is in mesh-local space;
+        // the world sphere is derived from pushConstants.model. Skinned and morphed draws leave
+        // `hasBounds` false because their posed bounds differ from the bind pose, and meshes
+        // without usable bounds stay unculled.
+        glm::vec3 boundsCenter{0.0f};
+        float boundsRadius = 0.0f;
+        bool hasBounds = false;
         std::uint32_t vertexBufferIndex = 0;
         std::uint32_t indexBufferIndex = 0;
         // Meshlet source. Items without meshlets (meshletCount == 0) use the vertex pipeline.
@@ -427,6 +574,10 @@ private:
         glm::vec4 sheen{0.0f};
         glm::uvec4 sheenTextureIndices{0u};
         glm::uvec4 sheenSamplerIndices{0u};
+        // KHR_materials_clearcoat (see GpuObjectData).
+        glm::vec4 clearcoat{0.0f};
+        glm::uvec4 clearcoatTextureIndices{0u};
+        glm::uvec4 clearcoatSamplerIndices{0u};
     // Emissive: rgb = emissiveFactor (scaled by emissive strength), a = 1 when any emissive.
     glm::vec4 emissive{0.0f};
     glm::uvec4 emissiveTextureIndices{0u};
@@ -435,6 +586,8 @@ private:
     glm::vec4 subsurface{0.0f};               // rgb: diffuseTransmissionColorFactor, a: factor
     glm::uvec4 subsurfaceTextureIndices{0u};  // x: diffuseTransmissionTexture, y: color texture
     glm::uvec4 subsurfaceSamplerIndices{0u};
+    // KHR_texture_transform (see GpuObjectData).
+    glm::uvec4 uvTransform{0xFFFFFFFFu, 0u, 0u, 0u};
     };
 
 
@@ -453,19 +606,29 @@ private:
         glm::vec4 sheen{0.0f};               // rgb: sheenColorFactor, a: sheenRoughnessFactor
         glm::uvec4 sheenTextureIndices{0u};  // x: sheenColorTexture, y: sheenRoughnessTexture
         glm::uvec4 sheenSamplerIndices{0u};
+        glm::vec4 clearcoat{0.0f};           // x: clearcoatFactor, y: clearcoatRoughnessFactor
+        glm::uvec4 clearcoatTextureIndices{0u}; // x: clearcoatTexture, y: clearcoatRoughnessTexture
+        glm::uvec4 clearcoatSamplerIndices{0u};
     glm::vec4 emissive{0.0f};             // rgb: emissiveFactor (incl. strength), a: unused
     glm::uvec4 emissiveTextureIndices{0u}; // x: emissiveTexture
     glm::uvec4 emissiveSamplerIndices{0u}; // x: emissive sampler
     glm::vec4 subsurface{0.0f};            // rgb: diffuseTransmissionColor, a: factor
     glm::uvec4 subsurfaceTextureIndices{0u}; // x: diffuseTransmissionTexture, y: color texture
     glm::uvec4 subsurfaceSamplerIndices{0u};
+    // KHR_texture_transform: x: bindless material UV transform buffer (0xFFFFFFFF = identity),
+    // y: material index.
+    glm::uvec4 uvTransform{0xFFFFFFFFu, 0u, 0u, 0u};
     };
 
 
-    inline static constexpr std::uint32_t kMaxObjectData = 2048;
+    // Maximum draw items (scene + model instances) uploaded per frame. Chunked terrain plus
+    // dense PCG decorations (with LOD copies for landmarks and multi-variant tree kits) exceed
+    // thirty thousand draw items, so the buffer budget leaves room for all of them.
+    inline static constexpr std::uint32_t kMaxObjectData = 65536;
     // Morph weights per draw item; primitives with more targets warn and render un-morphed.
     inline static constexpr std::uint32_t kMaxMorphTargets = 16;
 
+    // Decoration batching budgets (draw items must stay below kMaxObjectData).
     struct Material
     {
         std::unique_ptr<rhi::Texture> baseColorTexture{};
@@ -476,6 +639,8 @@ private:
         std::unique_ptr<rhi::Texture> thicknessTexture{};
         std::unique_ptr<rhi::Texture> sheenColorTexture{};
         std::unique_ptr<rhi::Texture> sheenRoughnessTexture{};
+        std::unique_ptr<rhi::Texture> clearcoatTexture{};
+        std::unique_ptr<rhi::Texture> clearcoatRoughnessTexture{};
         std::unique_ptr<rhi::Texture> emissiveTexture{};
         std::unique_ptr<rhi::Texture> diffuseTransmissionTexture{};
         std::unique_ptr<rhi::Texture> diffuseTransmissionColorTexture{};
@@ -512,6 +677,10 @@ private:
         // position delta, normal delta), registered in the bindless storage buffer array.
         std::vector<std::unique_ptr<rhi::Buffer>> morphBuffers{};
         std::vector<std::uint32_t> morphBufferIndices{};
+        // KHR_texture_transform: [material][slot] UV transforms, registered in the bindless
+        // storage buffer array when the model uses non-identity transforms.
+        std::unique_ptr<rhi::Buffer> uvTransformBuffer{};
+        std::uint32_t uvTransformBufferIndex = 0xFFFFFFFFu;
         std::vector<DrawItem> drawItems{};
         SceneObjectBounds fittedBounds{};
         glm::vec3 fittedMin{0.0f};
@@ -520,9 +689,34 @@ private:
         std::uint64_t triangleCount = 0;
         // Model fitting transform (bounds centering + uniform scale) applied to node transforms.
         glm::mat4 fitMatrix{1.0f};
+        // KHR_lights_punctual fixtures in fitted model space (instance transform not yet applied).
+        std::vector<GltfLight> lights{};
         // Shared immutable animation data; null for models without skins or clips.
         std::shared_ptr<AnimationData> animationData{};
+        // Chunked terrain annotation (empty for glTF assets). `terrainLod` drives the runtime LOD
+        // selection distances and the chunk draw item slots are derived from `primitiveIndex`.
+        std::vector<TerrainChunk> terrainChunks{};
+        TerrainLodSettings terrainLod{};
+        // Static prop LODs (LOD 1..n) as draw item lists sharing the base materials. The runtime
+        // toggles LOD copies per instance by camera distance; `lodDistances` mirrors the upload
+        // order and holds the camera distance at which each LOD becomes active.
+        std::vector<std::vector<DrawItem>> lodDrawItems{};
+        std::vector<float> lodDistances{};
     };
+
+    // Static prop LOD selection state: every LOD of an instance owns its own draw item copies
+    // (only the selected one is visible). Mirrors the terrain chunk LOD scheme.
+    inline static constexpr std::uint32_t kMaxStaticLods = 4;
+    struct StaticLodInstanceState
+    {
+        std::size_t sceneObjectIndex = 0;
+        std::size_t modelIndex = 0;
+        std::array<std::size_t, kMaxStaticLods> firstDrawItem{};
+        std::array<std::size_t, kMaxStaticLods> drawItemCount{};
+        std::uint32_t lodCount = 0;
+        std::uint32_t selectedLod = 0;
+    };
+    std::vector<StaticLodInstanceState> m_staticLodInstances{};
 
     struct SceneObjectInstance
     {
@@ -662,6 +856,12 @@ private:
     [[nodiscard]] const Light* FindShadowLight() const;
     void BuildShadowCullItems();
     void BuildShadowViews();
+    // World-space culling sphere of a draw item. Returns false when it has no usable bounds (skinned
+    // or morphed draws), in which case callers must not cull it.
+    [[nodiscard]] bool GetDrawItemWorldBounds(
+        const DrawItem& item,
+        glm::vec3& outCenter,
+        float& outRadius) const;
     void BuildShadowMeshletCull(std::uint32_t frameIndex);
     [[nodiscard]] std::vector<const DrawItem*> CollectShadowItems(
         const glm::vec3& lightPosition,
@@ -686,6 +886,11 @@ private:
     [[nodiscard]] const AnimationData* GetAnimationData(const SceneObjectInstance& instance) const;
     void ApplyModelScale();
     void UpdateObjectData(std::uint32_t frameIndex);
+    // Registers the chunk/LOD draw item slots of a terrain model instance.
+    void ConfigureTerrainLod(const ModelResources& model, std::size_t firstDrawItem);
+    // Picks one visible LOD per terrain chunk from the camera distance (with hysteresis).
+    void UpdateTerrainLod(const glm::vec3& cameraPosition);
+    void UpdateStaticLods(const glm::vec3& cameraPosition);
     void BuildAccelerationStructures(rhi::CommandList& commandList, std::uint32_t frameIndex);
     bool CreateGiResources(rhi::Device& device);
     void UpdateGiUniform(
@@ -754,6 +959,10 @@ private:
     void RecordSssPasses(rhi::CommandList& commandList, const FrameView& view);
     [[nodiscard]] bool IsSssActive() const;
     [[nodiscard]] bool IsPerPixelGiActive() const;
+    bool CreateWaterResources(rhi::Device& device);
+    void CreateWaterDescriptorSets();
+    void UpdateWaterUniform(std::uint32_t frameIndex);
+    void RecordWaterPass(rhi::CommandList& commandList, std::uint32_t frameIndex);
     bool CreateReflectionResources(rhi::Device& device);
     void UpdateReflectionUniform(std::uint32_t frameIndex);
     void BindReflectionDescriptors(std::uint32_t frameIndex);
@@ -763,12 +972,34 @@ private:
     [[nodiscard]] std::optional<std::size_t> UploadModel(
         const std::filesystem::path& path,
         GltfModel& model,
-        bool applyFit = true);
-    [[nodiscard]] std::optional<std::size_t> LoadModelResources(const std::filesystem::path& path);
-    void AddModelInstance(std::size_t modelIndex, const glm::mat4& transform);
+        ModelFitMode fitMode = ModelFitMode::ScaleToFit,
+        const std::vector<ModelLodUpload>& lods = {});
+    [[nodiscard]] std::optional<std::size_t> LoadModelResources(
+        const std::filesystem::path& path,
+        ModelFitMode fitMode = ModelFitMode::ScaleToFit,
+        std::vector<std::string> nodeFilter = {},
+        const ModelLodRequest* lodRequest = nullptr);
+    void AddModelInstance(
+        std::size_t modelIndex,
+        const glm::mat4& transform,
+        bool castShadows = true,
+        bool gi = true);
     void ClearModelInstances();
     void ClearModels();
+    // Runs the scene's embedded decoration grammar over the generated heightfield and returns the
+    // result plus the render-ready models; a nullopt (with a warning logged) when the catalog or
+    // program cannot be loaded.
+    struct SceneDecorationSet
+    {
+        PcgDecorationResult result{};
+        PcgDecorationModels models{};
+    };
+    [[nodiscard]] static std::optional<SceneDecorationSet> RunSceneDecorations(
+        const SceneDecorations& decorations,
+        const std::filesystem::path& assetRoot,
+        const TerrainHeightfield& heightfield);
     [[nodiscard]] std::uint32_t GetSamplerIndex(rhi::AddressMode addressModeU, rhi::AddressMode addressModeV);
+    [[nodiscard]] std::uint32_t AllocateBindlessBuffer();
     [[nodiscard]] std::uint32_t RecordGBufferSecondaries(
         std::uint32_t frameIndex,
         const rhi::RenderingDesc& desc,
@@ -872,12 +1103,32 @@ private:
     bool m_meshletRenderingEnabled = true;
     bool m_meshletCompactionActive = false;
     bool m_meshletDebugView = false;
+    // View frustum culling of raster draw items (main view and each shadow cascade).
+    bool m_frustumCullingEnabled = true;
+    std::uint32_t m_lastVisibleDrawItemCount = 0;
+    std::uint32_t m_lastTotalDrawItemCount = 0;
     std::vector<DrawItem> m_sceneDrawItems{};
     std::vector<DrawItem> m_modelDrawItems{};
     std::vector<glm::mat4> m_modelBaseTransforms{};
     std::vector<std::unique_ptr<ModelResources>> m_models{};
     // Heightfield backing GetSceneTerrain; regenerated by LoadScene and cleared with the models.
     std::optional<TerrainHeightfield> m_sceneTerrain{};
+    // Decoration pipeline result backing GetSceneDecorations; regenerated by LoadScene and
+    // cleared with the models.
+    std::optional<PcgDecorationResult> m_sceneDecorations{};
+    // Chunked terrain LOD runtime state. Each chunk owns one draw item slot per LOD; exactly one
+    // of them is visible. Empty for monolithic or non-terrain models.
+    struct TerrainChunkState
+    {
+        std::array<std::size_t, kMaxTerrainLods> drawItems{};
+        glm::vec3 center{0.0f};
+        float radius = 0.0f;
+        std::uint32_t lodCount = 0;
+        std::uint32_t selectedLod = 0;
+    };
+    std::vector<TerrainChunkState> m_terrainChunks{};
+    TerrainLodSettings m_terrainLodSettings{};
+    bool m_terrainLodActive = false;
     std::unique_ptr<rhi::AccelerationStructure> m_planeBlas{};
     std::vector<std::unique_ptr<rhi::Buffer>> m_objectDataBuffers{};
     // Temporal history textures are per frame slot, so reprojection and motion vectors must target
@@ -960,6 +1211,72 @@ private:
     std::uint32_t m_cloudHeight = 0;
     std::uint32_t m_cloudFrameCounter = 0;
     bool m_cloudNoiseReady = false;
+
+    // Procedural grass (mesh shader patches culled into an indirect dispatch).
+    void BuildGrassGeometry();
+    void CreateGrassResources(rhi::Device& device);
+    void ReleaseGrassResources();
+    void RecordGrassCullPass(rhi::CommandList& commandList, std::uint32_t frameIndex);
+    void RecordGrassDraw(rhi::CommandList& commandList, std::uint32_t frameIndex);
+    void RecordGrassSecondary(std::uint32_t frameIndex, const rhi::RenderingDesc& desc);
+    void RecordJetExhaust(rhi::CommandList& commandList, std::uint32_t frameIndex);
+    [[nodiscard]] bool IsGrassRenderable() const
+    {
+        return m_grassActive && m_grassPipeline != nullptr && m_grassCullPipeline != nullptr &&
+               m_grassSets.size() > 0;
+    }
+    GrassSettings m_grassSettings{};
+    std::optional<TerrainHeightfield> m_grassHeightfield{};
+    // Shared terrain sampling inputs: heights (metres) and per-vertex biome indices.
+    std::unique_ptr<rhi::Buffer> m_grassHeightBuffer{};
+    std::unique_ptr<rhi::Buffer> m_grassBiomeBuffer{};
+    std::uint32_t m_grassGridCellCount = 0;
+    std::uint32_t m_grassFarGridCellCount = 0;
+    std::unique_ptr<rhi::Shader> m_grassCullShader{};
+    std::unique_ptr<rhi::Shader> m_grassMeshShader{};
+    std::unique_ptr<rhi::Shader> m_grassFragmentShader{};
+    std::unique_ptr<rhi::DescriptorSetLayout> m_grassSetLayout{};
+    std::unique_ptr<rhi::Pipeline> m_grassCullPipeline{};
+    std::unique_ptr<rhi::Pipeline> m_grassPipeline{};
+    // Water surface state; `m_waterHeightfield` mirrors the scene terrain so the shading pass can
+    // sample terrain heights for shoreline foam and depth without keeping the full scene terrain.
+    WaterSettings m_waterSettings{};
+    std::optional<TerrainHeightfield> m_waterHeightfield{};
+    // Water surface compute pass (fullscreen).
+    std::unique_ptr<rhi::Shader> m_waterShader{};
+    std::unique_ptr<rhi::Pipeline> m_waterPipeline{};
+    std::unique_ptr<rhi::DescriptorSetLayout> m_waterSetLayout{};
+    std::vector<std::unique_ptr<rhi::Buffer>> m_waterUniformBuffers{};
+    std::vector<std::unique_ptr<rhi::DescriptorSet>> m_waterSets{};
+    std::unique_ptr<rhi::Texture> m_waterColor{};
+    std::unique_ptr<rhi::Sampler> m_waterSampler{};
+    std::unique_ptr<rhi::Buffer> m_waterHeightBuffer{};
+    WaterUniform m_waterUniform{};
+    float m_waterTimeSeconds = 0.0f;
+    // Spectral FFT ocean feeding the water pass: height/foam and slope fields per frame in flight.
+    OceanSimulation m_oceanSimulation{};
+    OceanSettings m_oceanSettings{};
+    bool m_oceanSettingsValid = false;
+    OceanFrameData m_oceanFrameData{};
+    std::vector<glm::vec2> m_oceanHeightFoamData{};
+    std::vector<glm::vec2> m_oceanSlopeData{};
+    std::vector<std::unique_ptr<rhi::Buffer>> m_oceanHeightFoamBuffers{};
+    std::vector<std::unique_ptr<rhi::Buffer>> m_oceanSlopeBuffers{};
+    std::vector<std::unique_ptr<rhi::Buffer>> m_grassVisibleBuffers{};
+    std::vector<std::unique_ptr<rhi::Buffer>> m_grassIndirectBuffers{};
+    std::vector<std::unique_ptr<rhi::DescriptorSet>> m_grassSets{};
+    GrassPushConstants m_grassPushConstants{};
+    float m_grassTimeSeconds = 0.0f;
+    float m_grassPreviousTimeSeconds = 0.0f;
+    std::uint32_t m_grassObjectIndex = 0;
+    bool m_grassActive = false;
+
+    // Procedural jet exhaust (additive plume over the HDR lighting image).
+    JetExhaustSettings m_jetExhaust{};
+    JetExhaustPushConstants m_jetExhaustPushConstants{};
+    std::unique_ptr<rhi::Shader> m_jetExhaustVertexShader{};
+    std::unique_ptr<rhi::Shader> m_jetExhaustFragmentShader{};
+    std::unique_ptr<rhi::Pipeline> m_jetExhaustPipeline{};
     std::uint32_t m_giFrameCounter = 0;
     std::unique_ptr<rhi::Texture> m_blackTexture{};
     std::unique_ptr<rhi::DescriptorSetLayout> m_reflectionTraceSetLayout{};
@@ -1024,6 +1341,11 @@ private:
     bool m_showProbeGizmos = true;
     bool m_showPhysicsGizmos = false;
     DebugLines m_physicsDebugLines{};
+    bool m_showPcgGizmos = false;
+    DebugLines m_pcgDebugLines{};
+    // First object instance added by ApplyDecorations (decorations always trail the scene
+    // objects); sentinel means no decorations are applied.
+    std::size_t m_firstDecorationInstance = std::numeric_limits<std::size_t>::max();
     glm::mat4 m_inverseViewProjection{1.0f};
     std::vector<std::unique_ptr<rhi::AccelerationStructure>> m_tlas{};
     std::vector<std::unique_ptr<rhi::Buffer>> m_geometryDataBuffers{};
@@ -1034,6 +1356,9 @@ private:
     std::unordered_map<std::string, std::size_t> m_modelCache{};
     std::vector<SceneObjectInstance> m_objectInstances{};
     std::vector<std::vector<std::unique_ptr<rhi::CommandList>>> m_gbufferSecondaries{};
+    // One extra secondary per frame records the indirect grass mesh dispatch into the G-buffer
+    // scope (recording it as a secondary avoids mixing inline draws with secondary batches).
+    std::vector<std::unique_ptr<rhi::CommandList>> m_grassSecondaries{};
     std::vector<std::unique_ptr<rhi::Buffer>> m_lightBuffers{};
     std::vector<std::unique_ptr<rhi::Buffer>> m_clusterUniformBuffers{};
     std::vector<std::unique_ptr<rhi::Buffer>> m_clusterCountBuffers{};
@@ -1047,6 +1372,7 @@ private:
     ShadowSettings m_shadowSettings{};
     ClusterGrid m_clusterGrid{};
     std::string m_modelName{};
+    std::vector<Light> m_modelLights{};
     std::uint64_t m_modelVertexCount = 0;
     std::uint64_t m_modelTriangleCount = 0;
     float m_modelScale = 1.0f;

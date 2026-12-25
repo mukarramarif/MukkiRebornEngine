@@ -1,13 +1,18 @@
 #include "Renderer/Deferred/DeferredRenderer.h"
 
-#include "Assets/GltfLoader.h"
+#include "Assets/ModelLoader.h"
+#include "Assets/ModelLod.h"
 #include "Assets/HdrLoader.h"
-#include "Renderer/Clouds/CloudNoise.h"
 #include "Core/JobSystem.h"
+#include "PCG/PcgParser.h"
+#include "PCG/PcgValidator.h"
+#include "Renderer/Clouds/CloudNoise.h"
+#include "Renderer/Deferred/Frustum.h"
 #include "Renderer/GlobalIllumination/GiAtrousSchedule.h"
 #include "Renderer/Lighting/Subsurface.h"
 #include "Renderer/Meshlets/MeshletBuilder.h"
 #include "Renderer/RHI/Device.h"
+#include "Renderer/Water/WaterSurface.h"
 #include "Scene/SceneDescription.h"
 #include "Terrain/TerrainGenerator.h"
 #include "Terrain/TerrainMesh.h"
@@ -25,6 +30,7 @@
 #include <cstring>
 #include <future>
 #include <iterator>
+#include <new>
 #include <string>
 #include <utility>
 
@@ -51,6 +57,56 @@ float MaximumScale(const glm::mat4& transform)
          glm::length(glm::vec3{transform[1]}),
          glm::length(glm::vec3{transform[2]})});
 }
+
+// Converts KHR_lights_punctual fixtures in fitted model space into engine lights under
+// `transform`. Lights with zero intensity are dropped; only directional lights receive shadow
+// slots (a scene can carry dozens of imported point fixtures).
+std::vector<Light> ConvertGltfLights(
+    const std::vector<GltfLight>& modelLights,
+    const glm::mat4& transform,
+    bool directionalShadows)
+{
+    std::vector<Light> lights{};
+    lights.reserve(modelLights.size());
+    const float scale = MaximumScale(transform);
+    for (const GltfLight& source : modelLights)
+    {
+        if (!(source.intensity > 0.0f))
+        {
+            continue;
+        }
+
+        Light light{};
+        switch (source.type)
+        {
+        case GltfLightType::Directional:
+            light.type = LightType::Directional;
+            break;
+        case GltfLightType::Spot:
+            light.type = LightType::Spot;
+            break;
+        case GltfLightType::Point:
+        default:
+            light.type = LightType::Point;
+            break;
+        }
+        light.position = glm::vec3{transform * glm::vec4{source.position, 1.0f}};
+        const glm::vec3 direction = glm::vec3{transform * glm::vec4{source.direction, 0.0f}};
+        const float directionLength = glm::length(direction);
+        light.direction = directionLength > 1.0e-6f ? direction / directionLength
+                                                    : glm::vec3{0.0f, -1.0f, 0.0f};
+        light.color = source.color;
+        light.intensity = source.intensity;
+        // glTF range 0 means unlimited; the clustered renderer needs a finite cutoff.
+        light.range = (source.range > 0.0f ? source.range : 10.0f) * scale;
+        light.innerConeAngle = source.innerConeAngle;
+        light.outerConeAngle = source.outerConeAngle;
+        light.castShadows = directionalShadows && light.type == LightType::Directional;
+        lights.push_back(light);
+    }
+    return lights;
+}
+
 
 constexpr Vertex kPlaneVertices[] = {
     {{-10.0f, 0.0f, -10.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f}},
@@ -319,6 +375,19 @@ bool DeferredRenderer::Init(rhi::Device& device, const Desc& desc)
     m_cloudShadowSetLayout =
         device.CreateDescriptorSetLayout(rhi::MergeShaderReflectionBindings(cloudShadowStages, 0));
 
+    // Grass is only available on devices with mesh shaders. Set 0 is the shared scene set; set 1
+    // holds the patch buffer, the cull pass's visible list and its indirect command.
+    if (m_grassCullShader != nullptr && m_grassMeshShader != nullptr &&
+        m_grassFragmentShader != nullptr)
+    {
+        const std::array<const rhi::Shader*, 3> grassSetStages{
+            m_grassCullShader.get(),
+            m_grassMeshShader.get(),
+            m_grassFragmentShader.get()};
+        m_grassSetLayout = device.CreateDescriptorSetLayout(
+            rhi::MergeShaderReflectionBindings(grassSetStages, 1));
+    }
+
     MRE_ASSERT(
         m_sceneSetLayout != nullptr && m_bindlessSetLayout != nullptr &&
             m_lightingSetLayout != nullptr && m_clusterSetLayout != nullptr && m_shadowSetLayout != nullptr,
@@ -409,6 +478,8 @@ bool DeferredRenderer::Init(rhi::Device& device, const Desc& desc)
 
     m_gbufferSecondaries.clear();
     m_gbufferSecondaries.resize(framesInFlight);
+    m_grassSecondaries.clear();
+    m_grassSecondaries.reserve(framesInFlight);
     m_shadowSecondaries.clear();
     m_shadowSecondaries.resize(framesInFlight);
     for (std::uint32_t frame = 0; frame < framesInFlight; ++frame)
@@ -424,6 +495,8 @@ bool DeferredRenderer::Init(rhi::Device& device, const Desc& desc)
         {
             m_shadowSecondaries[frame].push_back(device.CreateSecondaryCommandList());
         }
+
+        m_grassSecondaries.push_back(device.CreateSecondaryCommandList());
     }
 
     if (!CreateScene() || !CreatePipelines(device))
@@ -445,6 +518,10 @@ bool DeferredRenderer::Init(rhi::Device& device, const Desc& desc)
     if (std::getenv("MRE_MESHLET_DEBUG") != nullptr)
     {
         SetMeshletDebugView(true);
+    }
+    if (std::getenv("MRE_FRUSTUM_CULL_OFF") != nullptr)
+    {
+        m_frustumCullingEnabled = false;
     }
     if (m_meshletRenderingSupported)
     {
@@ -468,6 +545,12 @@ bool DeferredRenderer::Init(rhi::Device& device, const Desc& desc)
     }
 
     if (!CreateSssResources(device))
+    {
+        Shutdown();
+        return false;
+    }
+
+    if (!CreateWaterResources(device))
     {
         Shutdown();
         return false;
@@ -532,6 +615,7 @@ void DeferredRenderer::Shutdown()
     m_sceneDrawItems.clear();
     m_groundDrawItemValid = false;
     m_gbufferSecondaries.clear();
+    m_grassSecondaries.clear();
     m_shadowSecondaries.clear();
     m_tlas.clear();
     m_geometryDataBuffers.clear();
@@ -632,6 +716,18 @@ void DeferredRenderer::Shutdown()
     m_cloudShadowMaps.clear();
     m_cloudNoiseReady = false;
     m_cloudFrameCounter = 0;
+    m_waterShader.reset();
+    m_waterSetLayout.reset();
+    m_waterPipeline.reset();
+    m_waterColor.reset();
+    m_waterSampler.reset();
+    m_waterHeightBuffer.reset();
+    m_waterUniformBuffers.clear();
+    m_waterSets.clear();
+    m_waterTimeSeconds = 0.0f;
+    m_oceanHeightFoamBuffers.clear();
+    m_oceanSlopeBuffers.clear();
+    m_oceanSettingsValid = false;
     m_bindlessSamplers.clear();
     m_samplerCache.clear();
     m_gbufferSampler.reset();
@@ -695,6 +791,11 @@ void DeferredRenderer::Resize(std::uint32_t width, std::uint32_t height)
         MRE_CRITICAL("Failed to recreate the subsurface scattering resources");
     }
 
+    if (!CreateWaterResources(*m_device))
+    {
+        MRE_CRITICAL("Failed to recreate the water surface resources");
+    }
+
     if (!CreateRtShadowResources(*m_device))
     {
         MRE_CRITICAL("Failed to recreate the ray traced shadow resources");
@@ -707,7 +808,7 @@ bool DeferredRenderer::LoadModel(const std::filesystem::path& path)
     MRE_ASSERT(m_device != nullptr, "DeferredRenderer requires a device");
 
     GltfModel model{};
-    if (!LoadGltfModel(path, model))
+    if (!mukki::LoadModel(path, model))
     {
         return false;
     }
@@ -723,6 +824,10 @@ bool DeferredRenderer::LoadModel(const std::filesystem::path& path)
     }
 
     AddModelInstance(*modelIndex, glm::mat4{1.0f});
+    m_modelLights = ConvertGltfLights(
+        m_models[*modelIndex]->lights,
+        glm::scale(glm::mat4{1.0f}, glm::vec3{m_modelScale}),
+        true);
     return true;
 }
 
@@ -746,7 +851,7 @@ bool DeferredRenderer::LoadGeneratedModel(std::string name, GltfModel model)
     const std::optional<std::size_t> modelIndex = UploadModel(
         std::filesystem::path{std::move(name)},
         model,
-        false);
+        ModelFitMode::None);
     if (!modelIndex.has_value())
     {
         return false;
@@ -754,6 +859,208 @@ bool DeferredRenderer::LoadGeneratedModel(std::string name, GltfModel model)
 
     AddModelInstance(*modelIndex, glm::mat4{1.0f});
     return true;
+}
+
+bool DeferredRenderer::LoadGeneratedTerrain(std::string name, TerrainLodModel terrain)
+{
+    MRE_ASSERT(
+        m_initialized,
+        "DeferredRenderer::LoadGeneratedTerrain called before DeferredRenderer::Init");
+    MRE_ASSERT(m_device != nullptr, "DeferredRenderer requires a device");
+
+    if (terrain.model.primitives.empty())
+    {
+        MRE_WARN("Generated terrain '{}' has no primitives", name);
+        return false;
+    }
+
+    UnloadModel();
+
+    const std::optional<std::size_t> modelIndex = UploadModel(
+        std::filesystem::path{std::move(name)},
+        terrain.model,
+        ModelFitMode::None);
+    if (!modelIndex.has_value())
+    {
+        return false;
+    }
+
+    // Attach the chunk metadata before instantiating so AddModelInstance can register the LOD
+    // draw slots.
+    m_models[*modelIndex]->terrainChunks = std::move(terrain.chunks);
+    m_models[*modelIndex]->terrainLod = terrain.lodSettings;
+    AddModelInstance(*modelIndex, glm::mat4{1.0f});
+    return true;
+}
+
+std::optional<DeferredRenderer::SceneDecorationSet> DeferredRenderer::RunSceneDecorations(
+    const SceneDecorations& decorations,
+    const std::filesystem::path& assetRoot,
+    const TerrainHeightfield& heightfield)
+{
+    const auto resolve = [&assetRoot](const std::filesystem::path& path) {
+        return path.is_absolute() || assetRoot.empty() ? path : assetRoot / path;
+    };
+
+    PcgCatalog catalog{};
+    std::string error{};
+    if (!LoadPcgCatalog(resolve(decorations.catalogPath), catalog, error))
+    {
+        MRE_WARN("Scene decorations disabled: {}", error);
+        return std::nullopt;
+    }
+
+    PcgAst ast{};
+    if (!ParsePcgProgram(decorations.programSource, ast, error) ||
+        !ValidatePcgProgram(ast, catalog, error))
+    {
+        MRE_WARN("Scene decorations disabled: {}", error);
+        return std::nullopt;
+    }
+
+    const PcgTerrainGraph graph = BuildTerrainGraph(heightfield, PcgQuadtreeSettings{});
+    PcgDecorationSettings settings{};
+    settings.seed = decorations.seed;
+    settings.budgets = decorations.budgets;
+
+    SceneDecorationSet set{};
+    if (!RunPcgDecorations(ast, catalog, graph, heightfield, settings, set.result, error))
+    {
+        MRE_WARN("Scene decorations failed: {}", error);
+        return std::nullopt;
+    }
+
+    // Build the render-ready models (props + merged groundcover batches).
+    if (!BuildDecorationModels(
+            set.result.instances,
+            catalog,
+            kMaxDecorationProps,
+            kMaxDecorationBatches,
+            kDecorationCellMeters,
+            set.models,
+            error))
+    {
+        MRE_WARN("Scene decoration batching failed: {}", error);
+        return std::nullopt;
+    }
+    if (!set.models.warning.empty())
+    {
+        MRE_WARN("Scene decorations: {}", set.models.warning);
+    }
+
+    // The instance list is only consumed to build the models; release it so the dense scene's
+    // peak memory stays at the merged groundcover model (the scattered instances are ~25 MB at
+    // the current density). The sandbox's interactive PCG window keeps its own copy for gizmos.
+    std::vector<DecorationInstance>().swap(set.result.instances);
+    return set;
+}
+
+void DeferredRenderer::ApplyDecorations(PcgDecorationModels& models)
+{
+    if (!m_initialized)
+    {
+        return;
+    }
+    m_device->WaitIdle();
+
+    // Remove the previous decoration instances (they always trail the scene objects).
+    if (m_firstDecorationInstance != std::numeric_limits<std::size_t>::max() &&
+        m_firstDecorationInstance < m_objectInstances.size())
+    {
+        const std::size_t firstDecorationIndex = m_firstDecorationInstance;
+        const std::size_t drawItemCount =
+            m_objectInstances[firstDecorationIndex].firstDrawItem;
+        m_objectInstances.resize(firstDecorationIndex);
+        m_modelDrawItems.resize(drawItemCount);
+        m_modelBaseTransforms.resize(drawItemCount);
+        m_staticLodInstances.erase(
+            std::remove_if(
+                m_staticLodInstances.begin(),
+                m_staticLodInstances.end(),
+                [firstDecorationIndex](const StaticLodInstanceState& state) {
+                    return state.sceneObjectIndex >= firstDecorationIndex;
+                }),
+            m_staticLodInstances.end());
+        RebuildJointPaletteLayout();
+        ++m_geometryRevision;
+    }
+    const std::size_t firstDecoration = m_objectInstances.size();
+
+    // Props are merged by material (one draw item per material instead of one per node
+    // primitive); landmarks also get simplified static LODs selected per instance by distance.
+    ModelLodRequest propRequest{};
+    propRequest.mergePrimitives = true;
+    propRequest.maxBaseTriangles = 8000u;
+    ModelLodRequest landmarkRequest{};
+    landmarkRequest.mergePrimitives = true;
+    landmarkRequest.minTriangles = 512;
+    landmarkRequest.maxBaseTriangles = 16000u;
+    landmarkRequest.ratios = {0.45f, 0.18f, 0.08f};
+    landmarkRequest.distancesMeters = {180.0f, 600.0f, 1400.0f};
+
+    // Props: one instance per prop; the model cache shares geometry and BLASes per asset.
+    for (const PcgPropInstance& prop : models.props)
+    {
+        const std::optional<std::size_t> modelIndex = LoadModelResources(
+            prop.modelPath,
+            prop.keepWorldScale ? ModelFitMode::OriginPivot : ModelFitMode::ScaleToFit,
+            prop.nodeFilter,
+            prop.enableLods ? &landmarkRequest : &propRequest);
+        if (!modelIndex.has_value())
+        {
+            MRE_WARN("Decoration prop model '{}' failed to load", PathToUtf8(prop.modelPath));
+            continue;
+        }
+        const ModelResources& propModel = *m_models[*modelIndex];
+        std::size_t drawItems = propModel.drawItems.size();
+        for (const std::vector<DrawItem>& lodItems : propModel.lodDrawItems)
+        {
+            drawItems += lodItems.size();
+        }
+        if (m_sceneDrawItems.size() + m_modelDrawItems.size() + drawItems >= kMaxObjectData)
+        {
+            MRE_WARN(
+                "Decoration prop budget exhausted after {} instances",
+                m_objectInstances.size() - firstDecoration);
+            break;
+        }
+        AddModelInstance(*modelIndex, prop.transform, prop.castShadows, prop.gi);
+    }
+
+    // Groundcover: one static world-space model with one primitive per merged batch. The model
+    // is passed by reference (UploadModel only reads it); copying the ~100 MB of merged vertices
+    // would double the transient memory footprint.
+    if (models.groundcover.has_value())
+    {
+        const std::optional<std::size_t> modelIndex = UploadModel(
+            std::filesystem::path{"pcg_groundcover"},
+            *models.groundcover,
+            ModelFitMode::None);
+        if (modelIndex.has_value())
+        {
+            const std::size_t drawItems = m_models[*modelIndex]->drawItems.size();
+            if (m_sceneDrawItems.size() + m_modelDrawItems.size() + drawItems < kMaxObjectData)
+            {
+                AddModelInstance(
+                    *modelIndex,
+                    glm::mat4{1.0f},
+                    models.groundcoverCastShadows,
+                    models.groundcoverGi);
+            }
+            else
+            {
+                MRE_WARN("Groundcover batches do not fit the draw item budget");
+            }
+        }
+    }
+
+    m_firstDecorationInstance = firstDecoration;
+    MRE_INFO(
+        "Applied decorations: {} props, {} groundcover batches ({} instances, {} triangles)",
+        models.props.size(),
+        models.groundcoverStats.batches,
+        models.groundcoverStats.instances,
+        models.groundcoverStats.triangles);
 }
 
 bool DeferredRenderer::LoadScene(const SceneDescription& scene)
@@ -788,6 +1095,22 @@ bool DeferredRenderer::LoadScene(const SceneDescription& scene)
     {
         lights.push_back(sceneLight.light);
     }
+    // KHR_lights_punctual fixtures from the object models follow each object's transform and the
+    // model fit, matching the geometry placement.
+    const glm::mat4 modelScale = glm::scale(glm::mat4{1.0f}, glm::vec3{m_modelScale});
+    for (std::size_t index = 0; index < scene.objects.size(); ++index)
+    {
+        const ModelResources& model = *m_models[modelIndices[index]];
+        if (model.lights.empty())
+        {
+            continue;
+        }
+        const std::vector<Light> imported = ConvertGltfLights(
+            model.lights,
+            modelScale * BuildObjectTransform(scene.objects[index]),
+            true);
+        lights.insert(lights.end(), imported.begin(), imported.end());
+    }
     SetLights(lights);
 
     for (std::size_t index = 0; index < scene.objects.size(); ++index)
@@ -804,11 +1127,11 @@ bool DeferredRenderer::LoadScene(const SceneDescription& scene)
             return false;
         }
 
-        GltfModel terrainModel = BuildTerrainModel(heightfield);
+        TerrainLodModel terrain = BuildTerrainLodModel(heightfield);
         const std::optional<std::size_t> terrainModelIndex = UploadModel(
             std::filesystem::path{"terrain"},
-            terrainModel,
-            false);
+            terrain.model,
+            ModelFitMode::None);
 
         if (!terrainModelIndex.has_value())
         {
@@ -817,15 +1140,58 @@ bool DeferredRenderer::LoadScene(const SceneDescription& scene)
             return false;
         }
 
+        // Attach the chunk/LOD metadata before instantiating so the renderer can select a render
+        // LOD per chunk and keeps the ray tracing proxy for GI.
+        m_models[*terrainModelIndex]->terrainChunks = std::move(terrain.chunks);
+        m_models[*terrainModelIndex]->terrainLod = terrain.lodSettings;
+
         // Appended after the scene objects so object indices keep matching SceneDescription::objects.
         AddModelInstance(*terrainModelIndex, glm::mat4{1.0f});
         modelIndices.push_back(*terrainModelIndex);
         m_sceneTerrain = std::move(heightfield);
         MRE_INFO(
-            "Generated scene terrain '{}' ({} vertices, {:.2f} s)",
+            "Generated scene terrain '{}' ({} vertices, {} chunks x {} LODs, {:.2f} s)",
             scene.name,
             m_sceneTerrain->VertexCount(),
+            terrain.ChunkCount(),
+            terrain.lodCount,
             m_sceneTerrain->stats.generationSeconds);
+        RebuildGrass(*m_sceneTerrain);
+        SetWaterSettings(scene.water.settings);
+        RebuildWater(*m_sceneTerrain);
+    }
+
+    // PCG decorations: run the embedded grammar over the terrain patch graph and upload the
+    // render-ready models. Failures only warn; decorations are garnish and the scene stays usable.
+    if (scene.decorations.enabled && m_sceneTerrain.has_value())
+    {
+        std::optional<SceneDecorationSet> decorations{};
+        try
+        {
+            decorations = RunSceneDecorations(
+                scene.decorations,
+                scene.assetRoot,
+                *m_sceneTerrain);
+        }
+        catch (const std::bad_alloc&)
+        {
+            // A dense grammar can exhaust the process commit on a loaded machine; keep the scene
+            // usable instead of taking the whole sandbox down.
+            MRE_WARN("Scene decorations skipped: out of memory while building the decoration models");
+            decorations = std::nullopt;
+        }
+        if (decorations.has_value())
+        {
+            MRE_INFO(
+                "Scene decorations: {} instances in {:.2f} s ({} rewrites)",
+                decorations->result.stats.totalInstances,
+                decorations->result.stats.seconds,
+                decorations->result.stats.rewrites);
+            ApplyDecorations(decorations->models);
+        }
+        m_sceneDecorations = decorations.has_value()
+                                 ? std::optional<PcgDecorationResult>{decorations->result}
+                                 : std::nullopt;
     }
 
     m_modelName = scene.name;
@@ -841,7 +1207,7 @@ bool DeferredRenderer::LoadScene(const SceneDescription& scene)
         "Loaded scene '{}' ({} objects, {} lights, {} vertices)",
         scene.name,
         scene.objects.size(),
-        scene.lights.size(),
+        lights.size(),
         m_modelVertexCount);
     return true;
 }
@@ -885,16 +1251,33 @@ bool DeferredRenderer::PollModelLoad()
     }
 
     AddModelInstance(*modelIndex, glm::mat4{1.0f});
+    m_modelLights = ConvertGltfLights(
+        m_models[*modelIndex]->lights,
+        glm::scale(glm::mat4{1.0f}, glm::vec3{m_modelScale}),
+        true);
     return true;
 }
 
 std::optional<std::size_t> DeferredRenderer::UploadModel(
     const std::filesystem::path& path,
     GltfModel& model,
-    bool applyFit)
+    ModelFitMode fitMode,
+    const std::vector<ModelLodUpload>& lods)
 {
     MRE_PROFILE_ZONE_N("UploadModel");
     MRE_ASSERT(m_device != nullptr, "DeferredRenderer requires a device");
+
+    // LOD models share LOD 0's materials and textures; only their geometry is uploaded.
+    std::vector<const GltfModel*> models{&model};
+    std::vector<float> modelLodDistances{0.0f};
+    for (const ModelLodUpload& lod : lods)
+    {
+        if (!lod.model.primitives.empty())
+        {
+            models.push_back(&lod.model);
+            modelLodDistances.push_back(lod.distanceMeters);
+        }
+    }
 
     auto resources = std::make_unique<ModelResources>();
     resources->name = PathToUtf8(path.filename());
@@ -904,7 +1287,7 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
     glm::mat4 fit{1.0f};
     glm::vec3 fittedMin = model.minBounds;
     glm::vec3 fittedMax = model.maxBounds;
-    if (applyFit)
+    if (fitMode == ModelFitMode::ScaleToFit)
     {
         const glm::vec3 center = (model.minBounds + model.maxBounds) * 0.5f;
         const glm::vec3 extent = model.maxBounds - model.minBounds;
@@ -919,8 +1302,38 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
         fittedMin = glm::vec3{fit * glm::vec4{model.minBounds, 1.0f}};
         fittedMax = glm::vec3{fit * glm::vec4{model.maxBounds, 1.0f}};
     }
+    else if (fitMode == ModelFitMode::OriginPivot)
+    {
+        // World-scale landmarks keep their authored size; only centre XZ and lift the bottom to
+        // y = 0 so the instance transform's scale/yaw act around the asset's own pivot.
+        const glm::vec3 center = (model.minBounds + model.maxBounds) * 0.5f;
+        const float lift = center.y - model.minBounds.y;
+
+        fit = glm::translate(glm::mat4{1.0f}, glm::vec3{0.0f, lift, 0.0f}) *
+              glm::translate(glm::mat4{1.0f}, -center);
+
+        fittedMin = glm::vec3{fit * glm::vec4{model.minBounds, 1.0f}};
+        fittedMax = glm::vec3{fit * glm::vec4{model.maxBounds, 1.0f}};
+    }
 
     resources->fitMatrix = fit;
+    // KHR_lights_punctual fixtures travel with the model through the fit transform; the instance
+    // transform is applied when the lights are placed in the world.
+    const float fitScale = MaximumScale(fit);
+    resources->lights.reserve(model.lights.size());
+    for (const GltfLight& source : model.lights)
+    {
+        GltfLight light = source;
+        light.position = glm::vec3{fit * glm::vec4{source.position, 1.0f}};
+        const glm::vec3 direction = glm::vec3{fit * glm::vec4{source.direction, 0.0f}};
+        const float directionLength = glm::length(direction);
+        if (directionLength > 1.0e-6f)
+        {
+            light.direction = direction / directionLength;
+        }
+        light.range *= fitScale;
+        resources->lights.push_back(std::move(light));
+    }
     resources->fittedBounds.center = (fittedMin + fittedMax) * 0.5f;
     resources->fittedBounds.radius = glm::length(fittedMax - fittedMin) * 0.5f;
     resources->fittedMin = glm::min(fittedMin, fittedMax);
@@ -977,6 +1390,11 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
             createTextureFromImage(textureImageIndex(source.sheenColorTexture), rhi::Format::R8G8B8A8Srgb);
         material.sheenRoughnessTexture =
             createTextureFromImage(textureImageIndex(source.sheenRoughnessTexture), rhi::Format::R8G8B8A8Unorm);
+        material.clearcoatTexture =
+            createTextureFromImage(textureImageIndex(source.clearcoatTexture), rhi::Format::R8G8B8A8Unorm);
+        material.clearcoatRoughnessTexture = createTextureFromImage(
+            textureImageIndex(source.clearcoatRoughnessTexture),
+            rhi::Format::R8G8B8A8Unorm);
         // Emissive textures carry light, so they stay linear instead of sRGB.
         material.emissiveTexture =
             createTextureFromImage(textureImageIndex(source.emissiveTexture), rhi::Format::R8G8B8A8Unorm);
@@ -1046,6 +1464,20 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
                 *material.sheenRoughnessTexture,
                 material.sheenRoughnessTexture->GetBindlessIndex());
         }
+        if (material.clearcoatTexture != nullptr)
+        {
+            m_bindlessSet->BindTexture(
+                0,
+                *material.clearcoatTexture,
+                material.clearcoatTexture->GetBindlessIndex());
+        }
+        if (material.clearcoatRoughnessTexture != nullptr)
+        {
+            m_bindlessSet->BindTexture(
+                0,
+                *material.clearcoatRoughnessTexture,
+                material.clearcoatRoughnessTexture->GetBindlessIndex());
+        }
         if (material.diffuseTransmissionTexture != nullptr)
         {
             m_bindlessSet->BindTexture(
@@ -1071,17 +1503,97 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
         resources->materials.push_back(std::move(material));
     }
 
+    // KHR_texture_transform: pack [material][slot] UV transforms into one bindless storage buffer.
+    // The slot order matches Renderer/Shaders/texture_transform.slang.
+    constexpr std::size_t kUvSlotCount = 13u;
+    std::vector<glm::vec4> uvTransformData(model.materials.size() * kUvSlotCount * 2u);
+    for (std::size_t entry = 0; entry < model.materials.size() * kUvSlotCount; ++entry)
+    {
+        uvTransformData[entry * 2u] = glm::vec4{0.0f, 0.0f, 1.0f, 1.0f};
+        uvTransformData[entry * 2u + 1u] = glm::vec4{1.0f, 0.0f, 0.0f, 0.0f};
+    }
+    bool hasUvTransform = false;
+    const auto storeUvTransform = [&uvTransformData, &hasUvTransform](
+                                      std::size_t materialIndex,
+                                      std::size_t slot,
+                                      const GltfTextureTransform& transform) {
+        const std::size_t base = (materialIndex * kUvSlotCount + slot) * 2u;
+        uvTransformData[base] = glm::vec4{
+            transform.offset.x, transform.offset.y, transform.scale.x, transform.scale.y};
+        uvTransformData[base + 1u] = glm::vec4{
+            std::cos(transform.rotation), std::sin(transform.rotation), 0.0f, 0.0f};
+        if (transform.offset.x != 0.0f || transform.offset.y != 0.0f ||
+            transform.rotation != 0.0f || transform.scale.x != 1.0f ||
+            transform.scale.y != 1.0f)
+        {
+            hasUvTransform = true;
+        }
+    };
+    for (std::size_t materialIndex = 0; materialIndex < model.materials.size(); ++materialIndex)
+    {
+        const GltfMaterial& source = model.materials[materialIndex];
+        storeUvTransform(materialIndex, 0u, source.baseColorTransform);
+        storeUvTransform(materialIndex, 1u, source.metallicRoughnessTransform);
+        storeUvTransform(materialIndex, 2u, source.specularTransform);
+        storeUvTransform(materialIndex, 3u, source.specularColorTransform);
+        storeUvTransform(materialIndex, 4u, source.transmissionTransform);
+        storeUvTransform(materialIndex, 5u, source.thicknessTransform);
+        storeUvTransform(materialIndex, 6u, source.sheenColorTransform);
+        storeUvTransform(materialIndex, 7u, source.sheenRoughnessTransform);
+        storeUvTransform(materialIndex, 8u, source.clearcoatTransform);
+        storeUvTransform(materialIndex, 9u, source.clearcoatRoughnessTransform);
+        storeUvTransform(materialIndex, 10u, source.emissiveTransform);
+        storeUvTransform(materialIndex, 11u, source.diffuseTransmissionTransform);
+        storeUvTransform(materialIndex, 12u, source.diffuseTransmissionColorTransform);
+    }
+    if (hasUvTransform && !uvTransformData.empty())
+    {
+        const std::uint64_t transformBytes = uvTransformData.size() * sizeof(glm::vec4);
+        resources->uvTransformBuffer = m_device->CreateBuffer(
+            rhi::BufferDesc{transformBytes, rhi::BufferUsage::Storage, false},
+            uvTransformData.data(),
+            transformBytes);
+        if (resources->uvTransformBuffer != nullptr)
+        {
+            resources->uvTransformBufferIndex = AllocateBindlessBuffer();
+            m_bindlessSet->BindStorageBuffer(
+                2,
+                *resources->uvTransformBuffer,
+                resources->uvTransformBufferIndex);
+        }
+    }
+
     const bool rayTracingSupported = m_device->IsRayTracingSupported();
     const bool meshShaderSupported = m_device->IsMeshShaderSupported();
-    resources->vertexBuffers.reserve(model.primitives.size());
-    resources->indexBuffers.reserve(model.primitives.size());
-    resources->accelerationStructures.reserve(model.primitives.size());
-    resources->meshletBuffers.reserve(model.primitives.size());
-    resources->meshletPrimitives.reserve(model.primitives.size());
-    resources->morphBuffers.reserve(model.primitives.size());
-    resources->morphBufferIndices.reserve(model.primitives.size());
-    for (const GltfPrimitive& primitive : model.primitives)
+    struct FlatPrimitive
     {
+        const GltfPrimitive* primitive = nullptr;
+        std::size_t modelIndex = 0;
+    };
+    std::vector<FlatPrimitive> flatPrimitives{};
+    std::vector<std::size_t> modelPrimitiveBase(models.size(), 0);
+    for (std::size_t modelIndex = 0; modelIndex < models.size(); ++modelIndex)
+    {
+        modelPrimitiveBase[modelIndex] = flatPrimitives.size();
+        for (const GltfPrimitive& primitive : models[modelIndex]->primitives)
+        {
+            flatPrimitives.push_back(FlatPrimitive{&primitive, modelIndex});
+        }
+    }
+    const std::size_t flatPrimitiveCount = flatPrimitives.size();
+    resources->vertexBuffers.reserve(flatPrimitiveCount);
+    resources->indexBuffers.reserve(flatPrimitiveCount);
+    resources->accelerationStructures.reserve(flatPrimitiveCount);
+    resources->meshletBuffers.reserve(flatPrimitiveCount);
+    resources->meshletPrimitives.reserve(flatPrimitiveCount);
+    resources->morphBuffers.reserve(flatPrimitiveCount);
+    resources->morphBufferIndices.reserve(flatPrimitiveCount);
+    for (const FlatPrimitive& entry : flatPrimitives)
+    {
+        const GltfPrimitive& primitive = *entry.primitive;
+        // Static LOD primitives stay out of the ray tracing scene: only LOD 0 owns a BLAS and a
+        // bindless index buffer.
+        const bool traceable = entry.modelIndex == 0 && primitive.rayTracing;
         const std::uint64_t vertexBytes = sizeof(GltfVertex) * primitive.vertices.size();
         const std::uint64_t indexBytes = sizeof(std::uint32_t) * primitive.indices.size();
 
@@ -1094,13 +1606,25 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
             primitive.indices.data(),
             indexBytes));
 
-        // Register the buffers in the bindless storage buffer array used by ray traced hit shading.
-        resources->vertexBufferIndices.push_back(m_nextBindlessBuffer++);
-        resources->indexBufferIndices.push_back(m_nextBindlessBuffer++);
+        // Register the buffers in the bindless storage buffer array. Ray traced hit shading reads
+        // both; raster-only terrain chunks only need their vertex buffer for the mesh/vertex
+        // shaders (the index buffer is bound directly by the vertex pipeline).
+        resources->vertexBufferIndices.push_back(AllocateBindlessBuffer());
         m_bindlessSet->BindStorageBuffer(2, *resources->vertexBuffers.back(), resources->vertexBufferIndices.back());
-        m_bindlessSet->BindStorageBuffer(2, *resources->indexBuffers.back(), resources->indexBufferIndices.back());
+        resources->indexBufferIndices.push_back(0u);
+        if (traceable)
+        {
+            resources->indexBufferIndices.back() = AllocateBindlessBuffer();
+            m_bindlessSet->BindStorageBuffer(
+                2,
+                *resources->indexBuffers.back(),
+                resources->indexBufferIndices.back());
+        }
 
-        if (rayTracingSupported)
+        // The BLAS array stays aligned with the primitive array (null for raster-only terrain
+        // chunks), so draw items can index it directly.
+        resources->accelerationStructures.push_back(nullptr);
+        if (rayTracingSupported && traceable)
         {
             const rhi::BottomLevelAccelerationStructureDesc blasDesc{
                 resources->vertexBuffers.back().get(),
@@ -1109,8 +1633,8 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
                 resources->indexBuffers.back().get(),
                 static_cast<std::uint32_t>(primitive.indices.size()),
                 true};
-            resources->accelerationStructures.push_back(
-                m_device->CreateBottomLevelAccelerationStructure(blasDesc));
+            resources->accelerationStructures.back() =
+                m_device->CreateBottomLevelAccelerationStructure(blasDesc);
         }
 
         // Pack the meshlets, the vertex index list and the packed micro triangles into one
@@ -1119,7 +1643,8 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
         // pipeline with GPU skinning. Morphed primitives do the same (deltas are applied in the
         // vertex shader before skinning).
         resources->meshletPrimitives.push_back(ModelResources::MeshletPrimitive{});
-        if (meshShaderSupported && primitive.skinIndex < 0 && primitive.morphTargets.empty())
+        if (meshShaderSupported && primitive.rasterize && primitive.skinIndex < 0 &&
+            primitive.morphTargets.empty())
         {
             const MeshletMesh meshlets = BuildMeshlets(primitive.vertices, primitive.indices);
             if (!meshlets.Empty())
@@ -1171,7 +1696,7 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
                     static_cast<std::uint32_t>(meshlets.meshlets.size());
                 meshletPrimitive.vertexIndexBase = vertexIndexBase;
                 meshletPrimitive.triangleBase = triangleBase;
-                meshletPrimitive.bufferIndex = m_nextBindlessBuffer++;
+                meshletPrimitive.bufferIndex = AllocateBindlessBuffer();
                 m_bindlessSet->BindStorageBuffer(
                     2,
                     *resources->meshletBuffers.back(),
@@ -1231,7 +1756,7 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
                         false},
                     deltas.data(),
                     deltas.size() * sizeof(glm::vec4));
-                resources->morphBufferIndices.back() = m_nextBindlessBuffer++;
+                resources->morphBufferIndices.back() = AllocateBindlessBuffer();
                 m_bindlessSet->BindStorageBuffer(
                     2,
                     *resources->morphBuffers.back(),
@@ -1241,26 +1766,50 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
     }
     m_blasDirty = true;
 
-    for (std::size_t nodeIndex = 0; nodeIndex < model.nodes.size(); ++nodeIndex)
+    // Fallback local-space spheres for meshes whose nodes do not carry loader-computed bounds
+    // (procedurally generated terrain and merged decoration batches).
+    struct PrimitiveBounds
     {
-        const GltfNode& node = model.nodes[nodeIndex];
-        if (node.meshIndex < 0 || node.meshIndex >= static_cast<int>(model.meshPrimitives.size()))
+        glm::vec3 center{0.0f};
+        float radius = 0.0f;
+        bool valid = false;
+    };
+    std::vector<PrimitiveBounds> primitiveBounds(flatPrimitiveCount);
+    for (std::size_t primitiveIndex = 0; primitiveIndex < flatPrimitiveCount; ++primitiveIndex)
+    {
+        const GltfPrimitive& primitive = *flatPrimitives[primitiveIndex].primitive;
+        if (primitive.vertices.empty())
         {
             continue;
         }
-
-        for (const std::uint32_t primitiveIndex : model.meshPrimitives[static_cast<std::size_t>(node.meshIndex)])
+        glm::vec3 boundsMin{std::numeric_limits<float>::max()};
+        glm::vec3 boundsMax{std::numeric_limits<float>::lowest()};
+        for (const GltfVertex& vertex : primitive.vertices)
         {
-            const GltfPrimitive& primitive = model.primitives[primitiveIndex];
+            boundsMin = glm::min(boundsMin, vertex.position);
+            boundsMax = glm::max(boundsMax, vertex.position);
+        }
+        primitiveBounds[primitiveIndex].center = (boundsMin + boundsMax) * 0.5f;
+        primitiveBounds[primitiveIndex].radius = glm::length(boundsMax - boundsMin) * 0.5f;
+        primitiveBounds[primitiveIndex].valid = true;
+    }
+
+    const auto makeDrawItem = [&](std::size_t primitiveIndex,
+                                  std::size_t nodeIndex,
+                                  const glm::mat4& nodeWorld,
+                                  bool traceable) -> DrawItem {
+            const GltfPrimitive& primitive = *flatPrimitives[primitiveIndex].primitive;
 
             DrawItem item{};
             item.vertexBuffer = resources->vertexBuffers[primitiveIndex].get();
             item.indexBuffer = resources->indexBuffers[primitiveIndex].get();
             item.indexCount = static_cast<std::uint32_t>(primitive.indices.size());
             item.firstIndex = 0;
+            item.raster = primitive.rasterize;
+            item.rayTracing = traceable && primitive.rayTracing;
             item.nodeIndex = static_cast<int>(nodeIndex);
             item.skinIndex = primitive.skinIndex;
-            item.baseNodeWorld = fit * node.worldTransform;
+            item.baseNodeWorld = fit * nodeWorld;
             item.pushConstants.model = item.baseNodeWorld;
             if (primitiveIndex < resources->accelerationStructures.size())
             {
@@ -1282,6 +1831,15 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
                     : 0u;
             item.morphVertexCount = static_cast<std::uint32_t>(primitive.vertices.size());
 
+            // Bounds for view frustum culling. The sphere is in mesh-local space, so the item's
+            // draw matrix (fit * node * instance * model scale) maps it to world space directly.
+            // Skinned and morphed draws are left unbounded because their posed extents differ from
+            // the bind pose.
+            const bool poseDependent = primitive.skinIndex >= 0 || item.morphTargetCount > 0;
+            item.boundsCenter = primitiveBounds[primitiveIndex].center;
+            item.boundsRadius = primitiveBounds[primitiveIndex].radius;
+            item.hasBounds = primitiveBounds[primitiveIndex].valid && !poseDependent;
+
             const std::uint32_t whiteIndex = m_whiteTexture->GetBindlessIndex();
             const std::uint32_t defaultSamplerIndex =
                 GetSamplerIndex(rhi::AddressMode::Repeat, rhi::AddressMode::Repeat);
@@ -1298,6 +1856,10 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
             item.sheen = glm::vec4{0.0f, 0.0f, 0.0f, 0.0f};
             item.sheenTextureIndices = glm::uvec4{whiteIndex, whiteIndex, 0u, 0u};
             item.sheenSamplerIndices = glm::uvec4{defaultSamplerIndex, defaultSamplerIndex, 0u, 0u};
+            item.clearcoat = glm::vec4{0.0f, 0.0f, 0.0f, 0.0f};
+            item.clearcoatTextureIndices = glm::uvec4{whiteIndex, whiteIndex, 0u, 0u};
+            item.clearcoatSamplerIndices =
+                glm::uvec4{defaultSamplerIndex, defaultSamplerIndex, 0u, 0u};
             item.emissive = glm::vec4{0.0f};
             item.emissiveTextureIndices = glm::uvec4{whiteIndex, 0u, 0u, 0u};
             item.emissiveSamplerIndices = glm::uvec4{defaultSamplerIndex, 0u, 0u, 0u};
@@ -1305,6 +1867,13 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
             item.subsurfaceTextureIndices = glm::uvec4{whiteIndex, whiteIndex, 0u, 0u};
             item.subsurfaceSamplerIndices =
                 glm::uvec4{defaultSamplerIndex, defaultSamplerIndex, 0u, 0u};
+            item.uvTransform = glm::uvec4{
+                resources->uvTransformBufferIndex,
+                primitive.materialIndex >= 0
+                    ? static_cast<std::uint32_t>(primitive.materialIndex)
+                    : 0u,
+                0u,
+                0u};
 
             if (primitive.materialIndex >= 0 &&
                 primitive.materialIndex < static_cast<int>(resources->materials.size()))
@@ -1342,6 +1911,11 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
                     material.sheenColorFactor.g,
                     material.sheenColorFactor.b,
                     material.sheenRoughnessFactor};
+                item.clearcoat = glm::vec4{
+                    material.clearcoatFactor,
+                    material.clearcoatRoughnessFactor,
+                    0.0f,
+                    0.0f};
                 item.emissive = glm::vec4{
                     material.emissiveFactor.r,
                     material.emissiveFactor.g,
@@ -1454,6 +2028,32 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
                         GetSamplerIndex(ToRhiAddressMode(texture.wrapS), ToRhiAddressMode(texture.wrapT));
                 }
 
+                if (gpuMaterial.clearcoatTexture != nullptr)
+                {
+                    item.clearcoatTextureIndices.x = gpuMaterial.clearcoatTexture->GetBindlessIndex();
+                }
+                if (gpuMaterial.clearcoatRoughnessTexture != nullptr)
+                {
+                    item.clearcoatTextureIndices.y =
+                        gpuMaterial.clearcoatRoughnessTexture->GetBindlessIndex();
+                }
+                if (material.clearcoatTexture >= 0 &&
+                    material.clearcoatTexture < static_cast<int>(model.textures.size()))
+                {
+                    const GltfTexture& texture =
+                        model.textures[static_cast<std::size_t>(material.clearcoatTexture)];
+                    item.clearcoatSamplerIndices.x =
+                        GetSamplerIndex(ToRhiAddressMode(texture.wrapS), ToRhiAddressMode(texture.wrapT));
+                }
+                if (material.clearcoatRoughnessTexture >= 0 &&
+                    material.clearcoatRoughnessTexture < static_cast<int>(model.textures.size()))
+                {
+                    const GltfTexture& texture =
+                        model.textures[static_cast<std::size_t>(material.clearcoatRoughnessTexture)];
+                    item.clearcoatSamplerIndices.y =
+                        GetSamplerIndex(ToRhiAddressMode(texture.wrapS), ToRhiAddressMode(texture.wrapT));
+                }
+
                 if (gpuMaterial.emissiveTexture != nullptr)
                 {
                     item.emissiveTextureIndices.x = gpuMaterial.emissiveTexture->GetBindlessIndex();
@@ -1500,7 +2100,55 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
                 item.pushConstants.params = glm::vec4{0.6f, 0.0f, 0.0f, 0.0f};
             }
 
-            resources->drawItems.push_back(item);
+            return item;
+    };
+
+    // LOD 0 keeps the authored node hierarchy; static LOD models carry one identity node per
+    // material (their geometry is already baked into model space).
+    for (std::size_t nodeIndex = 0; nodeIndex < model.nodes.size(); ++nodeIndex)
+    {
+        const GltfNode& node = model.nodes[nodeIndex];
+        if (node.meshIndex < 0 || node.meshIndex >= static_cast<int>(model.meshPrimitives.size()))
+        {
+            continue;
+        }
+        for (const std::uint32_t primitiveIndex :
+             model.meshPrimitives[static_cast<std::size_t>(node.meshIndex)])
+        {
+            resources->drawItems.push_back(makeDrawItem(
+                modelPrimitiveBase[0] + primitiveIndex,
+                nodeIndex,
+                node.worldTransform,
+                true));
+        }
+    }
+    for (std::size_t lodModelIndex = 1; lodModelIndex < models.size(); ++lodModelIndex)
+    {
+        const GltfModel& lodModel = *models[lodModelIndex];
+        std::vector<DrawItem> lodItems{};
+        for (std::size_t nodeIndex = 0; nodeIndex < lodModel.nodes.size(); ++nodeIndex)
+        {
+            const GltfNode& node = lodModel.nodes[nodeIndex];
+            if (node.meshIndex < 0 || node.meshIndex >= static_cast<int>(lodModel.meshPrimitives.size()))
+            {
+                continue;
+            }
+            for (const std::uint32_t primitiveIndex :
+                 lodModel.meshPrimitives[static_cast<std::size_t>(node.meshIndex)])
+            {
+                DrawItem item = makeDrawItem(
+                    modelPrimitiveBase[lodModelIndex] + primitiveIndex,
+                    nodeIndex,
+                    node.worldTransform,
+                    false);
+                item.visible = false; // selected per instance by UpdateStaticLods
+                lodItems.push_back(std::move(item));
+            }
+        }
+        if (!lodItems.empty())
+        {
+            resources->lodDrawItems.push_back(std::move(lodItems));
+            resources->lodDistances.push_back(modelLodDistances[lodModelIndex]);
         }
     }
 
@@ -1545,20 +2193,58 @@ std::optional<std::size_t> DeferredRenderer::UploadModel(
     }
 
     MRE_INFO(
-        "Model '{}' uploaded ({} draw items, {} textures, {} meshlets)",
+        "Model '{}' uploaded ({} draw items, {} LODs, {} textures, {} meshlets)",
         m_modelName,
         m_models[modelIndex]->drawItems.size(),
+        m_models[modelIndex]->lodDrawItems.size(),
         textureCount,
         meshletCount);
     return modelIndex;
 }
 
-std::optional<std::size_t> DeferredRenderer::LoadModelResources(const std::filesystem::path& path)
+std::optional<std::size_t> DeferredRenderer::LoadModelResources(
+    const std::filesystem::path& path,
+    ModelFitMode fitMode,
+    std::vector<std::string> nodeFilter,
+    const ModelLodRequest* lodRequest)
 {
     std::error_code absoluteError{};
     const std::filesystem::path absolute = std::filesystem::absolute(path, absoluteError);
-    const std::string key =
-        PathToUtf8((absoluteError ? path : absolute).lexically_normal());
+    // The cache key covers the fit mode, the node filter and the static merge/LOD request: the
+    // same source glTF can be instantiated as a fitted prop, a world-scale landmark with a
+    // filtered subtree, or with different LOD pyramids.
+    std::string key =
+        PathToUtf8((absoluteError ? path : absolute).lexically_normal()) + '|' +
+        std::to_string(static_cast<int>(fitMode));
+    for (const std::string& name : nodeFilter)
+    {
+        key += '\x1f' + name;
+    }
+    const bool hasLods = lodRequest != nullptr && !lodRequest->ratios.empty();
+    const bool hasBaseCap = lodRequest != nullptr && lodRequest->maxBaseTriangles > 0u;
+    const bool mergePrimitives =
+        (lodRequest != nullptr && lodRequest->mergePrimitives) || hasLods || hasBaseCap;
+    if (mergePrimitives)
+    {
+        key += "\x1emerge";
+    }
+    if (hasLods)
+    {
+        key += "\x1elod";
+        for (const float ratio : lodRequest->ratios)
+        {
+            key += ':' + std::to_string(ratio);
+        }
+        key += '@' + std::to_string(lodRequest->minTriangles);
+        for (const float distance : lodRequest->distancesMeters)
+        {
+            key += ',' + std::to_string(distance);
+        }
+    }
+    if (hasBaseCap)
+    {
+        key += std::string{"\x1e"} + "cap" + std::to_string(lodRequest->maxBaseTriangles);
+    }
 
     if (const auto existing = m_modelCache.find(key); existing != m_modelCache.end())
     {
@@ -1566,12 +2252,79 @@ std::optional<std::size_t> DeferredRenderer::LoadModelResources(const std::files
     }
 
     GltfModel model{};
-    if (!LoadGltfModel(path, model))
+    GltfLoadOptions loadOptions{};
+    loadOptions.nodeFilter = std::move(nodeFilter);
+    loadOptions.mergeStaticPrimitives = mergePrimitives;
+    if (!mukki::LoadModel(path, model, loadOptions))
     {
         return std::nullopt;
     }
 
-    const std::optional<std::size_t> modelIndex = UploadModel(path, model);
+    // Heavy source assets (high-resolution tree scans) are simplified once at load so the base
+    // geometry itself is affordable across hundreds of instances. Materials/textures stay intact.
+    if (hasBaseCap && model.skins.empty() && model.animations.empty() &&
+        model.triangleCount > lodRequest->maxBaseTriangles)
+    {
+        const float ratio = static_cast<float>(lodRequest->maxBaseTriangles) /
+                            static_cast<float>(model.triangleCount);
+        GltfModel simplified{};
+        if (BuildModelLod(model, ratio, simplified, 0.08f))
+        {
+            model.primitives = std::move(simplified.primitives);
+            model.meshPrimitives = std::move(simplified.meshPrimitives);
+            model.nodes = std::move(simplified.nodes);
+            model.rootNodes = std::move(simplified.rootNodes);
+            model.minBounds = simplified.minBounds;
+            model.maxBounds = simplified.maxBounds;
+            model.vertexCount = simplified.vertexCount;
+            model.triangleCount = simplified.triangleCount;
+            for (GltfPrimitive& primitive : model.primitives)
+            {
+                primitive.rayTracing = true; // LOD 0 stays in the traced scene
+            }
+        }
+    }
+
+    // Static LODs for heavy props/landmarks: the merged model is simplified with meshoptimizer
+    // once per asset and cached with it.
+    std::vector<ModelLodUpload> lodUploads{};
+    if (hasLods && model.skins.empty() && model.animations.empty() &&
+        model.triangleCount >= lodRequest->minTriangles)
+    {
+        const std::size_t lodCount =
+            std::min(lodRequest->ratios.size(), lodRequest->distancesMeters.size());
+        // The tolerated shape error grows with each LOD: foliage cards and thin trunks otherwise
+        // hit the error bound long before the triangle ratio is reached and every LOD stays fat.
+        constexpr float kLodErrors[] = {0.06f, 0.20f, 0.60f};
+        for (std::size_t lod = 0; lod < lodCount && lod + 1u < kMaxStaticLods; ++lod)
+        {
+            ModelLodUpload upload{};
+            const float targetError = kLodErrors[std::min<std::size_t>(lod, 2u)];
+            if (BuildModelLod(
+                    model,
+                    lodRequest->ratios[lod],
+                    upload.model,
+                    targetError))
+            {
+                upload.distanceMeters = lodRequest->distancesMeters[lod];
+                lodUploads.push_back(std::move(upload));
+            }
+        }
+    }
+
+    if (hasLods || hasBaseCap)
+    {
+        std::string summary = std::to_string(model.triangleCount) + " tris";
+        for (std::size_t lod = 0; lod < lodUploads.size(); ++lod)
+        {
+            summary += ", LOD" + std::to_string(lod + 1u) + " " +
+                       std::to_string(lodUploads[lod].model.triangleCount) + " tris @" +
+                       std::to_string(static_cast<int>(lodUploads[lod].distanceMeters)) + "m";
+        }
+        MRE_INFO("Model '{}' static prep: {}", PathToUtf8(path.filename()), summary);
+    }
+
+    const std::optional<std::size_t> modelIndex = UploadModel(path, model, fitMode, lodUploads);
     if (modelIndex.has_value())
     {
         m_modelCache.emplace(key, *modelIndex);
@@ -1579,7 +2332,11 @@ std::optional<std::size_t> DeferredRenderer::LoadModelResources(const std::files
     return modelIndex;
 }
 
-void DeferredRenderer::AddModelInstance(std::size_t modelIndex, const glm::mat4& transform)
+void DeferredRenderer::AddModelInstance(
+    std::size_t modelIndex,
+    const glm::mat4& transform,
+    bool castShadows,
+    bool gi)
 {
     MRE_ASSERT(modelIndex < m_models.size(), "Model index out of range");
 
@@ -1601,16 +2358,56 @@ void DeferredRenderer::AddModelInstance(std::size_t modelIndex, const glm::mat4&
         sceneObject.animation->poseValid = true;
     }
 
+    StaticLodInstanceState lodState{};
+    lodState.modelIndex = modelIndex;
+    lodState.firstDrawItem[0] = sceneObject.firstDrawItem;
+    lodState.drawItemCount[0] = model.drawItems.size();
+    lodState.lodCount = 1;
+
     for (const DrawItem& source : model.drawItems)
     {
         DrawItem instance = source;
+        instance.castShadows = source.castShadows && castShadows;
+        instance.gi = source.gi && gi;
         const glm::mat4 baseTransform = transform * source.baseNodeWorld;
         instance.pushConstants.model = scaleMatrix * baseTransform;
         m_modelDrawItems.push_back(instance);
         m_modelBaseTransforms.push_back(baseTransform);
     }
 
+    // Static LOD copies: only LOD 0 starts visible; UpdateStaticLods toggles them per instance.
+    for (const std::vector<DrawItem>& lodItems : model.lodDrawItems)
+    {
+        if (lodState.lodCount >= kMaxStaticLods)
+        {
+            break;
+        }
+        lodState.firstDrawItem[lodState.lodCount] = m_modelDrawItems.size();
+        for (const DrawItem& source : lodItems)
+        {
+            DrawItem instance = source;
+            instance.visible = false;
+            instance.castShadows = source.castShadows && castShadows;
+            instance.gi = source.gi && gi;
+            const glm::mat4 baseTransform = transform * source.baseNodeWorld;
+            instance.pushConstants.model = scaleMatrix * baseTransform;
+            m_modelDrawItems.push_back(instance);
+            m_modelBaseTransforms.push_back(baseTransform);
+        }
+        lodState.drawItemCount[lodState.lodCount] = lodItems.size();
+        ++lodState.lodCount;
+    }
+
     sceneObject.drawItemCount = m_modelDrawItems.size() - sceneObject.firstDrawItem;
+    if (!model.terrainChunks.empty())
+    {
+        ConfigureTerrainLod(model, sceneObject.firstDrawItem);
+    }
+    if (lodState.lodCount > 1u)
+    {
+        lodState.sceneObjectIndex = m_objectInstances.size();
+        m_staticLodInstances.push_back(lodState);
+    }
     m_objectInstances.push_back(std::move(sceneObject));
     RebuildJointPaletteLayout();
     ++m_geometryRevision;
@@ -1632,28 +2429,36 @@ void DeferredRenderer::UpdateSceneObjectTransform(std::size_t objectIndex, const
 
     const glm::mat4 scaleMatrix = glm::scale(glm::mat4{1.0f}, glm::vec3{m_modelScale});
     const AnimationData* animationData = GetAnimationData(sceneObject);
-    for (std::size_t index = 0; index < sceneObject.drawItemCount; ++index)
-    {
-        const DrawItem& source = model.drawItems[index];
-        const std::size_t drawIndex = sceneObject.firstDrawItem + index;
-        glm::mat4 baseTransform = transform * source.baseNodeWorld;
-        if (animationData != nullptr && sceneObject.animation != nullptr)
+    std::size_t index = 0;
+    const auto updateSourceItems = [&](const std::vector<DrawItem>& sourceItems) {
+        for (const DrawItem& source : sourceItems)
         {
-            const PoseData& pose = sceneObject.animation->pose;
-            if (source.skinIndex >= 0)
+            const std::size_t drawIndex = sceneObject.firstDrawItem + index;
+            glm::mat4 baseTransform = transform * source.baseNodeWorld;
+            if (animationData != nullptr && sceneObject.animation != nullptr)
             {
-                // Skinned meshes ignore the mesh node transform (glTF spec).
-                baseTransform = transform;
+                const PoseData& pose = sceneObject.animation->pose;
+                if (source.skinIndex >= 0)
+                {
+                    // Skinned meshes ignore the mesh node transform (glTF spec).
+                    baseTransform = transform;
+                }
+                else if (source.nodeIndex >= 0 &&
+                         source.nodeIndex < static_cast<int>(pose.nodeWorld.size()))
+                {
+                    baseTransform = transform * model.fitMatrix *
+                                    pose.nodeWorld[static_cast<std::size_t>(source.nodeIndex)];
+                }
             }
-            else if (source.nodeIndex >= 0 &&
-                     source.nodeIndex < static_cast<int>(pose.nodeWorld.size()))
-            {
-                baseTransform =
-                    transform * model.fitMatrix * pose.nodeWorld[static_cast<std::size_t>(source.nodeIndex)];
-            }
+            m_modelDrawItems[drawIndex].pushConstants.model = scaleMatrix * baseTransform;
+            m_modelBaseTransforms[drawIndex] = baseTransform;
+            ++index;
         }
-        m_modelDrawItems[drawIndex].pushConstants.model = scaleMatrix * baseTransform;
-        m_modelBaseTransforms[drawIndex] = baseTransform;
+    };
+    updateSourceItems(model.drawItems);
+    for (const std::vector<DrawItem>& lodItems : model.lodDrawItems)
+    {
+        updateSourceItems(lodItems);
     }
     ++m_geometryRevision;
 }
@@ -1910,6 +2715,11 @@ void DeferredRenderer::UpdateAnimations(float deltaSeconds)
     {
         return;
     }
+
+    // The grass wind and water wave clocks advance with the simulation delta so they are
+    // frame-rate independent.
+    m_grassTimeSeconds += std::max(deltaSeconds, 0.0f);
+    m_waterTimeSeconds += std::max(deltaSeconds, 0.0f);
 
     bool anyChanged = false;
     for (SceneObjectInstance& instance : m_objectInstances)
@@ -2202,11 +3012,38 @@ bool DeferredRenderer::GetSceneObjectFittedBounds(
     return true;
 }
 
+bool DeferredRenderer::GetSceneObjectLocalBounds(
+    std::size_t objectIndex,
+    glm::vec3& outMin,
+    glm::vec3& outMax) const
+{
+    if (objectIndex >= m_objectInstances.size())
+    {
+        return false;
+    }
+
+    const SceneObjectInstance& sceneObject = m_objectInstances[objectIndex];
+    if (sceneObject.modelIndex >= m_models.size() || m_models[sceneObject.modelIndex] == nullptr)
+    {
+        return false;
+    }
+
+    const ModelResources& model = *m_models[sceneObject.modelIndex];
+    outMin = model.fittedMin;
+    outMax = model.fittedMax;
+    return true;
+}
+
 void DeferredRenderer::ClearModelInstances()
 {
     m_modelDrawItems.clear();
     m_modelBaseTransforms.clear();
     m_objectInstances.clear();
+    m_firstDecorationInstance = std::numeric_limits<std::size_t>::max();
+    // The chunk/LOD state stores draw item indices, so it is only valid while the items exist.
+    m_terrainChunks.clear();
+    m_terrainLodActive = false;
+    m_staticLodInstances.clear();
     ++m_geometryRevision;
 }
 
@@ -2214,12 +3051,410 @@ void DeferredRenderer::ClearModels()
 {
     m_modelCache.clear();
     m_models.clear();
+    m_modelLights.clear();
     m_sceneTerrain.reset();
+    m_sceneDecorations.reset();
+    m_terrainChunks.clear();
+    m_terrainLodSettings = TerrainLodSettings{};
+    m_terrainLodActive = false;
+    m_staticLodInstances.clear();
     m_blasDirty = true;
     m_hasSssMaterials = false;
     m_meshletCount = 0;
     m_meshletTriangleCount = 0;
+    ClearGrass();
+    ClearWater();
     ++m_geometryRevision;
+}
+
+void DeferredRenderer::SetGrassSettings(const GrassSettings& settings)
+{
+    m_grassSettings = settings;
+    m_grassSettings.patchSpacingMeters = std::max(m_grassSettings.patchSpacingMeters, 0.0001f);
+    m_grassSettings.patchRadiusMeters = std::clamp(
+        m_grassSettings.patchRadiusMeters,
+        0.1f,
+        m_grassSettings.patchSpacingMeters * 1.5f);
+    m_grassSettings.bladeHeightMeters = std::max(m_grassSettings.bladeHeightMeters, 0.01f);
+    m_grassSettings.bladeWidthMeters = std::max(m_grassSettings.bladeWidthMeters, 0.0f);
+    m_grassSettings.endDistanceMeters = std::max(m_grassSettings.endDistanceMeters, 1.0f);
+    m_grassSettings.farEndDistanceMeters =
+        std::max(m_grassSettings.farEndDistanceMeters, m_grassSettings.endDistanceMeters);
+    m_grassSettings.farPatchSpacingMeters = std::max(m_grassSettings.farPatchSpacingMeters, 1.0f);
+    m_grassSettings.farMaxBladesPerPatch =
+        std::clamp(m_grassSettings.farMaxBladesPerPatch, 1u, kGrassMaxBladesPerPatch);
+    m_grassSettings.farWidthScale = std::max(m_grassSettings.farWidthScale, 0.0f);
+    m_grassSettings.lodStartFraction = std::clamp(m_grassSettings.lodStartFraction, 0.0f, 0.95f);
+    m_grassSettings.slopeLimitDegrees = std::clamp(m_grassSettings.slopeLimitDegrees, 0.0f, 89.0f);
+    m_grassSettings.clumpsPerPatch =
+        std::clamp(m_grassSettings.clumpsPerPatch, 1u, kGrassMaxBladesPerPatch);
+    m_grassSettings.clumpRadiusScale = std::clamp(m_grassSettings.clumpRadiusScale, 0.05f, 1.0f);
+    m_grassSettings.windStrength = std::max(m_grassSettings.windStrength, 0.0f);
+    m_grassSettings.windSpeed = std::max(m_grassSettings.windSpeed, 0.0f);
+    m_grassSettings.roughness = std::clamp(m_grassSettings.roughness, 0.04f, 1.0f);
+}
+
+void DeferredRenderer::RebuildGrass(const TerrainHeightfield& heightfield)
+{
+    m_grassHeightfield = heightfield;
+    BuildGrassGeometry();
+}
+
+void DeferredRenderer::ClearGrass()
+{
+    ReleaseGrassResources();
+    m_grassHeightfield.reset();
+}
+
+void DeferredRenderer::RebuildWater(const TerrainHeightfield& heightfield)
+{
+    if (heightfield.Empty() || m_device == nullptr)
+    {
+        ClearWater();
+        return;
+    }
+
+    // The heightfield is kept even while water is disabled so the settings/UI can toggle the
+    // surface without regenerating the terrain; `IsWaterActive` gates the pass on the enable flag.
+    m_waterHeightfield = heightfield;
+
+    // Upload the heights for the surface pass: coverage and water depth come from the heightfield,
+    // which is stable at any distance (unlike a depth-buffer comparison).
+    const std::uint64_t heightBytes = heightfield.heights.size() * sizeof(float);
+    m_waterHeightBuffer.reset();
+    m_waterHeightBuffer =
+        m_device->CreateBuffer(rhi::BufferDesc{heightBytes, rhi::BufferUsage::Storage, true});
+    if (m_waterHeightBuffer != nullptr)
+    {
+        m_waterHeightBuffer->Write(heightfield.heights.data(), heightBytes);
+    }
+    // Descriptor sets reference the new buffer; recreate them lazily next frame.
+    m_waterSets.clear();
+}
+
+void DeferredRenderer::ClearWater()
+{
+    m_waterHeightfield.reset();
+    m_waterHeightBuffer.reset();
+    m_waterSets.clear();
+}
+
+bool DeferredRenderer::IsWaterActive() const
+{
+    return m_waterSettings.enabled && m_waterHeightfield.has_value() &&
+           !m_waterHeightfield->Empty();
+}
+
+void DeferredRenderer::ReleaseGrassResources()
+{
+    if (m_device != nullptr &&
+        (!m_grassSets.empty() || !m_grassVisibleBuffers.empty() || m_grassHeightBuffer != nullptr))
+    {
+        m_device->WaitIdle();
+    }
+    m_grassSets.clear();
+    m_grassVisibleBuffers.clear();
+    m_grassIndirectBuffers.clear();
+    m_grassHeightBuffer.reset();
+    m_grassBiomeBuffer.reset();
+    m_grassGridCellCount = 0;
+    m_grassFarGridCellCount = 0;
+    m_grassActive = false;
+    m_grassObjectIndex = 0u;
+}
+
+void DeferredRenderer::BuildGrassGeometry()
+{
+    ReleaseGrassResources();
+
+    if (!m_initialized || m_device == nullptr || !m_grassSettings.enabled ||
+        !m_grassHeightfield.has_value() || m_grassSetLayout == nullptr ||
+        m_grassCullPipeline == nullptr || m_grassPipeline == nullptr)
+    {
+        return;
+    }
+    if (m_grassHeightfield->Empty() || m_grassHeightfield->resolution == 0u)
+    {
+        return;
+    }
+
+    m_grassGridCellCount = GrassGridCellCount(m_grassSettings);
+    m_grassFarGridCellCount = GrassFarGridCellCount(m_grassSettings);
+    if (m_grassGridCellCount == 0)
+    {
+        return;
+    }
+
+    CreateGrassResources(*m_device);
+    m_grassActive = !m_grassSets.empty();
+    if (m_grassActive)
+    {
+        MRE_INFO(
+            "Grass: streaming {} near + {} far grid cells around the camera ({} m / {} m "
+            "spacing, {:.0f} m / {:.0f} m cull distance, max {} / {} blades/patch, {} clumps)",
+            m_grassGridCellCount,
+            m_grassFarGridCellCount,
+            m_grassSettings.patchSpacingMeters,
+            m_grassSettings.farPatchSpacingMeters,
+            m_grassSettings.endDistanceMeters,
+            m_grassSettings.farEndDistanceMeters,
+            kGrassMaxBladesPerPatch,
+            m_grassSettings.farMaxBladesPerPatch,
+            m_grassSettings.clumpsPerPatch);
+    }
+}
+
+void DeferredRenderer::CreateGrassResources(rhi::Device& device)
+{
+    if (m_grassSetLayout == nullptr || m_grassGridCellCount == 0 ||
+        !m_grassHeightfield.has_value())
+    {
+        return;
+    }
+
+    const TerrainHeightfield& terrain = *m_grassHeightfield;
+    const std::uint64_t heightBytes = terrain.heights.size() * sizeof(float);
+    m_grassHeightBuffer =
+        device.CreateBuffer(rhi::BufferDesc{heightBytes, rhi::BufferUsage::Storage, true});
+    if (m_grassHeightBuffer == nullptr)
+    {
+        MRE_CRITICAL("Failed to create the grass heightfield buffer");
+        ReleaseGrassResources();
+        return;
+    }
+    m_grassHeightBuffer->Write(terrain.heights.data(), heightBytes);
+
+    // Biome indices: default to grassland when the heightfield carries no classification.
+    const std::size_t vertexCount = terrain.VertexCount();
+    std::vector<std::uint32_t> biomes(vertexCount, 2u);
+    for (std::size_t index = 0; index < vertexCount && index < terrain.biomes.size(); ++index)
+    {
+        biomes[index] = static_cast<std::uint32_t>(terrain.biomes[index]);
+    }
+    m_grassBiomeBuffer = device.CreateBuffer(rhi::BufferDesc{
+        biomes.size() * sizeof(std::uint32_t),
+        rhi::BufferUsage::Storage,
+        true});
+    if (m_grassBiomeBuffer == nullptr)
+    {
+        MRE_CRITICAL("Failed to create the grass biome buffer");
+        ReleaseGrassResources();
+        return;
+    }
+    m_grassBiomeBuffer->Write(biomes.data(), biomes.size() * sizeof(std::uint32_t));
+
+    const std::uint32_t framesInFlight = device.GetFramesInFlight();
+    const std::uint64_t visibleBytes =
+        static_cast<std::uint64_t>(m_grassGridCellCount + m_grassFarGridCellCount) *
+        sizeof(GpuGrassPatch);
+    const std::uint32_t indirectReset[6] = {0u, 1u, 1u, 0u, 1u, 1u};
+
+    for (std::uint32_t frame = 0; frame < framesInFlight; ++frame)
+    {
+        // The cull pass fills the visible patches and accumulates the indirect dispatch count.
+        m_grassVisibleBuffers.push_back(
+            device.CreateBuffer(rhi::BufferDesc{visibleBytes, rhi::BufferUsage::Storage}));
+        m_grassIndirectBuffers.push_back(device.CreateBuffer(rhi::BufferDesc{
+            6u * sizeof(std::uint32_t),
+            rhi::BufferUsage::Storage,
+            true,
+            false,
+            0u,
+            false,
+            true}));
+        if (m_grassVisibleBuffers.back() == nullptr || m_grassIndirectBuffers.back() == nullptr)
+        {
+            MRE_CRITICAL("Failed to create the grass cull buffers");
+            ReleaseGrassResources();
+            return;
+        }
+        m_grassIndirectBuffers.back()->Write(indirectReset, sizeof(indirectReset));
+
+        std::unique_ptr<rhi::DescriptorSet> set = device.CreateDescriptorSet(*m_grassSetLayout);
+        if (set == nullptr)
+        {
+            MRE_CRITICAL("Failed to create the grass descriptor set");
+            ReleaseGrassResources();
+            return;
+        }
+        set->BindBuffer(0, *m_grassHeightBuffer);
+        set->BindBuffer(1, *m_grassBiomeBuffer);
+        set->BindBuffer(2, *m_grassVisibleBuffers.back());
+        set->BindBuffer(3, *m_grassIndirectBuffers.back());
+        m_grassSets.push_back(std::move(set));
+    }
+}
+
+void DeferredRenderer::RecordGrassCullPass(
+    rhi::CommandList& commandList,
+    std::uint32_t frameIndex)
+{
+    if (!IsGrassRenderable() || frameIndex >= m_grassSets.size() ||
+        frameIndex >= m_sceneSets.size() || m_grassCullPipeline == nullptr)
+    {
+        return;
+    }
+
+    const std::uint32_t gridCellCount = m_grassGridCellCount + m_grassFarGridCellCount;
+    if (gridCellCount == 0)
+    {
+        return;
+    }
+
+    commandList.BeginGpuZone("GrassCull");
+    commandList.BindPipeline(*m_grassCullPipeline);
+    commandList.BindDescriptorSet(0, *m_sceneSets[frameIndex]);
+    commandList.BindDescriptorSet(1, *m_grassSets[frameIndex]);
+    commandList.SetPushConstants(
+        &m_grassPushConstants,
+        sizeof(m_grassPushConstants),
+        rhi::ShaderStageMask::Compute);
+    commandList.Dispatch(
+        (gridCellCount + kGrassCullGroupSize - 1u) / kGrassCullGroupSize,
+        1u,
+        1u);
+    commandList.EndGpuZone();
+    commandList.MeshTaskIndirectBarrier();
+}
+
+void DeferredRenderer::RecordGrassDraw(
+    rhi::CommandList& commandList,
+    std::uint32_t frameIndex)
+{
+    if (!IsGrassRenderable() || frameIndex >= m_grassSets.size() ||
+        frameIndex >= m_grassIndirectBuffers.size() || m_grassPipeline == nullptr ||
+        frameIndex >= m_sceneSets.size())
+    {
+        return;
+    }
+
+    // Drawn inside the G-buffer rendering scope, so no nested GPU zone here (the surrounding
+    // "GBuffer" zone is already open on this command list).
+    commandList.BindPipeline(*m_grassPipeline);
+    commandList.BindDescriptorSet(0, *m_sceneSets[frameIndex]);
+    commandList.BindDescriptorSet(1, *m_grassSets[frameIndex]);
+
+    GrassPushConstants pushConstants = m_grassPushConstants;
+    pushConstants.tierParams = glm::vec4{
+        0.0f,
+        static_cast<float>(kGrassMaxBladesPerPatch),
+        1.0f,
+        static_cast<float>(m_grassGridCellCount)};
+    commandList.SetPushConstants(
+        &pushConstants,
+        sizeof(pushConstants),
+        rhi::ShaderStageMask::FragmentMesh);
+    commandList.DrawMeshTasksIndirect(
+        *m_grassIndirectBuffers[frameIndex],
+        0u,
+        1u,
+        sizeof(GpuMeshTaskCommand));
+
+    if (m_grassFarGridCellCount > 0u)
+    {
+        pushConstants.tierParams = glm::vec4{
+            static_cast<float>(m_grassGridCellCount),
+            static_cast<float>(m_grassSettings.farMaxBladesPerPatch),
+            m_grassSettings.farWidthScale,
+            static_cast<float>(m_grassFarGridCellCount)};
+        commandList.SetPushConstants(
+            &pushConstants,
+            sizeof(pushConstants),
+            rhi::ShaderStageMask::FragmentMesh);
+        commandList.DrawMeshTasksIndirect(
+            *m_grassIndirectBuffers[frameIndex],
+            sizeof(GpuMeshTaskCommand),
+            1u,
+            sizeof(GpuMeshTaskCommand));
+    }
+}
+
+void DeferredRenderer::RecordGrassSecondary(
+    std::uint32_t frameIndex,
+    const rhi::RenderingDesc& desc)
+{
+    if (!IsGrassRenderable() || frameIndex >= m_grassSecondaries.size() ||
+        frameIndex >= m_grassSets.size() || frameIndex >= m_grassIndirectBuffers.size() ||
+        frameIndex >= m_sceneSets.size() || m_grassPipeline == nullptr ||
+        m_grassSecondaries[frameIndex] == nullptr)
+    {
+        return;
+    }
+
+    rhi::CommandList& secondary = *m_grassSecondaries[frameIndex];
+    secondary.BeginSecondary(desc);
+    secondary.BindPipeline(*m_grassPipeline);
+    secondary.BindDescriptorSet(0, *m_sceneSets[frameIndex]);
+    secondary.BindDescriptorSet(1, *m_grassSets[frameIndex]);
+
+    GrassPushConstants pushConstants = m_grassPushConstants;
+    pushConstants.tierParams = glm::vec4{
+        0.0f,
+        static_cast<float>(kGrassMaxBladesPerPatch),
+        1.0f,
+        static_cast<float>(m_grassGridCellCount)};
+    secondary.SetPushConstants(
+        &pushConstants,
+        sizeof(pushConstants),
+        rhi::ShaderStageMask::FragmentMesh);
+    secondary.DrawMeshTasksIndirect(
+        *m_grassIndirectBuffers[frameIndex],
+        0u,
+        1u,
+        sizeof(GpuMeshTaskCommand));
+
+    if (m_grassFarGridCellCount > 0u)
+    {
+        pushConstants.tierParams = glm::vec4{
+            static_cast<float>(m_grassGridCellCount),
+            static_cast<float>(m_grassSettings.farMaxBladesPerPatch),
+            m_grassSettings.farWidthScale,
+            static_cast<float>(m_grassFarGridCellCount)};
+        secondary.SetPushConstants(
+            &pushConstants,
+            sizeof(pushConstants),
+            rhi::ShaderStageMask::FragmentMesh);
+        secondary.DrawMeshTasksIndirect(
+            *m_grassIndirectBuffers[frameIndex],
+            sizeof(GpuMeshTaskCommand),
+            1u,
+            sizeof(GpuMeshTaskCommand));
+    }
+    secondary.End();
+}
+
+void DeferredRenderer::RecordJetExhaust(
+    rhi::CommandList& commandList,
+    std::uint32_t frameIndex)
+{
+    if (!m_jetExhaust.enabled || m_jetExhaustPipeline == nullptr ||
+        frameIndex >= m_sceneSets.size())
+    {
+        return;
+    }
+
+    m_jetExhaustPushConstants.transform = m_jetExhaust.transform;
+    m_jetExhaustPushConstants.nozzleThrottle = glm::vec4{
+        m_jetExhaust.nozzleOffset,
+        std::clamp(m_jetExhaust.throttle, 0.0f, 1.0f)};
+    m_jetExhaustPushConstants.params = glm::vec4{
+        m_grassTimeSeconds,
+        std::max(m_jetExhaust.lengthMeters, 0.05f),
+        std::max(m_jetExhaust.radiusMeters, 0.01f),
+        std::max(m_jetExhaust.intensity, 0.0f)};
+    m_jetExhaustPushConstants.colors = glm::vec4{
+        m_jetExhaust.coreColor,
+        std::max(m_jetExhaust.outerColorScale, 0.0f)};
+
+    commandList.BeginGpuZone("JetExhaust");
+    commandList.BindPipeline(*m_jetExhaustPipeline);
+    commandList.BindDescriptorSet(0, *m_sceneSets[frameIndex]);
+    commandList.SetPushConstants(
+        &m_jetExhaustPushConstants,
+        sizeof(m_jetExhaustPushConstants),
+        rhi::ShaderStageMask::VertexFragment);
+    commandList.Draw(kJetExhaustVertexCount);
+    commandList.EndGpuZone();
 }
 
 void DeferredRenderer::UnloadModel()
@@ -2336,9 +3571,11 @@ void DeferredRenderer::UpdateObjectData(std::uint32_t frameIndex)
     objectData.resize(itemCount);
     std::vector<GpuMeshDraw> meshDraws{};
     meshDraws.resize(itemCount);
+    // Hidden LOD copies and ray tracing proxies must not reserve meshlet compaction capacity.
+    std::vector<bool> meshIncluded(itemCount, false);
 
     std::size_t index = 0;
-    const auto updateItem = [&objectData, &meshDraws, &historyModels, &index](DrawItem& item) {
+    const auto updateItem = [&objectData, &meshDraws, &meshIncluded, &historyModels, &index](DrawItem& item) {
         objectData[index].previousModel = historyModels[index];
         objectData[index].specular = item.specular;
         objectData[index].specularTextureIndices = item.specularTextureIndices;
@@ -2351,12 +3588,16 @@ void DeferredRenderer::UpdateObjectData(std::uint32_t frameIndex)
         objectData[index].sheen = item.sheen;
         objectData[index].sheenTextureIndices = item.sheenTextureIndices;
         objectData[index].sheenSamplerIndices = item.sheenSamplerIndices;
+        objectData[index].clearcoat = item.clearcoat;
+        objectData[index].clearcoatTextureIndices = item.clearcoatTextureIndices;
+        objectData[index].clearcoatSamplerIndices = item.clearcoatSamplerIndices;
         objectData[index].emissive = item.emissive;
         objectData[index].emissiveTextureIndices = item.emissiveTextureIndices;
         objectData[index].emissiveSamplerIndices = item.emissiveSamplerIndices;
         objectData[index].subsurface = item.subsurface;
         objectData[index].subsurfaceTextureIndices = item.subsurfaceTextureIndices;
         objectData[index].subsurfaceSamplerIndices = item.subsurfaceSamplerIndices;
+        objectData[index].uvTransform = item.uvTransform;
         objectData[index].skinning = glm::uvec4{
             item.jointOffset,
             item.previousJointOffset,
@@ -2370,6 +3611,7 @@ void DeferredRenderer::UpdateObjectData(std::uint32_t frameIndex)
         meshDraws[index].vertexBufferIndex = item.vertexBufferIndex;
         meshDraws[index].meshletBufferIndex = item.meshletBufferIndex;
         meshDraws[index].compactedOffset = item.compactedOffset;
+        meshIncluded[index] = item.visible && item.raster;
         historyModels[index] = item.pushConstants.model;
         ++index;
     };
@@ -2381,6 +3623,38 @@ void DeferredRenderer::UpdateObjectData(std::uint32_t frameIndex)
     for (DrawItem& item : m_modelDrawItems)
     {
         updateItem(item);
+    }
+
+    // One extra object data slot backs the procedural grass. The grass fragment writes this index
+    // into the G-buffer position.w so the lighting pass fetches valid (neutral) material data and
+    // its texture fetches read the white default instead of unbound descriptors.
+    m_grassObjectIndex = 0u;
+    if (m_grassActive && objectData.size() < kMaxObjectData)
+    {
+        const std::uint32_t whiteIndex = m_whiteTexture->GetBindlessIndex();
+        const std::uint32_t samplerIndex =
+            GetSamplerIndex(rhi::AddressMode::Repeat, rhi::AddressMode::Repeat);
+
+        GpuObjectData grass{};
+        grass.specular = glm::vec4{1.0f, 1.0f, 1.0f, 1.0f};
+        grass.specularTextureIndices = glm::uvec4{whiteIndex, whiteIndex, 0u, 0u};
+        grass.specularSamplerIndices = glm::uvec4{samplerIndex, samplerIndex, 0u, 0u};
+        grass.volume = glm::vec4{0.0f, 1.5f, 0.0f, 0.0f};
+        grass.attenuation = glm::vec4{1.0f, 1.0f, 1.0f, 0.0f};
+        grass.volumeTextureIndices = glm::uvec4{whiteIndex, whiteIndex, 0u, 0u};
+        grass.volumeSamplerIndices = glm::uvec4{samplerIndex, samplerIndex, 0u, 0u};
+        grass.alpha = glm::vec4{0.0f, 0.5f, 0.0f, 0.0f};
+        grass.sheenTextureIndices = glm::uvec4{whiteIndex, whiteIndex, 0u, 0u};
+        grass.sheenSamplerIndices = glm::uvec4{samplerIndex, samplerIndex, 0u, 0u};
+        grass.clearcoatTextureIndices = glm::uvec4{whiteIndex, whiteIndex, 0u, 0u};
+        grass.clearcoatSamplerIndices = glm::uvec4{samplerIndex, samplerIndex, 0u, 0u};
+        grass.emissiveTextureIndices = glm::uvec4{whiteIndex, 0u, 0u, 0u};
+        grass.emissiveSamplerIndices = glm::uvec4{samplerIndex, 0u, 0u, 0u};
+        grass.subsurfaceTextureIndices = glm::uvec4{whiteIndex, whiteIndex, 0u, 0u};
+        grass.subsurfaceSamplerIndices = glm::uvec4{samplerIndex, samplerIndex, 0u, 0u};
+        grass.uvTransform = glm::uvec4{0xFFFFFFFFu, 0u, 0u, 0u};
+        m_grassObjectIndex = static_cast<std::uint32_t>(objectData.size());
+        objectData.push_back(grass);
     }
 
     // Assign the per-frame compacted meshlet slices and rearm the indirect mesh-task commands. The
@@ -2395,9 +3669,10 @@ void DeferredRenderer::UpdateObjectData(std::uint32_t frameIndex)
     std::uint32_t compactedOffset = 0;
     if (m_meshletCompactionActive)
     {
-        for (GpuMeshDraw& draw : meshDraws)
+        for (std::size_t drawIndex = 0; drawIndex < meshDraws.size(); ++drawIndex)
         {
-            if (draw.meshletCount == 0)
+            GpuMeshDraw& draw = meshDraws[drawIndex];
+            if (draw.meshletCount == 0 || !meshIncluded[drawIndex])
             {
                 draw.compactedOffset = kMeshletCullDisabled;
                 continue;
@@ -2497,7 +3772,10 @@ void DeferredRenderer::BuildAccelerationStructures(rhi::CommandList& commandList
     instances.reserve(m_sceneDrawItems.size() + m_modelDrawItems.size());
 
     const auto appendItem = [this, &instances](const DrawItem& item) {
-        if (item.blas == nullptr)
+        // Hidden terrain LOD copies do not belong in the TLAS, and raster-only chunks never build a
+        // BLAS (the proxy primitive covers GI/reflections). Draws flagged `gi == false` (PCG grass)
+        // stay out of the traced scene entirely.
+        if (!item.visible || !item.rayTracing || item.blas == nullptr || !item.gi)
         {
             return;
         }
@@ -2541,12 +3819,16 @@ void DeferredRenderer::BuildAccelerationStructures(rhi::CommandList& commandList
         geometry.sheen = item.sheen;
         geometry.sheenTextureIndices = item.sheenTextureIndices;
         geometry.sheenSamplerIndices = item.sheenSamplerIndices;
+        geometry.clearcoat = item.clearcoat;
+        geometry.clearcoatTextureIndices = item.clearcoatTextureIndices;
+        geometry.clearcoatSamplerIndices = item.clearcoatSamplerIndices;
         geometry.emissive = item.emissive;
         geometry.emissiveTextureIndices = item.emissiveTextureIndices;
         geometry.emissiveSamplerIndices = item.emissiveSamplerIndices;
         geometry.subsurface = item.subsurface;
         geometry.subsurfaceTextureIndices = item.subsurfaceTextureIndices;
         geometry.subsurfaceSamplerIndices = item.subsurfaceSamplerIndices;
+        geometry.uvTransform = item.uvTransform;
         m_geometryData.push_back(geometry);
     };
 
@@ -3556,6 +4838,17 @@ void DeferredRenderer::UpdateGiUniform(
         static_cast<float>(m_environmentMapSamplerIndex),
         m_environmentMapBound ? 1.0f : 0.0f,
         0.0f};
+    m_giUniform.waterLevelBounds = m_waterUniform.levelBounds;
+    m_giUniform.waterFootprint = glm::vec4{
+        m_waterUniform.footprintMax.x,
+        m_waterUniform.footprintMax.y,
+        m_waterUniform.caustics.x,
+        m_waterUniform.caustics.y};
+    m_giUniform.waterCaustics = glm::vec4{
+        m_waterUniform.caustics.z,
+        m_waterUniform.caustics.w,
+        m_waterUniform.waves2.z,
+        0.0f};
     if (!m_giLights.empty() && frameIndex < m_giLightBuffers.size() &&
         m_giLightBuffers[frameIndex] != nullptr)
     {
@@ -3775,6 +5068,161 @@ void DeferredRenderer::ApplyModelScale()
     }
 }
 
+void DeferredRenderer::ConfigureTerrainLod(const ModelResources& model, std::size_t firstDrawItem)
+{
+    m_terrainChunks.clear();
+    m_terrainLodSettings = model.terrainLod;
+    m_terrainLodActive = false;
+    if (model.terrainChunks.empty())
+    {
+        return;
+    }
+
+    std::uint32_t chunkCount = 0;
+    for (const TerrainChunk& chunk : model.terrainChunks)
+    {
+        chunkCount = std::max(chunkCount, chunk.chunkIndex + 1u);
+    }
+    MRE_ASSERT(chunkCount > 0u, "Terrain chunks must carry a chunk index");
+
+    m_terrainChunks.resize(chunkCount);
+    for (const TerrainChunk& chunk : model.terrainChunks)
+    {
+        MRE_ASSERT(chunk.lod < kMaxTerrainLods, "Terrain chunk LOD is out of range");
+        MRE_ASSERT(
+            firstDrawItem + chunk.primitiveIndex < m_modelDrawItems.size(),
+            "Terrain chunk primitive is out of range");
+        if (chunk.lod >= kMaxTerrainLods ||
+            firstDrawItem + chunk.primitiveIndex >= m_modelDrawItems.size())
+        {
+            continue;
+        }
+
+        TerrainChunkState& state = m_terrainChunks[chunk.chunkIndex];
+        state.drawItems[chunk.lod] = firstDrawItem + chunk.primitiveIndex;
+        state.center = chunk.boundsCenter;
+        state.radius = chunk.boundsRadius;
+        state.lodCount = std::max(state.lodCount, chunk.lod + 1u);
+    }
+
+    // LOD 0 is the safe initial selection; the first Render call refines it for the camera.
+    for (TerrainChunkState& state : m_terrainChunks)
+    {
+        if (state.lodCount == 0)
+        {
+            continue;
+        }
+        state.selectedLod = 0;
+        for (std::uint32_t lod = 0; lod < state.lodCount; ++lod)
+        {
+            m_modelDrawItems[state.drawItems[lod]].visible = lod == 0u;
+        }
+    }
+
+    m_terrainLodActive = true;
+    MRE_INFO(
+        "Terrain LOD active: {} chunks, {} levels, LOD 0 at {:.0f} m",
+        chunkCount,
+        m_terrainLodSettings.lodCount,
+        m_terrainLodSettings.distanceMeters);
+}
+
+void DeferredRenderer::UpdateTerrainLod(const glm::vec3& cameraPosition)
+{
+    if (!m_terrainLodActive)
+    {
+        return;
+    }
+
+    bool changed = false;
+    for (TerrainChunkState& chunk : m_terrainChunks)
+    {
+        if (chunk.lodCount == 0)
+        {
+            continue;
+        }
+
+        // The terrain node transform is the identity (plus the global model scale); reading it from
+        // the active draw item keeps the bounds correct after SetModelScale.
+        const glm::mat4& transform = m_modelDrawItems[chunk.drawItems[0]].pushConstants.model;
+        const glm::vec3 center = glm::vec3{transform * glm::vec4{chunk.center, 1.0f}};
+        const float radius = chunk.radius * MaximumScale(transform);
+        const float distance = std::max(glm::length(cameraPosition - center) - radius, 0.0f);
+        const std::uint32_t target =
+            TerrainLodForDistance(distance, m_terrainLodSettings, chunk.selectedLod);
+        if (target == chunk.selectedLod)
+        {
+            continue;
+        }
+
+        m_modelDrawItems[chunk.drawItems[chunk.selectedLod]].visible = false;
+        m_modelDrawItems[chunk.drawItems[target]].visible = true;
+        chunk.selectedLod = target;
+        changed = true;
+    }
+
+    if (changed)
+    {
+        // Point shadow maps cache geometry by revision; a LOD switch changes the visible mesh.
+        ++m_geometryRevision;
+    }
+}
+
+void DeferredRenderer::UpdateStaticLods(const glm::vec3& cameraPosition)
+{
+    if (m_staticLodInstances.empty())
+    {
+        return;
+    }
+
+    bool changed = false;
+    for (StaticLodInstanceState& state : m_staticLodInstances)
+    {
+        if (state.sceneObjectIndex >= m_objectInstances.size() ||
+            state.modelIndex >= m_models.size() || state.lodCount <= 1u)
+        {
+            continue;
+        }
+        const ModelResources& model = *m_models[state.modelIndex];
+        const SceneObjectInstance& sceneObject = m_objectInstances[state.sceneObjectIndex];
+        const float distance = std::max(
+            glm::length(cameraPosition - sceneObject.bounds.center) - sceneObject.bounds.radius,
+            0.0f);
+
+        // The active LOD is bounded by the instance's draw item copies and the model's thresholds.
+        const std::size_t thresholdCount = std::min<std::size_t>(
+            model.lodDistances.size(),
+            state.lodCount > 0u ? state.lodCount - 1u : 0u);
+        const std::uint32_t target = StaticLodForDistance(
+            distance,
+            std::span<const float>{model.lodDistances.data(), thresholdCount},
+            state.selectedLod);
+        if (target == state.selectedLod)
+        {
+            continue;
+        }
+
+        for (std::uint32_t lod = 0; lod < state.lodCount; ++lod)
+        {
+            const bool visible = lod == target;
+            const std::size_t first = state.firstDrawItem[lod];
+            const std::size_t count = state.drawItemCount[lod];
+            for (std::size_t index = 0; index < count && first + index < m_modelDrawItems.size(); ++index)
+            {
+                m_modelDrawItems[first + index].visible = visible;
+            }
+        }
+        state.selectedLod = target;
+        changed = true;
+    }
+
+    if (changed)
+    {
+        // Point shadow maps cache geometry by revision; a LOD switch changes the visible mesh.
+        ++m_geometryRevision;
+    }
+}
+
 void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& view)
 {
     MRE_PROFILE_ZONE_N("DeferredRenderer::Render");
@@ -3784,8 +5232,70 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
     const std::uint32_t frameIndex = m_device->GetFrameIndex();
     MRE_ASSERT(frameIndex < m_sceneSets.size(), "Frame index out of range");
 
+    // Water uniforms feed the GI/lighting passes (caustics on underwater receivers) and the water
+    // surface pass, so they are refreshed before any uniform is uploaded.
+    UpdateWaterUniform(frameIndex);
     UpdateUniforms(frameIndex, view);
+    UpdateTerrainLod(view.position);
+    UpdateStaticLods(view.position);
     UpdateObjectData(frameIndex);
+
+    // Grass: rearm the indirect mesh dispatch and the per-frame push constants. UpdateObjectData
+    // appends one extra object data slot past the draw items, which the grass fragments reference.
+    const bool grassRenderable =
+        IsGrassRenderable() && frameIndex < m_grassSets.size() &&
+        frameIndex < m_grassIndirectBuffers.size() && m_grassIndirectBuffers[frameIndex] != nullptr &&
+        m_grassObjectIndex < kMaxObjectData;
+    if (grassRenderable)
+    {
+        const std::uint32_t indirectReset[6] = {0u, 1u, 1u, 0u, 1u, 1u};
+        m_grassIndirectBuffers[frameIndex]->Write(indirectReset, sizeof(indirectReset));
+        m_grassPushConstants.timeParams = glm::vec4{
+            m_grassTimeSeconds,
+            m_grassPreviousTimeSeconds,
+            m_grassSettings.endDistanceMeters,
+            m_grassSettings.bladeWidthMeters};
+        m_grassPushConstants.windParams = glm::vec4{
+            m_grassSettings.windStrength,
+            m_grassSettings.windSpeed,
+            m_grassSettings.windDirectionRadians,
+            m_grassSettings.lodStartFraction};
+        m_grassPushConstants.colorParams =
+            glm::vec4{m_grassSettings.baseColor, m_grassSettings.roughness};
+        m_grassPushConstants.patchParams = glm::uvec4{
+            kGrassMaxBladesPerPatch,
+            m_grassObjectIndex,
+            m_grassGridCellCount,
+            std::max(m_grassSettings.clumpsPerPatch, 1u)};
+        const TerrainHeightfield* grassTerrain = m_grassHeightfield.has_value()
+            ? &*m_grassHeightfield
+            : nullptr;
+        if (grassTerrain != nullptr)
+        {
+            m_grassPushConstants.terrainParams = glm::vec4{
+                grassTerrain->settings.sizeMeters,
+                grassTerrain->settings.sizeMeters * 0.5f,
+                static_cast<float>(grassTerrain->resolution),
+                grassTerrain->waterLevelMeters};
+            m_grassPushConstants.gridParams = glm::vec4{
+                std::max(grassTerrain->cellSizeMeters, 0.05f),
+                std::cos(m_grassSettings.slopeLimitDegrees * 3.14159265358979323846f / 180.0f),
+                m_grassSettings.patchSpacingMeters,
+                m_grassSettings.patchRadiusMeters};
+            m_grassPushConstants.clumpParams = glm::vec4{
+                m_grassSettings.clumpRadiusScale,
+                static_cast<float>(m_grassSettings.seed & 0xFFFFu),
+                m_grassSettings.bladeHeightMeters,
+                0.0f};
+            m_grassPushConstants.farParams = glm::vec4{
+                m_grassSettings.farPatchSpacingMeters,
+                m_grassSettings.farPatchSpacingMeters * 0.65f,
+                m_grassSettings.farEndDistanceMeters,
+                static_cast<float>(m_grassFarGridCellCount)};
+        }
+        m_grassPreviousTimeSeconds = m_grassTimeSeconds;
+    }
+
     BuildAccelerationStructures(commandList, frameIndex);
 
     rhi::RenderingDesc gbufferDesc{};
@@ -3827,10 +5337,28 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
     std::vector<const DrawItem*> transparentItems{};
     opaqueItems.reserve(m_sceneDrawItems.size() + m_modelDrawItems.size());
     transparentItems.reserve(m_modelDrawItems.size());
+    const Frustum cameraFrustum = ExtractFrustum(view.viewProjection);
+    const bool cullAgainstView = m_frustumCullingEnabled;
     const auto isMeshItem = [meshRenderingActive](const DrawItem& item) {
         return meshRenderingActive && item.meshletCount > 0;
     };
-    const auto classifyItem = [&opaqueItems, &transparentItems](const DrawItem& item) {
+    const auto classifyItem = [this, &opaqueItems, &transparentItems, &cameraFrustum, cullAgainstView](
+                                   const DrawItem& item) {
+        // Hidden LOD copies and the ray tracing terrain proxy never enter the raster passes.
+        if (!item.visible || !item.raster)
+        {
+            return;
+        }
+        if (cullAgainstView)
+        {
+            glm::vec3 center{0.0f};
+            float radius = 0.0f;
+            if (GetDrawItemWorldBounds(item, center, radius) &&
+                !FrustumIntersectsSphere(cameraFrustum, center, radius))
+            {
+                return;
+            }
+        }
         if (item.alphaBlend)
         {
             transparentItems.push_back(&item);
@@ -3848,6 +5376,10 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
     {
         classifyItem(item);
     }
+    m_lastVisibleDrawItemCount =
+        static_cast<std::uint32_t>(opaqueItems.size() + transparentItems.size());
+    m_lastTotalDrawItemCount =
+        static_cast<std::uint32_t>(m_sceneDrawItems.size() + m_modelDrawItems.size());
 
     if (!transparentItems.empty())
     {
@@ -4005,6 +5537,10 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
     {
         RecordMeshletCullPass(commandList, frameIndex, opaqueItems);
     }
+    if (grassRenderable)
+    {
+        RecordGrassCullPass(commandList, frameIndex);
+    }
 
     commandList.BeginGpuZone("GBuffer");
 
@@ -4018,10 +5554,18 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
             meshCompactionActive);
 
         std::vector<const rhi::CommandList*> secondaries{};
-        secondaries.reserve(batchCount);
+        secondaries.reserve(batchCount + 1u);
         for (std::uint32_t batch = 0; batch < batchCount; ++batch)
         {
             secondaries.push_back(m_gbufferSecondaries[frameIndex][batch].get());
+        }
+        if (grassRenderable && frameIndex < m_grassSecondaries.size() &&
+            m_grassSecondaries[frameIndex] != nullptr)
+        {
+            // Record the grass dispatch as a secondary so the scope can be flagged secondary-only
+            // and the primary dynamic state stays valid after ExecuteCommands.
+            RecordGrassSecondary(frameIndex, gbufferDesc);
+            secondaries.push_back(m_grassSecondaries[frameIndex].get());
         }
 
         gbufferDesc.secondaryCommandBuffers = true;
@@ -4091,6 +5635,10 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
                 rhi::ShaderStageMask::VertexFragment);
             commandList.DrawIndexed(item->indexCount, item->firstIndex);
         }
+        if (grassRenderable)
+        {
+            RecordGrassDraw(commandList, frameIndex);
+        }
         commandList.EndRendering();
     }
 
@@ -4148,7 +5696,10 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
     commandList.BindDescriptorSet(0, *m_lightingSets[frameIndex]);
     commandList.BindDescriptorSet(1, *m_bindlessSet);
     commandList.Draw(3);
+    commandList.EndGpuZone();
 
+    // The transparent pass shares the HDR rendering scope but is its own GPU zone: GPU zones
+    // cannot nest inside the Lighting zone on the same command list.
     if (!transparentItems.empty() && !m_meshletDebugView)
     {
         commandList.BeginGpuZone("Transparent");
@@ -4167,8 +5718,19 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
         }
         commandList.EndGpuZone();
     }
+
+    // Afterburner plume: additive emissive geometry over the lit HDR image, depth tested against
+    // the opaque G-buffer (drawn inside the lighting rendering scope).
+    RecordJetExhaust(commandList, frameIndex);
+
     commandList.EndRendering();
-    commandList.EndGpuZone();
+
+    // Water surface: fullscreen compute over the lit HDR (before subsurface / composite).
+    if (IsWaterActive())
+    {
+        CreateWaterDescriptorSets();
+        RecordWaterPass(commandList, frameIndex);
+    }
 
     // The composite always needs its descriptor set, even when no material uses subsurface
     // scattering (it then passes the lighting target through).
@@ -4198,7 +5760,7 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
             strength,
             static_cast<float>(m_sssSettings.debugView),
             passthrough ? 1.0f : 0.0f,
-            0.0f};
+            IsWaterActive() ? 1.0f : 0.0f};
         commandList.BindPipeline(*m_compositePipeline);
         commandList.BindDescriptorSet(0, *m_compositeSet);
         commandList.SetPushConstants(
@@ -4216,7 +5778,7 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
 void DeferredRenderer::RecordDebugLines(rhi::CommandList& commandList, const FrameView& view)
 {
     if (m_debugLinePipeline == nullptr ||
-        (!m_showLightGizmos && !m_showProbeGizmos && !m_showPhysicsGizmos))
+        (!m_showLightGizmos && !m_showProbeGizmos && !m_showPhysicsGizmos && !m_showPcgGizmos))
     {
         return;
     }
@@ -4304,6 +5866,11 @@ void DeferredRenderer::RecordDebugLines(rhi::CommandList& commandList, const Fra
     if (m_showPhysicsGizmos)
     {
         lines.Append(m_physicsDebugLines);
+    }
+
+    if (m_showPcgGizmos)
+    {
+        lines.Append(m_pcgDebugLines);
     }
 
     if (lines.Empty())
@@ -4533,25 +6100,51 @@ void DeferredRenderer::RecordMeshletCullPass(
     commandList.MeshTaskIndirectBarrier();
 }
 
+bool DeferredRenderer::GetDrawItemWorldBounds(
+    const DrawItem& item,
+    glm::vec3& outCenter,
+    float& outRadius) const
+{
+    if (!item.hasBounds)
+    {
+        return false;
+    }
+    outCenter = glm::vec3{item.pushConstants.model * glm::vec4{item.boundsCenter, 1.0f}};
+    outRadius = item.boundsRadius * MaximumScale(item.pushConstants.model);
+    return true;
+}
+
 void DeferredRenderer::BuildShadowCullItems()
 {
     m_shadowCullItems.clear();
 
-    // The ground plane spans 20x20 world units at its default extent, scaled by SetGroundPlaneExtent.
-    const float groundRadius = 14.15f * (m_groundPlaneExtent / 10.0f);
     for (const DrawItem& item : m_sceneDrawItems)
     {
-        m_shadowCullItems.push_back(ShadowCullItem{&item, glm::vec3{0.0f}, groundRadius});
+        if (!item.visible || !item.raster || !item.castShadows)
+        {
+            continue;
+        }
+        glm::vec3 center{0.0f};
+        float radius = std::numeric_limits<float>::max();
+        GetDrawItemWorldBounds(item, center, radius);
+        m_shadowCullItems.push_back(ShadowCullItem{&item, center, radius});
     }
 
     for (const SceneObjectInstance& instance : m_objectInstances)
     {
         for (std::size_t index = 0; index < instance.drawItemCount; ++index)
         {
-            m_shadowCullItems.push_back(ShadowCullItem{
-                &m_modelDrawItems[instance.firstDrawItem + index],
-                instance.bounds.center,
-                instance.bounds.radius});
+            const DrawItem& item = m_modelDrawItems[instance.firstDrawItem + index];
+            if (!item.visible || !item.raster || !item.castShadows)
+            {
+                continue;
+            }
+            // Use the per-item bounds where available (terrain chunks, individual props); skinned
+            // and morphed draws fall back to the whole-instance bounds.
+            glm::vec3 center = instance.bounds.center;
+            float radius = instance.bounds.radius;
+            GetDrawItemWorldBounds(item, center, radius);
+            m_shadowCullItems.push_back(ShadowCullItem{&item, center, radius});
         }
     }
 }
@@ -4584,6 +6177,13 @@ void DeferredRenderer::BuildShadowViews()
     // Directional cascades cover the whole scene; spot and point faces are culled by light range.
     if (FindShadowLight() != nullptr && m_shadowMap != nullptr)
     {
+        // Each cascade only needs the casters inside its light-space box. ComputeShadowCascades
+        // clamps the requested count, and the unused uniform slots keep their identity matrices,
+        // so only the active cascades are culled against their frustum.
+        const std::uint32_t activeCascades = std::clamp(
+            m_shadowSettings.cascadeCount,
+            1u,
+            kShadowCascadeCount);
         for (std::uint32_t cascade = 0; cascade < kShadowCascadeCount; ++cascade)
         {
             ShadowView view{};
@@ -4591,8 +6191,17 @@ void DeferredRenderer::BuildShadowViews()
             view.texture = m_shadowMap.get();
             view.layer = cascade;
             view.items.reserve(m_shadowCullItems.size());
+            const bool cullCascade = m_frustumCullingEnabled && cascade < activeCascades;
+            const Frustum cascadeFrustum = cullCascade
+                ? ExtractFrustum(m_shadowUniform.viewProjections[cascade])
+                : Frustum{};
             for (const ShadowCullItem& cullItem : m_shadowCullItems)
             {
+                if (cullCascade &&
+                    !FrustumIntersectsSphere(cascadeFrustum, cullItem.center, cullItem.radius))
+                {
+                    continue;
+                }
                 view.items.push_back(cullItem.item);
             }
             m_shadowViews.push_back(std::move(view));
@@ -4989,9 +6598,18 @@ bool DeferredRenderer::LoadShaders(rhi::Device& device, const std::filesystem::p
     m_sssBlurShader = device.CreateShader(
         rhi::ShaderStage::Compute,
         shaderDirectory / "sss_blur.comp.spv");
+    m_waterShader = device.CreateShader(
+        rhi::ShaderStage::Compute,
+        shaderDirectory / "water.comp.spv");
     m_compositeShader = device.CreateShader(
         rhi::ShaderStage::Fragment,
         shaderDirectory / "composite.frag.spv");
+    m_jetExhaustVertexShader = device.CreateShader(
+        rhi::ShaderStage::Vertex,
+        shaderDirectory / "jet_exhaust.vert.spv");
+    m_jetExhaustFragmentShader = device.CreateShader(
+        rhi::ShaderStage::Fragment,
+        shaderDirectory / "jet_exhaust.frag.spv");
 
     // Meshlet rendering is optional: devices without mesh shaders keep the vertex pipeline.
     if (device.IsMeshShaderSupported())
@@ -5002,6 +6620,15 @@ bool DeferredRenderer::LoadShaders(rhi::Device& device, const std::filesystem::p
         m_shadowMeshShader = device.CreateShader(
             rhi::ShaderStage::Mesh,
             shaderDirectory / "shadow.mesh.spv");
+        m_grassCullShader = device.CreateShader(
+            rhi::ShaderStage::Compute,
+            shaderDirectory / "grass_cull.comp.spv");
+        m_grassMeshShader = device.CreateShader(
+            rhi::ShaderStage::Mesh,
+            shaderDirectory / "grass.mesh.spv");
+        m_grassFragmentShader = device.CreateShader(
+            rhi::ShaderStage::Fragment,
+            shaderDirectory / "grass.frag.spv");
         m_shadowCullShader = device.CreateShader(
             rhi::ShaderStage::Compute,
             shaderDirectory / "shadow_cull.comp.spv");
@@ -5034,7 +6661,8 @@ bool DeferredRenderer::LoadShaders(rhi::Device& device, const std::filesystem::p
         m_debugLineVertexShader == nullptr || m_debugLineFragmentShader == nullptr ||
         m_cloudShader == nullptr || m_cloudUpsampleShader == nullptr ||
         m_cloudReprojectShader == nullptr || m_cloudGodRayShader == nullptr ||
-        m_sssBlurShader == nullptr || m_compositeShader == nullptr)
+        m_sssBlurShader == nullptr || m_compositeShader == nullptr ||
+        m_waterShader == nullptr)
     {
         MRE_CRITICAL("Failed to load the deferred shaders from '{}'", PathToUtf8(shaderDirectory));
         return false;
@@ -5092,6 +6720,45 @@ bool DeferredRenderer::CreatePipelines(rhi::Device& device)
         m_gbufferMeshPipeline = device.CreatePipeline(gbufferMeshPipelineDesc);
     }
 
+    // Procedural grass: a compute pass culls the patch grid into an indirect mesh dispatch, and the
+    // mesh/fragment pair writes the G-buffer targets. Both pipelines share the scene set (set 0) and
+    // the grass buffer set (set 1).
+    if (m_grassCullShader != nullptr && m_grassMeshShader != nullptr &&
+        m_grassFragmentShader != nullptr && m_grassSetLayout != nullptr)
+    {
+        const std::array<const rhi::Shader*, 1> grassCullStages{m_grassCullShader.get()};
+        rhi::PipelineDesc grassCullPipelineDesc{};
+        grassCullPipelineDesc.computeShader = m_grassCullShader.get();
+        rhi::ApplyShaderReflection(grassCullPipelineDesc, grassCullStages);
+        grassCullPipelineDesc.descriptorSetLayouts = {
+            m_sceneSetLayout.get(),
+            m_grassSetLayout.get()};
+        m_grassCullPipeline = device.CreatePipeline(grassCullPipelineDesc);
+
+        const std::array<const rhi::Shader*, 2> grassStages{
+            m_grassMeshShader.get(),
+            m_grassFragmentShader.get()};
+        rhi::PipelineDesc grassPipelineDesc{};
+        grassPipelineDesc.meshShader = m_grassMeshShader.get();
+        grassPipelineDesc.fragmentShader = m_grassFragmentShader.get();
+        rhi::ApplyShaderReflection(grassPipelineDesc, grassStages);
+        grassPipelineDesc.depthTest = true;
+        grassPipelineDesc.depthWrite = true;
+        grassPipelineDesc.blend = false;
+        grassPipelineDesc.cullMode = rhi::CullMode::None;
+        grassPipelineDesc.descriptorSetLayouts = {
+            m_sceneSetLayout.get(),
+            m_grassSetLayout.get()};
+        grassPipelineDesc.colorFormats = gbufferPipelineDesc.colorFormats;
+        grassPipelineDesc.depthFormat = rhi::Format::D32Sfloat;
+        m_grassPipeline = device.CreatePipeline(grassPipelineDesc);
+
+        if (m_grassCullPipeline == nullptr || m_grassPipeline == nullptr)
+        {
+            MRE_WARN("Failed to create the grass pipelines; procedural grass stays disabled");
+        }
+    }
+
     // Compute cull feeding the G-buffer meshlet draws: set 0 is the scene uniform set, set 1 the
     // mesh draw/compaction/indirect buffers and set 2 the bindless meshlet data.
     if (m_meshletCullShader != nullptr && m_meshletCullSetLayout != nullptr)
@@ -5134,6 +6801,30 @@ bool DeferredRenderer::CreatePipelines(rhi::Device& device)
     transparentPipelineDesc.depthFormat = rhi::Format::D32Sfloat;
     m_transparentPipeline = device.CreatePipeline(transparentPipelineDesc);
 
+    // Procedural jet exhaust: an additive cone plume drawn into the HDR lighting scope after the
+    // transparent pass, depth tested against the G-buffer but not writing depth.
+    if (m_jetExhaustVertexShader != nullptr && m_jetExhaustFragmentShader != nullptr)
+    {
+        const std::array<const rhi::Shader*, 2> exhaustStages{
+            m_jetExhaustVertexShader.get(),
+            m_jetExhaustFragmentShader.get()};
+        rhi::PipelineDesc exhaustDesc{};
+        exhaustDesc.vertexShader = m_jetExhaustVertexShader.get();
+        exhaustDesc.fragmentShader = m_jetExhaustFragmentShader.get();
+        rhi::ApplyShaderReflection(exhaustDesc, exhaustStages);
+        exhaustDesc.depthTest = true;
+        exhaustDesc.depthWrite = false;
+        exhaustDesc.blend = true;
+        exhaustDesc.additiveBlend = true;
+        exhaustDesc.cullMode = rhi::CullMode::None;
+        exhaustDesc.descriptorSetLayouts = {m_sceneSetLayout.get()};
+        exhaustDesc.colorFormats = {
+            rhi::Format::R16G16B16A16Sfloat,
+            rhi::Format::R16G16B16A16Sfloat};
+        exhaustDesc.depthFormat = rhi::Format::D32Sfloat;
+        m_jetExhaustPipeline = device.CreatePipeline(exhaustDesc);
+    }
+
     rhi::PipelineDesc lightingPipelineDesc{};
     lightingPipelineDesc.vertexShader = m_lightingVertexShader.get();
     lightingPipelineDesc.fragmentShader = m_lightingFragmentShader.get();
@@ -5163,6 +6854,18 @@ bool DeferredRenderer::CreatePipelines(rhi::Device& device)
         sssBlurPipelineDesc.pushConstantSize = sizeof(SssBlurPushConstants);
         sssBlurPipelineDesc.pushConstantStages = rhi::ShaderStageMask::Compute;
         m_sssBlurPipeline = device.CreatePipeline(sssBlurPipelineDesc);
+    }
+
+    if (m_waterShader != nullptr)
+    {
+        const std::array<const rhi::Shader*, 1> waterStages{m_waterShader.get()};
+        m_waterSetLayout =
+            device.CreateDescriptorSetLayout(rhi::MergeShaderReflectionBindings(waterStages, 0));
+
+        rhi::PipelineDesc waterPipelineDesc{};
+        waterPipelineDesc.computeShader = m_waterShader.get();
+        waterPipelineDesc.descriptorSetLayouts = {m_waterSetLayout.get(), m_bindlessSetLayout.get()};
+        m_waterPipeline = device.CreatePipeline(waterPipelineDesc);
     }
 
     if (m_compositeShader != nullptr)
@@ -5380,6 +7083,11 @@ bool DeferredRenderer::CreateScene()
     ground.indexCount = static_cast<std::uint32_t>(std::size(kPlaneIndices));
     ground.firstIndex = 0;
     ground.pushConstants.model = glm::scale(glm::mat4{1.0f}, glm::vec3{m_groundPlaneExtent / 10.0f});
+    // The plane spans 20x20 world units at the default extent (see kPlaneVertices), so its local
+    // bounding sphere is the half diagonal.
+    ground.boundsCenter = glm::vec3{0.0f};
+    ground.boundsRadius = 14.15f;
+    ground.hasBounds = true;
     ground.pushConstants.baseColorFactor = glm::vec4{0.35f, 0.35f, 0.38f, 1.0f};
     ground.pushConstants.params = glm::vec4{0.9f, 0.0f, 0.0f, 0.0f};
     const std::uint32_t whiteIndex = m_whiteTexture->GetBindlessIndex();
@@ -5398,11 +7106,16 @@ bool DeferredRenderer::CreateScene()
     ground.sheen = glm::vec4{0.0f};
     ground.sheenTextureIndices = glm::uvec4{whiteIndex, whiteIndex, 0u, 0u};
     ground.sheenSamplerIndices = glm::uvec4{defaultSamplerIndex, defaultSamplerIndex, 0u, 0u};
+    ground.clearcoat = glm::vec4{0.0f};
+    ground.clearcoatTextureIndices = glm::uvec4{whiteIndex, whiteIndex, 0u, 0u};
+    ground.clearcoatSamplerIndices =
+        glm::uvec4{defaultSamplerIndex, defaultSamplerIndex, 0u, 0u};
+    ground.uvTransform = glm::uvec4{0xFFFFFFFFu, 0u, 0u, 0u};
     ground.emissive = glm::vec4{0.0f};
     ground.emissiveTextureIndices = glm::uvec4{whiteIndex, 0u, 0u, 0u};
     ground.emissiveSamplerIndices = glm::uvec4{defaultSamplerIndex, 0u, 0u, 0u};
-    ground.vertexBufferIndex = m_nextBindlessBuffer++;
-    ground.indexBufferIndex = m_nextBindlessBuffer++;
+    ground.vertexBufferIndex = AllocateBindlessBuffer();
+    ground.indexBufferIndex = AllocateBindlessBuffer();
     m_bindlessSet->BindStorageBuffer(2, *m_planeVertexBuffer, ground.vertexBufferIndex);
     m_bindlessSet->BindStorageBuffer(2, *m_planeIndexBuffer, ground.indexBufferIndex);
 
@@ -5439,6 +7152,9 @@ void DeferredRenderer::CreateLightingSets(rhi::Device& device)
     const std::uint32_t framesInFlight = device.GetFramesInFlight();
     m_lightingSets.clear();
     m_lightingSets.reserve(framesInFlight);
+    // The water sets bind the cloud shadow maps, cloud shadow uniforms and per-frame sun shadow
+    // mask textures, so a resource rebuild recreates them too.
+    m_waterSets.clear();
 
     for (std::uint32_t frame = 0; frame < framesInFlight; ++frame)
     {
@@ -5512,6 +7228,10 @@ void DeferredRenderer::CreateLightingSets(rhi::Device& device)
                 m_cloudShadowUniformBuffers[frame] != nullptr,
             "Cloud shadow uniforms must exist before creating the lighting sets");
         lightingSet->BindBuffer(27, *m_cloudShadowUniformBuffers[frame]);
+        MRE_ASSERT(
+            frame < m_waterUniformBuffers.size() && m_waterUniformBuffers[frame] != nullptr,
+            "Water uniforms must exist before creating the lighting sets");
+        lightingSet->BindBuffer(28, *m_waterUniformBuffers[frame]);
         m_lightingSets.push_back(std::move(lightingSet));
     }
 }
@@ -6338,6 +8058,13 @@ void DeferredRenderer::RecordRtShadowPass(rhi::CommandList& commandList, std::ui
             *m_rtSunShadowMasks[frameIndex][writeParity],
             0u);
     }
+    if (frameIndex < m_waterSets.size() && m_waterSets[frameIndex] != nullptr)
+    {
+        m_waterSets[frameIndex]->BindTexture(
+            13,
+            *m_rtSunShadowMasks[frameIndex][writeParity],
+            0u);
+    }
 }
 
 bool DeferredRenderer::IsProbeGiActive() const
@@ -6484,6 +8211,12 @@ void DeferredRenderer::CreateSssDescriptorSets()
         m_compositeSet->BindTexture(1, *m_sssSource, 0u);
         m_compositeSet->BindTexture(2, *m_sssBlurTargets[1], 0u);
         m_compositeSet->BindSampler(3, *m_sssSampler);
+        // Water layer; the composite push constant gates its coverage so an uninitialised texture
+        // (water disabled) is never sampled.
+        if (m_waterColor != nullptr)
+        {
+            m_compositeSet->BindTexture(4, *m_waterColor, 0u);
+        }
     }
 }
 
@@ -6570,6 +8303,282 @@ void DeferredRenderer::RecordSssPasses(rhi::CommandList& commandList, const Fram
 bool DeferredRenderer::IsSssActive() const
 {
     return m_sssSettings.enabled && m_hasSssMaterials && m_sssBlurPipeline != nullptr;
+}
+
+bool DeferredRenderer::CreateWaterResources(rhi::Device& device)
+{
+    m_waterColor.reset();
+    m_waterSampler.reset();
+    m_waterUniformBuffers.clear();
+    m_oceanHeightFoamBuffers.clear();
+    m_oceanSlopeBuffers.clear();
+    m_oceanSettingsValid = false;
+    m_waterSets.clear();
+
+    const std::uint32_t width = m_gbuffer.GetWidth();
+    const std::uint32_t height = m_gbuffer.GetHeight();
+    if (width == 0 || height == 0)
+    {
+        return false;
+    }
+
+    m_waterColor = device.CreateTexture(rhi::TextureDesc{
+        width,
+        height,
+        rhi::Format::R16G16B16A16Sfloat,
+        rhi::TextureUsage::Storage});
+    m_waterSampler = device.CreateSampler(rhi::SamplerDesc{});
+
+    const std::uint32_t framesInFlight = device.GetFramesInFlight();
+    m_waterUniformBuffers.reserve(framesInFlight);
+    m_oceanHeightFoamBuffers.reserve(framesInFlight);
+    m_oceanSlopeBuffers.reserve(framesInFlight);
+    const std::uint64_t oceanBytes =
+        static_cast<std::uint64_t>(OceanSimulation::kResolution) * OceanSimulation::kResolution *
+        sizeof(glm::vec2);
+    for (std::uint32_t frame = 0; frame < framesInFlight; ++frame)
+    {
+        m_waterUniformBuffers.push_back(
+            device.CreateBuffer(rhi::BufferDesc{sizeof(WaterUniform), rhi::BufferUsage::Uniform, true}));
+        m_oceanHeightFoamBuffers.push_back(
+            device.CreateBuffer(rhi::BufferDesc{oceanBytes, rhi::BufferUsage::Storage, true}));
+        m_oceanSlopeBuffers.push_back(
+            device.CreateBuffer(rhi::BufferDesc{oceanBytes, rhi::BufferUsage::Storage, true}));
+    }
+
+    if (m_waterColor == nullptr || m_waterSampler == nullptr ||
+        m_oceanHeightFoamBuffers.size() != framesInFlight ||
+        m_oceanSlopeBuffers.size() != framesInFlight)
+    {
+        MRE_CRITICAL("Failed to create the water surface resources");
+        return false;
+    }
+    for (std::uint32_t frame = 0; frame < framesInFlight; ++frame)
+    {
+        if (m_oceanHeightFoamBuffers[frame] == nullptr || m_oceanSlopeBuffers[frame] == nullptr)
+        {
+            MRE_CRITICAL("Failed to create the spectral ocean buffers");
+            return false;
+        }
+    }
+    return true;
+}
+
+// The water sets bind the lit HDR colour target, which only becomes shader readable after the
+// first lighting pass ends, so they are created lazily like the SSS sets.
+void DeferredRenderer::CreateWaterDescriptorSets()
+{
+    if (m_device == nullptr || m_waterPipeline == nullptr || m_waterSetLayout == nullptr ||
+        m_waterColor == nullptr || m_waterSampler == nullptr || m_waterHeightBuffer == nullptr)
+    {
+        return;
+    }
+    if (!m_waterSets.empty())
+    {
+        return;
+    }
+
+    const std::uint32_t framesInFlight = m_device->GetFramesInFlight();
+    m_waterSets.reserve(framesInFlight);
+    for (std::uint32_t frame = 0; frame < framesInFlight; ++frame)
+    {
+        if (frame >= m_uniformBuffers.size() || frame >= m_waterUniformBuffers.size() ||
+            m_uniformBuffers[frame] == nullptr || m_waterUniformBuffers[frame] == nullptr)
+        {
+            return;
+        }
+        std::unique_ptr<rhi::DescriptorSet> set = m_device->CreateDescriptorSet(*m_waterSetLayout);
+        set->BindBuffer(0, *m_uniformBuffers[frame]);
+        set->BindBuffer(1, *m_waterUniformBuffers[frame]);
+        set->BindTexture(2, *m_lightingColor, 0u);
+        set->BindSampler(3, *m_waterSampler);
+        set->BindTexture(4, m_gbuffer.GetDepth(), 0u);
+        set->BindStorageImage(5, *m_waterColor);
+        if (m_waterHeightBuffer != nullptr)
+        {
+            set->BindStorageBuffer(6, *m_waterHeightBuffer);
+        }
+        MRE_ASSERT(
+            frame < m_cloudShadowUniformBuffers.size() &&
+                m_cloudShadowUniformBuffers[frame] != nullptr,
+            "Cloud shadow uniforms must exist before creating the water sets");
+        set->BindBuffer(7, *m_shadowUniformBuffers[frame]);
+        set->BindTexture(8, *m_shadowMap, 0u);
+        set->BindSampler(9, *m_shadowSampler);
+        set->BindBuffer(10, *m_cloudShadowUniformBuffers[frame]);
+        const bool cloudShadowReady =
+            frame < m_cloudShadowMaps.size() && m_cloudShadowMaps[frame] != nullptr;
+        set->BindTexture(11, cloudShadowReady ? *m_cloudShadowMaps[frame] : *m_whiteTexture, 0u);
+        set->BindSampler(12, *m_cloudClampSampler);
+        const rhi::Texture* sunMask = CurrentRtSunShadowMask(frame);
+        set->BindTexture(13, sunMask != nullptr ? *sunMask : *m_whiteTexture, 0u);
+        MRE_ASSERT(
+            frame < m_oceanHeightFoamBuffers.size() && frame < m_oceanSlopeBuffers.size() &&
+                m_oceanHeightFoamBuffers[frame] != nullptr &&
+                m_oceanSlopeBuffers[frame] != nullptr,
+            "Spectral ocean buffers must exist before creating the water sets");
+        set->BindStorageBuffer(14, *m_oceanHeightFoamBuffers[frame]);
+        set->BindStorageBuffer(15, *m_oceanSlopeBuffers[frame]);
+        m_waterSets.push_back(std::move(set));
+    }
+}
+
+void DeferredRenderer::UpdateWaterUniform(std::uint32_t frameIndex)
+{
+    if (frameIndex >= m_waterUniformBuffers.size() || m_waterUniformBuffers[frameIndex] == nullptr)
+    {
+        return;
+    }
+
+    constexpr float kDegreesToRadians = 0.017453292519943295f;
+    float level = m_waterSettings.levelMeters;
+    glm::vec2 minXz{0.0f};
+    glm::vec2 maxXz{1.0f};
+    if (m_waterHeightfield.has_value())
+    {
+        level = TerrainWaterLevel(*m_waterHeightfield, m_waterSettings);
+        TerrainWaterBounds(*m_waterHeightfield, minXz, maxXz);
+    }
+
+    m_waterUniform.levelBounds =
+        glm::vec4{level, minXz.x, minXz.y, IsWaterActive() ? 1.0f : 0.0f};
+    m_waterUniform.footprintMax = glm::vec4{maxXz.x, maxXz.y, 0.0f, 0.0f};
+    m_waterUniform.absorption =
+        glm::vec4{m_waterSettings.absorptionColor, m_waterSettings.scatteringDensity};
+    m_waterUniform.scattering = glm::vec4{m_waterSettings.scatteringColor, 0.0f};
+    m_waterUniform.waves = glm::vec4{
+        m_waterSettings.windDirectionDegrees * kDegreesToRadians,
+        m_waterSettings.waveScale,
+        m_waterSettings.waveAmplitude,
+        m_waterSettings.waveChoppiness};
+    m_waterUniform.waves2 = glm::vec4{
+        m_waterSettings.detailNormalStrength,
+        m_waterSettings.windSpeed,
+        m_waterTimeSeconds,
+        0.0f};
+    m_waterUniform.fresnelRefraction = glm::vec4{
+        m_waterSettings.roughness,
+        m_waterSettings.reflectionStrength,
+        m_waterSettings.refractionStrength,
+        m_waterSettings.ior};
+    m_waterUniform.foam = glm::vec4{
+        m_waterSettings.foamThresholdMeters,
+        m_waterSettings.foamIntensity,
+        m_waterSettings.foamEnabled ? 1.0f : 0.0f,
+        0.0f};
+    m_waterUniform.caustics = glm::vec4{
+        m_waterSettings.causticsEnabled ? 1.0f : 0.0f,
+        m_waterSettings.causticStrength,
+        m_waterSettings.causticScale,
+        m_waterSettings.causticSpeed};
+    m_waterUniform.debug = glm::vec4{static_cast<float>(m_waterSettings.debugView), 0.0f, 0.0f, 0.0f};
+    if (m_waterHeightfield.has_value())
+    {
+        const TerrainSettings& terrain = m_waterHeightfield->settings;
+        m_waterUniform.terrainParams = glm::vec4{
+            terrain.sizeMeters,
+            terrain.sizeMeters * 0.5f,
+            static_cast<float>(m_waterHeightfield->resolution),
+            0.0f};
+    }
+    else
+    {
+        m_waterUniform.terrainParams = glm::vec4{0.0f};
+    }
+    m_waterUniform.shadingParams = glm::vec4{
+        std::clamp(m_waterSettings.surfaceOpacity, 0.0f, 1.0f),
+        std::max(m_waterSettings.underwaterFogDensity, 0.0f),
+        0.0f,
+        0.0f};
+
+    // Spectral FFT ocean: derive the patch size from the wind-driven dominant wavelength so the
+    // 128^2 grid resolves the wind sea, then tile the patch over the water in the shader.
+    m_waterUniform.oceanParams = glm::vec4{0.0f};
+    if (m_waterSettings.spectralWavesEnabled && IsWaterActive())
+    {
+        const float windSpeed = std::clamp(m_waterSettings.windSpeed, 0.5f, 30.0f);
+        const float dominantWavelength = std::clamp(0.906f * windSpeed * windSpeed, 2.0f, 80.0f);
+        OceanSettings oceanSettings{};
+        oceanSettings.windSpeedMetersPerSecond = windSpeed;
+        oceanSettings.windDirectionRadians =
+            m_waterSettings.windDirectionDegrees * kDegreesToRadians;
+        oceanSettings.amplitudeScale = m_waterSettings.waveAmplitude;
+        oceanSettings.choppiness =
+            std::clamp(0.35f + 1.25f * m_waterSettings.waveChoppiness, 0.0f, 1.8f);
+        oceanSettings.patchSizeMeters = std::clamp(dominantWavelength * 8.0f, 32.0f, 512.0f);
+        oceanSettings.resolution = OceanSimulation::kResolution;
+        oceanSettings.seed = 0x9E3779B9u;
+        oceanSettings.swellAmplitude = m_waterSettings.waveAmplitude * 0.34f;
+        oceanSettings.swellWavelengthMeters = std::clamp(dominantWavelength * 2.0f, 6.0f, 160.0f);
+
+        const bool settingsChanged =
+            !m_oceanSettingsValid ||
+            m_oceanSettings.windSpeedMetersPerSecond != oceanSettings.windSpeedMetersPerSecond ||
+            m_oceanSettings.windDirectionRadians != oceanSettings.windDirectionRadians ||
+            m_oceanSettings.amplitudeScale != oceanSettings.amplitudeScale ||
+            m_oceanSettings.choppiness != oceanSettings.choppiness ||
+            m_oceanSettings.patchSizeMeters != oceanSettings.patchSizeMeters ||
+            m_oceanSettings.resolution != oceanSettings.resolution ||
+            m_oceanSettings.seed != oceanSettings.seed ||
+            m_oceanSettings.swellAmplitude != oceanSettings.swellAmplitude ||
+            m_oceanSettings.swellWavelengthMeters != oceanSettings.swellWavelengthMeters;
+        if (settingsChanged)
+        {
+            m_oceanSimulation.Initialize(oceanSettings);
+            m_oceanSettings = oceanSettings;
+            m_oceanSettingsValid = true;
+        }
+        m_oceanSimulation.Update(m_waterTimeSeconds, m_oceanFrameData);
+
+        const std::size_t texels = m_oceanFrameData.heights.size();
+        m_oceanHeightFoamData.resize(texels);
+        m_oceanSlopeData.resize(texels);
+        for (std::size_t index = 0; index < texels; ++index)
+        {
+            m_oceanHeightFoamData[index] =
+                glm::vec2{m_oceanFrameData.heights[index], m_oceanFrameData.foam[index]};
+            m_oceanSlopeData[index] =
+                glm::vec2{m_oceanFrameData.slopesX[index], m_oceanFrameData.slopesZ[index]};
+        }
+        if (frameIndex < m_oceanHeightFoamBuffers.size() &&
+            frameIndex < m_oceanSlopeBuffers.size() &&
+            m_oceanHeightFoamBuffers[frameIndex] != nullptr &&
+            m_oceanSlopeBuffers[frameIndex] != nullptr)
+        {
+            const std::uint64_t bytes = texels * sizeof(glm::vec2);
+            m_oceanHeightFoamBuffers[frameIndex]->Write(m_oceanHeightFoamData.data(), bytes);
+            m_oceanSlopeBuffers[frameIndex]->Write(m_oceanSlopeData.data(), bytes);
+        }
+        m_waterUniform.oceanParams = glm::vec4{
+            oceanSettings.patchSizeMeters,
+            oceanSettings.patchSizeMeters * 0.5f,
+            static_cast<float>(oceanSettings.resolution),
+            1.0f};
+        // Cox-Munk style slope variance drives BRDF roughness / specular anti-aliasing.
+        m_waterUniform.shadingParams.z = m_oceanFrameData.meanSquaredSlope;
+    }
+
+    m_waterUniformBuffers[frameIndex]->Write(&m_waterUniform, sizeof(WaterUniform));
+}
+
+void DeferredRenderer::RecordWaterPass(rhi::CommandList& commandList, std::uint32_t frameIndex)
+{
+    if (!IsWaterActive() || m_waterPipeline == nullptr || frameIndex >= m_waterSets.size() ||
+        m_waterSets[frameIndex] == nullptr)
+    {
+        return;
+    }
+
+    commandList.BeginGpuZone("Water");
+    commandList.BindPipeline(*m_waterPipeline);
+    commandList.BindDescriptorSet(0, *m_waterSets[frameIndex]);
+    commandList.BindDescriptorSet(1, *m_bindlessSet);
+    commandList.Dispatch(
+        (m_gbuffer.GetWidth() + 7u) / 8u,
+        (m_gbuffer.GetHeight() + 7u) / 8u,
+        1);
+    commandList.ShaderMemoryBarrier(rhi::ShaderStageMask::Compute, rhi::ShaderStageMask::Fragment);
+    commandList.EndGpuZone();
 }
 
 bool DeferredRenderer::IsPerPixelGiActive() const
@@ -6811,6 +8820,15 @@ void DeferredRenderer::RecordReflectionPasses(rhi::CommandList& commandList, std
     gi.reflectionValid = true;
 
     commandList.EndGpuZone();
+}
+
+std::uint32_t DeferredRenderer::AllocateBindlessBuffer()
+{
+    MRE_ASSERT(
+        m_nextBindlessBuffer < rhi::kMaxBindlessBuffers,
+        "Bindless storage buffer limit of {} reached",
+        rhi::kMaxBindlessBuffers);
+    return m_nextBindlessBuffer++;
 }
 
 std::uint32_t DeferredRenderer::GetSamplerIndex(rhi::AddressMode addressModeU, rhi::AddressMode addressModeV)

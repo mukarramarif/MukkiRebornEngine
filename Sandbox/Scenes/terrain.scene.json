@@ -6,6 +6,27 @@
     "stepHz": 60.0,
     "subSteps": 4
   },
+  "clouds": {
+    "enabled": true,
+    "coverage": 0.42,
+    "cloudType": 0.33,
+    "density": 0.022,
+    "detailStrength": 0.35,
+    "layerBottomKm": 1.6,
+    "layerTopKm": 3.6,
+    "altitudeVariationKm": 0.4,
+    "windSpeed": 20.0,
+    "windDirectionRadians": 0.7,
+    "curlStrength": 1.0,
+    "coverageVariation": 0.5,
+    "primarySteps": 64,
+    "lightSteps": 6,
+    "resolutionScale": 0.5,
+    "temporalBlend": 0.88,
+    "godRayIntensity": 0.35,
+    "shadowEnabled": true,
+    "shadowStrength": 0.8
+  },
   "terrain": {
     "enabled": true,
     "seed": 2026,
@@ -31,9 +52,43 @@
     "rockSlope": 0.42,
     "forestMoisture": 0.56,
     "collision": true,
-    "friction": 0.8
+    "friction": 0.8,
+    "lod": {
+      "enabled": true,
+      "chunkCells": 48,
+      "levels": 4,
+      "distanceMeters": 900.0,
+      "distanceScale": 2.2,
+      "rayTracingLod": 0
+    }
+  },
+  "water": {
+    "enabled": true,
+    "useTerrainWaterLevel": true,
+    "windDirectionDegrees": 30.0,
+    "windSpeed": 2.5,
+    "waveScale": 0.08,
+    "waveAmplitude": 0.4,
+    "foamThresholdMeters": 0.8,
+    "causticsEnabled": true
+  },
+  "decorations": {
+    "enabled": true,
+    "catalog": "../../../AssetLibrary/PCG/catalog.json",
+    "program": "../../../Sandbox/PCG/terrain.pcgg",
+    "seed": 2026,
+    "budgets": {
+      "maxRewrites": 200000,
+      "maxNodes": 1000000,
+      "maxInstances": 240000,
+      "maxAnchorsPerNode": 16384
+    }
   },
   "playerPlane": "Player Plane",
+  "audio": {
+    "enabled": true,
+    "masterVolumeDb": 0.0
+  },
   "objects": [
     {
       "name": "Player Plane",
@@ -57,7 +112,17 @@
         35.0,
         35.0,
         35.0
-      ]
+      ],
+      "audio": {
+        "clip": "../../../AssetLibrary/AudioPack/322178__ikbenraar__f16-fighter-jet-start-up.wav",
+        "loop": false,
+        "volumeDb": -6.0,
+        "pitch": 1.0,
+        "spatialized": true,
+        "minDistanceMeters": 5.0,
+        "maxDistanceMeters": 400.0,
+        "autoplay": false
+      }
     },
     {
       "name": "Crate 00",
