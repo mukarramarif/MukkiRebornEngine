@@ -97,6 +97,13 @@ function(mre_add_slang_shaders target)
     )
 endfunction()
 
+add_library(mukki_ecs STATIC
+    ECS/Entity.cpp
+)
+add_library(mukki::ecs ALIAS mukki_ecs)
+target_include_directories(mukki_ecs PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_features(mukki_ecs PUBLIC cxx_std_20)
+
 add_library(mukki_engine STATIC
     Application/Application.cpp
     Application/Camera.cpp
@@ -169,6 +176,7 @@ target_compile_definitions(mukki_engine PRIVATE
 target_link_libraries(mukki_engine PRIVATE nlohmann_json::nlohmann_json unofficial::spirv-reflect box3d::box3d meshoptimizer::meshoptimizer)
 target_link_libraries(mukki_engine
     PUBLIC
+        mukki::ecs
         Vulkan::Vulkan
         GPUOpen::VulkanMemoryAllocator
         glfw

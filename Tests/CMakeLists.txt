@@ -5,6 +5,7 @@ add_executable(mukki_tests
     test_camera.cpp
     test_cloud_noise.cpp
     test_cluster_grid.cpp
+    test_ecs.cpp
     test_engine.cpp
     test_environment.cpp
     test_gi_atrous_schedule.cpp
@@ -29,7 +30,14 @@ add_executable(mukki_tests
     test_vk_conversions.cpp
 )
 target_compile_definitions(mukki_tests PRIVATE MRE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/..")
-target_link_libraries(mukki_tests PRIVATE mukki::engine GTest::gtest_main)
+target_link_libraries(mukki_tests PRIVATE mukki::engine mukki::ecs GTest::gtest_main)
 
 include(GoogleTest)
 gtest_discover_tests(mukki_tests)
+
+add_test(
+    NAME layer_boundaries
+    COMMAND "${CMAKE_COMMAND}"
+        "-DMRE_SOURCE_DIR=${CMAKE_SOURCE_DIR}"
+        -P "${CMAKE_SOURCE_DIR}/Tools/CheckLayerBoundaries.cmake"
+)
