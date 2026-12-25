@@ -32,7 +32,7 @@ configure into `build/<preset>/vcpkg_installed`.
 Sample assets live in two submodules (about 1.7 GB and 12 MB, cloned shallow):
 
 ```sh
-git clone --recurse-submodules <repository-url>
+git clone --recurse-submodules git@github.com:mukarramarif/MukkiRebornEngine.git
 # or, in an existing checkout
 git submodule update --init --depth 1
 ```
