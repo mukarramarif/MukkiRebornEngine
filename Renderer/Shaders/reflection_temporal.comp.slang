@@ -98,7 +98,11 @@ void computeMain(uint3 dispatchThreadId : SV_DispatchThreadID)
 
     const float3 currentNoisy = Sanitize(gReflectionNoisy.Load(int3(halfPixel, 0)).rgb);
     const bool resetHistory = gGi.params5.w > 0.5;
-    if (resetHistory || depth <= 0.0 || depth >= 1.0 || !ValidateHistory(depth, normal, previousUv))
+    // The current-frame depth/normal test only catches disocclusions for (near) static pixels;
+    // moving pixels trust the motion vector and use the reduced count cap below.
+    const bool moving = length(motion) > 1.5;
+    if (resetHistory || depth <= 0.0 || depth >= 1.0 ||
+        (!moving && !ValidateHistory(depth, normal, previousUv)))
     {
         const float lum = Luminance(currentNoisy);
         gReflectionHistoryOut[halfPixel] = float4(currentNoisy, 1.0);
@@ -149,7 +153,8 @@ void computeMain(uint3 dispatchThreadId : SV_DispatchThreadID)
         return;
     }
 
-    const float count = clamp(momentsSample.z, 0.0, 64.0);
+    const float countCap = moving ? 16.0 : 64.0;
+    const float count = clamp(momentsSample.z, 0.0, countCap);
     const float alpha = clamp(max(1.0 / (count + 1.0), gGi.params2.x), 0.0, 1.0);
     const float3 clamped = clamp(historySample.rgb, minColor, maxColor);
     const float3 color = lerp(clamped, current, alpha);
@@ -159,5 +164,5 @@ void computeMain(uint3 dispatchThreadId : SV_DispatchThreadID)
     const float mean2 = lerp(momentsSample.y, lum * lum, alpha);
 
     gReflectionHistoryOut[halfPixel] = float4(Sanitize(color), 1.0);
-    gReflectionMomentsOut[halfPixel] = float4(mean, mean2, min(count + 1.0, 64.0), 0.0);
+    gReflectionMomentsOut[halfPixel] = float4(mean, mean2, min(count + 1.0, countCap), 0.0);
 }

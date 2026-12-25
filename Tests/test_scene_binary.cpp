@@ -21,6 +21,7 @@ mukki::SceneDescription MakeScene()
     box.modelPath = "Box/glTF/Box.gltf";
     box.position = glm::vec3{1.0f, 2.0f, 3.0f};
     box.rotation = glm::vec3{10.0f, 20.0f, 30.0f};
+    box.modelRotation = glm::vec3{0.0f, 90.0f, 0.0f};
     box.scale = glm::vec3{2.0f, 2.0f, 2.0f};
     box.physics.body = mukki::ScenePhysicsBody::Dynamic;
     box.physics.shape = mukki::ScenePhysicsShape::Capsule;
@@ -37,6 +38,11 @@ mukki::SceneDescription MakeScene()
     duck.name = "Duck";
     duck.modelPath = "Duck.gltf";
     duck.physics.body = mukki::ScenePhysicsBody::Static;
+    duck.animation.clip = "Walk";
+    duck.animation.autoplay = true;
+    duck.animation.loop = false;
+    duck.animation.speed = 1.5f;
+    duck.animation.startTime = 2.25f;
     scene.objects.push_back(duck);
 
     scene.physics.gravity = glm::vec3{0.0f, -3.7f, 0.0f};
@@ -53,7 +59,35 @@ mukki::SceneDescription MakeScene()
     scene.clouds.layerTopKm = 2.8f;
     scene.clouds.windSpeed = 25.0f;
     scene.clouds.temporalBlend = 0.85f;
+    scene.clouds.shadowEnabled = false;
+    scene.clouds.shadowStrength = 0.55f;
     scene.playerPlane = "Box";
+
+    scene.terrain.enabled = true;
+    scene.terrain.settings.seed = 123u;
+    scene.terrain.settings.resolution = 96u;
+    scene.terrain.settings.sizeMeters = 640.0f;
+    scene.terrain.settings.maxHeightMeters = 250.0f;
+    scene.terrain.settings.waterLevel = 0.06f;
+    scene.terrain.settings.hydraulicDropletDensity = 0.2f;
+    scene.terrain.settings.thermalIterations = 5u;
+    scene.terrain.collision = true;
+    scene.terrain.friction = 0.65f;
+    scene.terrain.settings.lod.enabled = true;
+    scene.terrain.settings.lod.chunkCells = 32u;
+    scene.terrain.settings.lod.lodCount = 3u;
+    scene.terrain.settings.lod.distanceMeters = 450.0f;
+    scene.terrain.settings.lod.distanceScale = 2.5f;
+    scene.terrain.settings.lod.skirtDepthMeters = 14.0f;
+    scene.terrain.settings.lod.rayTracingLod = 2u;
+
+    scene.decorations.enabled = true;
+    scene.decorations.catalogPath = std::filesystem::path{"catalog/pcg.json"};
+    scene.decorations.programPath = std::filesystem::path{"pcg/terrain.pcgg"};
+    scene.decorations.programSource = "rule Grass : patch { match { host: patch } replace { x: skip() } }";
+    scene.decorations.seed = 424242ull;
+    scene.decorations.budgets.maxInstances = 12345u;
+    scene.decorations.budgets.maxAnchorsPerNode = 4096u;
 
     mukki::SceneProbe probe{};
     probe.name = "Probe";
@@ -103,6 +137,8 @@ TEST(SceneBinary, RoundTrips)
     EXPECT_EQ(decoded.objects[0].modelPath, scene.objects[0].modelPath);
     EXPECT_FLOAT_EQ(decoded.objects[0].position.y, scene.objects[0].position.y);
     EXPECT_FLOAT_EQ(decoded.objects[0].rotation.z, scene.objects[0].rotation.z);
+    EXPECT_FLOAT_EQ(decoded.objects[0].modelRotation.y, scene.objects[0].modelRotation.y);
+    EXPECT_FLOAT_EQ(decoded.objects[1].modelRotation.y, 0.0f);
     EXPECT_FLOAT_EQ(decoded.objects[0].scale.x, scene.objects[0].scale.x);
     EXPECT_EQ(decoded.objects[0].physics.body, mukki::ScenePhysicsBody::Dynamic);
     EXPECT_EQ(decoded.objects[0].physics.shape, mukki::ScenePhysicsShape::Capsule);
@@ -113,6 +149,12 @@ TEST(SceneBinary, RoundTrips)
     EXPECT_FLOAT_EQ(decoded.objects[0].physics.friction, scene.objects[0].physics.friction);
     EXPECT_FLOAT_EQ(decoded.objects[0].physics.restitution, scene.objects[0].physics.restitution);
     EXPECT_EQ(decoded.objects[1].physics.body, mukki::ScenePhysicsBody::Static);
+    EXPECT_TRUE(decoded.objects[0].animation.clip.empty());
+    EXPECT_EQ(decoded.objects[1].animation.clip, "Walk");
+    EXPECT_TRUE(decoded.objects[1].animation.autoplay);
+    EXPECT_FALSE(decoded.objects[1].animation.loop);
+    EXPECT_FLOAT_EQ(decoded.objects[1].animation.speed, 1.5f);
+    EXPECT_FLOAT_EQ(decoded.objects[1].animation.startTime, 2.25f);
     EXPECT_FLOAT_EQ(decoded.physics.gravity.y, scene.physics.gravity.y);
     EXPECT_FLOAT_EQ(decoded.physics.stepHz, scene.physics.stepHz);
     EXPECT_EQ(decoded.physics.subSteps, scene.physics.subSteps);
@@ -128,7 +170,50 @@ TEST(SceneBinary, RoundTrips)
     EXPECT_FLOAT_EQ(decoded.clouds.layerTopKm, scene.clouds.layerTopKm);
     EXPECT_FLOAT_EQ(decoded.clouds.windSpeed, scene.clouds.windSpeed);
     EXPECT_FLOAT_EQ(decoded.clouds.temporalBlend, scene.clouds.temporalBlend);
+    EXPECT_EQ(decoded.clouds.shadowEnabled, scene.clouds.shadowEnabled);
+    EXPECT_FLOAT_EQ(decoded.clouds.shadowStrength, scene.clouds.shadowStrength);
     EXPECT_EQ(decoded.playerPlane, "Box");
+
+    EXPECT_TRUE(decoded.terrain.enabled);
+    EXPECT_EQ(decoded.terrain.settings.seed, scene.terrain.settings.seed);
+    EXPECT_EQ(decoded.terrain.settings.resolution, scene.terrain.settings.resolution);
+    EXPECT_FLOAT_EQ(decoded.terrain.settings.sizeMeters, scene.terrain.settings.sizeMeters);
+    EXPECT_FLOAT_EQ(
+        decoded.terrain.settings.maxHeightMeters,
+        scene.terrain.settings.maxHeightMeters);
+    EXPECT_FLOAT_EQ(decoded.terrain.settings.waterLevel, scene.terrain.settings.waterLevel);
+    EXPECT_FLOAT_EQ(
+        decoded.terrain.settings.hydraulicDropletDensity,
+        scene.terrain.settings.hydraulicDropletDensity);
+    EXPECT_EQ(decoded.terrain.settings.thermalIterations, scene.terrain.settings.thermalIterations);
+    EXPECT_EQ(decoded.terrain.collision, scene.terrain.collision);
+    EXPECT_FLOAT_EQ(decoded.terrain.friction, scene.terrain.friction);
+    EXPECT_TRUE(decoded.terrain.settings.lod.enabled);
+    EXPECT_EQ(decoded.terrain.settings.lod.chunkCells, scene.terrain.settings.lod.chunkCells);
+    EXPECT_EQ(decoded.terrain.settings.lod.lodCount, scene.terrain.settings.lod.lodCount);
+    EXPECT_FLOAT_EQ(
+        decoded.terrain.settings.lod.distanceMeters,
+        scene.terrain.settings.lod.distanceMeters);
+    EXPECT_FLOAT_EQ(
+        decoded.terrain.settings.lod.distanceScale,
+        scene.terrain.settings.lod.distanceScale);
+    EXPECT_FLOAT_EQ(
+        decoded.terrain.settings.lod.skirtDepthMeters,
+        scene.terrain.settings.lod.skirtDepthMeters);
+    EXPECT_EQ(
+        decoded.terrain.settings.lod.rayTracingLod,
+        scene.terrain.settings.lod.rayTracingLod);
+
+    EXPECT_TRUE(decoded.decorations.enabled);
+    EXPECT_EQ(decoded.decorations.catalogPath, scene.decorations.catalogPath);
+    EXPECT_EQ(decoded.decorations.programSource, scene.decorations.programSource);
+    EXPECT_EQ(decoded.decorations.seed, scene.decorations.seed);
+    EXPECT_EQ(
+        decoded.decorations.budgets.maxInstances,
+        scene.decorations.budgets.maxInstances);
+    EXPECT_EQ(
+        decoded.decorations.budgets.maxAnchorsPerNode,
+        scene.decorations.budgets.maxAnchorsPerNode);
 
     ASSERT_EQ(decoded.probes.size(), scene.probes.size());
     EXPECT_EQ(decoded.probes[0].name, scene.probes[0].name);
@@ -236,12 +321,19 @@ TEST(SceneBinary, DecodesLegacyVersionFourWithoutPhysics)
     ASSERT_EQ(decoded.objects.size(), 1u);
     EXPECT_EQ(decoded.objects[0].name, "LegacyBox");
     EXPECT_EQ(decoded.objects[0].physics.body, mukki::ScenePhysicsBody::None);
+    EXPECT_FLOAT_EQ(decoded.objects[0].modelRotation.y, 0.0f);
     EXPECT_FLOAT_EQ(decoded.physics.gravity.y, -9.81f);
     EXPECT_FLOAT_EQ(decoded.physics.stepHz, 60.0f);
     EXPECT_EQ(decoded.physics.subSteps, 4u);
     EXPECT_FALSE(decoded.hasEnvironment);
     EXPECT_FALSE(decoded.hasClouds);
+    EXPECT_TRUE(decoded.clouds.shadowEnabled);
+    EXPECT_FLOAT_EQ(decoded.clouds.shadowStrength, 0.9f);
+    EXPECT_FALSE(decoded.terrain.enabled);
+    EXPECT_TRUE(decoded.terrain.settings.lod.enabled);
+    EXPECT_EQ(decoded.terrain.settings.lod.lodCount, mukki::TerrainLodSettings{}.lodCount);
     EXPECT_TRUE(decoded.playerPlane.empty());
+    EXPECT_FALSE(decoded.decorations.enabled);
 }
 
 TEST(SceneBinary, DecodesLegacyVersionFiveWithoutSceneSettings)
@@ -285,6 +377,24 @@ TEST(SceneBinary, DecodesLegacyVersionFiveWithoutSceneSettings)
     EXPECT_EQ(decoded.physics.subSteps, 3u);
     EXPECT_FALSE(decoded.hasEnvironment);
     EXPECT_FALSE(decoded.hasClouds);
+}
+
+TEST(SceneBinary, RoundTripsLargeDecorationProgram)
+{
+    // The embedded PCG grammar grows with the vegetation rules; it must round-trip past the old 4
+    // KiB string cap.
+    mukki::SceneDescription scene = MakeScene();
+    scene.decorations.programSource.reserve(9000u);
+    while (scene.decorations.programSource.size() < 8192u)
+    {
+        scene.decorations.programSource += "// vegetation rule padding line\n";
+    }
+
+    const std::vector<std::byte> data = mukki::SceneBinary::Encode(scene);
+    mukki::SceneDescription decoded{};
+    std::string error{};
+    ASSERT_TRUE(mukki::SceneBinary::Decode(data, decoded, error)) << error;
+    EXPECT_EQ(decoded.decorations.programSource, scene.decorations.programSource);
 }
 
 TEST(SceneBinary, WriteAndReadFile)

@@ -1,0 +1,7 @@
+Model Information:
+* title:	Quiver Tree 02
+* source:	https://polyhaven.com/a/quiver_tree_02
+* author:	Poly Haven contributors
+
+Model License:
+* license type:	CC0 1.0 Universal (public domain)

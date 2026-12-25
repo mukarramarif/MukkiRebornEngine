@@ -11,7 +11,9 @@ namespace mukki
 namespace
 {
 
-constexpr std::uint32_t kMaxStringLength = 4096;
+// Strings cover paths, names and the embedded PCG decoration program source, which grows with
+// the vegetation grammar (well past the old 4 KiB cap).
+constexpr std::uint32_t kMaxStringLength = 65536;
 constexpr std::uint32_t kMaxObjectCount = 100000;
 constexpr std::uint32_t kMaxLightCount = 65536;
 constexpr std::uint32_t kMaxProbeCount = 65536;
@@ -22,6 +24,14 @@ public:
     void U32(std::uint32_t value)
     {
         for (std::uint32_t byte = 0; byte < 4; ++byte)
+        {
+            m_data.push_back(static_cast<std::byte>((value >> (byte * 8)) & 0xFFu));
+        }
+    }
+
+    void U64(std::uint64_t value)
+    {
+        for (std::uint32_t byte = 0; byte < 8; ++byte)
         {
             m_data.push_back(static_cast<std::byte>((value >> (byte * 8)) & 0xFFu));
         }
@@ -79,6 +89,24 @@ public:
         return true;
     }
 
+    bool U64(std::uint64_t& out)
+    {
+        if (!m_ok || m_offset + 8 > m_data.size())
+        {
+            m_ok = false;
+            return false;
+        }
+
+        out = 0;
+        for (std::uint32_t byte = 0; byte < 8; ++byte)
+        {
+            const std::uint64_t value = std::to_integer<std::uint8_t>(m_data[m_offset + byte]);
+            out |= value << (byte * 8);
+        }
+        m_offset += 8;
+        return true;
+    }
+
     bool F32(float& out)
     {
         std::uint32_t bits = 0;
@@ -119,6 +147,44 @@ private:
     bool m_ok = true;
 };
 
+bool ReadTerrainSettings(Reader& reader, TerrainSettings& settings, std::string& error)
+{
+    std::uint32_t hydraulicErosion = 1;
+    std::uint32_t thermalErosion = 1;
+    if (!reader.U32(settings.seed) || !reader.U32(settings.resolution) ||
+        !reader.F32(settings.sizeMeters) || !reader.F32(settings.maxHeightMeters) ||
+        !reader.F32(settings.continentFrequency) || !reader.F32(settings.mountainFrequency) ||
+        !reader.U32(settings.octaves) || !reader.F32(settings.lacunarity) ||
+        !reader.F32(settings.persistence) || !reader.F32(settings.ridgeSharpness) ||
+        !reader.F32(settings.mountainCoverage) || !reader.F32(settings.domainWarp) ||
+        !reader.U32(hydraulicErosion) || !reader.F32(settings.hydraulicDropletDensity) ||
+        !reader.U32(settings.hydraulicLifetime) || !reader.U32(settings.hydraulicBrushRadius) ||
+        !reader.F32(settings.hydraulicInertia) || !reader.F32(settings.hydraulicCapacity) ||
+        !reader.F32(settings.hydraulicMinCapacity) || !reader.F32(settings.hydraulicErodeSpeed) ||
+        !reader.F32(settings.hydraulicDepositSpeed) ||
+        !reader.F32(settings.hydraulicEvaporateSpeed) || !reader.F32(settings.hydraulicGravity) ||
+        !reader.U32(thermalErosion) || !reader.U32(settings.thermalIterations) ||
+        !reader.F32(settings.thermalTalusAngleDegrees) || !reader.F32(settings.thermalRate) ||
+        !reader.F32(settings.waterLevel) || !reader.F32(settings.beachBand) ||
+        !reader.F32(settings.snowLine) || !reader.F32(settings.treeLine) ||
+        !reader.F32(settings.rockSlope) || !reader.F32(settings.forestMoisture))
+    {
+        error = "scene binary is truncated while reading the terrain settings";
+        return false;
+    }
+
+    settings.hydraulicErosion = hydraulicErosion != 0;
+    settings.thermalErosion = thermalErosion != 0;
+    if (settings.resolution < kMinTerrainResolution ||
+        settings.resolution > kMaxTerrainResolution || settings.sizeMeters <= 0.0f ||
+        settings.maxHeightMeters <= 0.0f)
+    {
+        error = "scene binary contains invalid terrain settings";
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 std::vector<std::byte> SceneBinary::Encode(const SceneDescription& scene)
@@ -136,6 +202,7 @@ std::vector<std::byte> SceneBinary::Encode(const SceneDescription& scene)
         writer.String(object.modelPath);
         writer.Vec3(object.position);
         writer.Vec3(object.rotation);
+        writer.Vec3(object.modelRotation);
         writer.Vec3(object.scale);
         writer.U32(static_cast<std::uint32_t>(object.physics.body));
         writer.U32(static_cast<std::uint32_t>(object.physics.shape));
@@ -146,6 +213,19 @@ std::vector<std::byte> SceneBinary::Encode(const SceneDescription& scene)
         writer.F32(object.physics.density);
         writer.F32(object.physics.friction);
         writer.F32(object.physics.restitution);
+        writer.String(object.animation.clip);
+        writer.U32(object.animation.autoplay ? 1u : 0u);
+        writer.U32(object.animation.loop ? 1u : 0u);
+        writer.F32(object.animation.speed);
+        writer.F32(object.animation.startTime);
+        writer.String(object.audio.clip);
+        writer.U32(object.audio.loop ? 1u : 0u);
+        writer.F32(object.audio.volumeDb);
+        writer.F32(object.audio.pitch);
+        writer.U32(object.audio.spatialized ? 1u : 0u);
+        writer.F32(object.audio.minDistanceMeters);
+        writer.F32(object.audio.maxDistanceMeters);
+        writer.U32(object.audio.autoplay ? 1u : 0u);
     }
 
     writer.U32(static_cast<std::uint32_t>(scene.probes.size()));
@@ -205,6 +285,118 @@ std::vector<std::byte> SceneBinary::Encode(const SceneDescription& scene)
         writer.F32(clouds.resolutionScale);
         writer.F32(clouds.temporalBlend);
         writer.F32(clouds.godRayIntensity);
+        writer.U32(clouds.shadowEnabled ? 1u : 0u);
+        writer.F32(clouds.shadowStrength);
+    }
+
+    writer.U32(scene.terrain.enabled ? 1u : 0u);
+    if (scene.terrain.enabled)
+    {
+        const TerrainSettings& settings = scene.terrain.settings;
+        writer.U32(settings.seed);
+        writer.U32(settings.resolution);
+        writer.F32(settings.sizeMeters);
+        writer.F32(settings.maxHeightMeters);
+        writer.F32(settings.continentFrequency);
+        writer.F32(settings.mountainFrequency);
+        writer.U32(settings.octaves);
+        writer.F32(settings.lacunarity);
+        writer.F32(settings.persistence);
+        writer.F32(settings.ridgeSharpness);
+        writer.F32(settings.mountainCoverage);
+        writer.F32(settings.domainWarp);
+        writer.U32(settings.hydraulicErosion ? 1u : 0u);
+        writer.F32(settings.hydraulicDropletDensity);
+        writer.U32(settings.hydraulicLifetime);
+        writer.U32(settings.hydraulicBrushRadius);
+        writer.F32(settings.hydraulicInertia);
+        writer.F32(settings.hydraulicCapacity);
+        writer.F32(settings.hydraulicMinCapacity);
+        writer.F32(settings.hydraulicErodeSpeed);
+        writer.F32(settings.hydraulicDepositSpeed);
+        writer.F32(settings.hydraulicEvaporateSpeed);
+        writer.F32(settings.hydraulicGravity);
+        writer.U32(settings.thermalErosion ? 1u : 0u);
+        writer.U32(settings.thermalIterations);
+        writer.F32(settings.thermalTalusAngleDegrees);
+        writer.F32(settings.thermalRate);
+        writer.F32(settings.waterLevel);
+        writer.F32(settings.beachBand);
+        writer.F32(settings.snowLine);
+        writer.F32(settings.treeLine);
+        writer.F32(settings.rockSlope);
+        writer.F32(settings.forestMoisture);
+        writer.U32(scene.terrain.collision ? 1u : 0u);
+        writer.F32(scene.terrain.friction);
+
+        const TerrainLodSettings& lod = settings.lod;
+        writer.U32(lod.enabled ? 1u : 0u);
+        writer.U32(lod.chunkCells);
+        writer.U32(lod.lodCount);
+        writer.F32(lod.distanceMeters);
+        writer.F32(lod.distanceScale);
+        writer.F32(lod.skirtDepthMeters);
+        writer.U32(lod.rayTracingLod);
+    }
+
+    writer.U32(scene.decorations.enabled ? 1u : 0u);
+    if (scene.decorations.enabled)
+    {
+        const SceneDecorations& decorations = scene.decorations;
+        writer.String(PathToUtf8(decorations.catalogPath));
+        writer.String(decorations.programSource);
+        writer.U64(decorations.seed);
+        writer.U32(decorations.budgets.maxRewrites);
+        writer.U32(decorations.budgets.maxNodes);
+        writer.U32(decorations.budgets.maxInstances);
+        writer.U32(decorations.budgets.maxAnchorsPerNode);
+    }
+
+    writer.U32(scene.hasAudio ? 1u : 0u);
+    if (scene.hasAudio)
+    {
+        writer.U32(scene.audio.enabled ? 1u : 0u);
+        writer.F32(scene.audio.masterVolumeDb);
+        writer.String(scene.audio.music.clip);
+        writer.U32(scene.audio.music.loop ? 1u : 0u);
+        writer.F32(scene.audio.music.volumeDb);
+        writer.String(scene.audio.ambience.clip);
+        writer.U32(scene.audio.ambience.loop ? 1u : 0u);
+        writer.F32(scene.audio.ambience.volumeDb);
+    }
+
+    writer.U32(scene.water.settings.enabled ? 1u : 0u);
+    if (scene.water.settings.enabled)
+    {
+        const WaterSettings& water = scene.water.settings;
+        writer.U32(water.useTerrainWaterLevel ? 1u : 0u);
+        writer.F32(water.levelMeters);
+        writer.F32(water.surfaceOffsetMeters);
+        writer.Vec3(water.surfaceColor);
+        writer.Vec3(water.absorptionColor);
+        writer.Vec3(water.scatteringColor);
+        writer.F32(water.scatteringDensity);
+        writer.F32(water.windDirectionDegrees);
+        writer.F32(water.windSpeed);
+        writer.F32(water.waveScale);
+        writer.F32(water.waveAmplitude);
+        writer.F32(water.waveChoppiness);
+        writer.F32(water.detailNormalStrength);
+        writer.F32(water.roughness);
+        writer.F32(water.reflectionStrength);
+        writer.F32(water.refractionStrength);
+        writer.F32(water.ior);
+        writer.U32(water.foamEnabled ? 1u : 0u);
+        writer.F32(water.foamThresholdMeters);
+        writer.F32(water.foamIntensity);
+        writer.U32(water.causticsEnabled ? 1u : 0u);
+        writer.F32(water.causticStrength);
+        writer.F32(water.causticScale);
+        writer.F32(water.causticSpeed);
+        writer.U32(water.debugView);
+        writer.F32(water.surfaceOpacity);
+        writer.F32(water.underwaterFogDensity);
+        writer.U32(water.spectralWavesEnabled ? 1u : 0u);
     }
 
     return writer.Take();
@@ -227,13 +419,25 @@ bool SceneBinary::Decode(std::span<const std::byte> data, SceneDescription& scen
         error = "scene binary has an invalid magic header";
         return false;
     }
-    if (version != kVersion && version != kLegacyVersion && version != 5u)
+    if (version != kVersion && version != kLegacyVersion && version != 5u && version != 6u &&
+        version != 7u && version != 8u && version != 9u && version != 10u && version != 11u &&
+        version != 12u && version != 13u && version != 14u && version != 15u)
     {
         error = "unsupported scene binary version " + std::to_string(version);
         return false;
     }
     const bool hasPhysics = version >= 5;
     const bool hasSceneSettings = version >= 6;
+    const bool hasAnimation = version >= 7;
+    const bool hasTerrain = version >= 8;
+    const bool hasModelRotation = version >= 9;
+    const bool hasCloudShadows = version >= 10;
+    const bool hasTerrainLod = version >= 11;
+    const bool hasDecorations = version >= 12;
+    const bool hasAudio = version >= 13;
+    const bool hasWater = version >= 14;
+    const bool hasWaterVolume = version >= 15;
+    const bool hasSpectralWaves = version >= 16;
 
     SceneDescription result{};
 
@@ -259,7 +463,17 @@ bool SceneBinary::Decode(std::span<const std::byte> data, SceneDescription& scen
     {
         SceneObject object{};
         if (!reader.String(object.name) || !reader.String(object.modelPath) ||
-            !reader.Vec3(object.position) || !reader.Vec3(object.rotation) || !reader.Vec3(object.scale))
+            !reader.Vec3(object.position) || !reader.Vec3(object.rotation))
+        {
+            error = "scene binary is truncated while reading objects";
+            return false;
+        }
+        if (hasModelRotation && !reader.Vec3(object.modelRotation))
+        {
+            error = "scene binary is truncated while reading the object model rotation";
+            return false;
+        }
+        if (!reader.Vec3(object.scale))
         {
             error = "scene binary is truncated while reading objects";
             return false;
@@ -286,6 +500,38 @@ bool SceneBinary::Decode(std::span<const std::byte> data, SceneDescription& scen
             }
             object.physics.body = static_cast<ScenePhysicsBody>(body);
             object.physics.shape = static_cast<ScenePhysicsShape>(shape);
+        }
+
+        if (hasAnimation)
+        {
+            std::uint32_t autoplay = 0;
+            std::uint32_t loop = 1;
+            if (!reader.String(object.animation.clip) || !reader.U32(autoplay) || !reader.U32(loop) ||
+                !reader.F32(object.animation.speed) || !reader.F32(object.animation.startTime))
+            {
+                error = "scene binary is truncated while reading object animation";
+                return false;
+            }
+            object.animation.autoplay = autoplay != 0;
+            object.animation.loop = loop != 0;
+        }
+
+        if (hasAudio)
+        {
+            std::uint32_t loop = 0;
+            std::uint32_t spatialized = 1;
+            std::uint32_t autoplay = 0;
+            if (!reader.String(object.audio.clip) || !reader.U32(loop) ||
+                !reader.F32(object.audio.volumeDb) || !reader.F32(object.audio.pitch) ||
+                !reader.U32(spatialized) || !reader.F32(object.audio.minDistanceMeters) ||
+                !reader.F32(object.audio.maxDistanceMeters) || !reader.U32(autoplay))
+            {
+                error = "scene binary is truncated while reading object audio";
+                return false;
+            }
+            object.audio.loop = loop != 0;
+            object.audio.spatialized = spatialized != 0;
+            object.audio.autoplay = autoplay != 0;
         }
 
         result.objects.push_back(std::move(object));
@@ -400,6 +646,203 @@ bool SceneBinary::Decode(std::span<const std::byte> data, SceneDescription& scen
                 return false;
             }
             clouds.enabled = enabled != 0;
+            if (hasCloudShadows)
+            {
+                std::uint32_t shadowEnabled = 1;
+                if (!reader.U32(shadowEnabled) || !reader.F32(clouds.shadowStrength))
+                {
+                    error = "scene binary is truncated while reading the cloud shadows";
+                    return false;
+                }
+                clouds.shadowEnabled = shadowEnabled != 0;
+            }
+        }
+    }
+
+    if (hasTerrain)
+    {
+        std::uint32_t hasTerrainBlock = 0;
+        if (!reader.U32(hasTerrainBlock))
+        {
+            error = "scene binary is truncated while reading the terrain block";
+            return false;
+        }
+        result.terrain.enabled = hasTerrainBlock != 0;
+        if (result.terrain.enabled)
+        {
+            if (!ReadTerrainSettings(reader, result.terrain.settings, error))
+            {
+                return false;
+            }
+            std::uint32_t collision = 1;
+            if (!reader.U32(collision) || !reader.F32(result.terrain.friction))
+            {
+                error = "scene binary is truncated while reading the terrain collision settings";
+                return false;
+            }
+            result.terrain.collision = collision != 0;
+            if (result.terrain.friction < 0.0f)
+            {
+                error = "scene binary contains an invalid terrain friction";
+                return false;
+            }
+            if (hasTerrainLod)
+            {
+                std::uint32_t lodEnabled = 1;
+                TerrainLodSettings& lod = result.terrain.settings.lod;
+                if (!reader.U32(lodEnabled) || !reader.U32(lod.chunkCells) ||
+                    !reader.U32(lod.lodCount) || !reader.F32(lod.distanceMeters) ||
+                    !reader.F32(lod.distanceScale) || !reader.F32(lod.skirtDepthMeters) ||
+                    !reader.U32(lod.rayTracingLod))
+                {
+                    error = "scene binary is truncated while reading the terrain LOD settings";
+                    return false;
+                }
+                lod.enabled = lodEnabled != 0;
+                if (lod.chunkCells < 8u || lod.chunkCells > kMaxTerrainResolution ||
+                    lod.lodCount < 1u || lod.lodCount > kMaxTerrainLods ||
+                    lod.distanceMeters <= 0.0f || lod.distanceScale < 1.01f ||
+                    lod.skirtDepthMeters < 0.0f || lod.rayTracingLod >= lod.lodCount)
+                {
+                    error = "scene binary contains invalid terrain LOD settings";
+                    return false;
+                }
+            }
+        }
+    }
+
+    if (hasDecorations)
+    {
+        std::uint32_t enabled = 0;
+        if (!reader.U32(enabled))
+        {
+            error = "scene binary is truncated while reading the decorations block";
+            return false;
+        }
+        result.decorations.enabled = enabled != 0;
+        if (result.decorations.enabled)
+        {
+            SceneDecorations& decorations = result.decorations;
+            std::string catalogPath{};
+            if (!reader.String(catalogPath) || !reader.String(decorations.programSource) ||
+                !reader.U64(decorations.seed) ||
+                !reader.U32(decorations.budgets.maxRewrites) ||
+                !reader.U32(decorations.budgets.maxNodes) ||
+                !reader.U32(decorations.budgets.maxInstances) ||
+                !reader.U32(decorations.budgets.maxAnchorsPerNode))
+            {
+                error = "scene binary is truncated while reading the decorations settings";
+                return false;
+            }
+            decorations.catalogPath = PathFromUtf8(catalogPath);
+            if (decorations.programSource.empty())
+            {
+                error = "scene binary decorations block has no embedded program source";
+                return false;
+            }
+            if (decorations.budgets.maxInstances == 0u)
+            {
+                error = "scene binary decorations block has an invalid instance budget";
+                return false;
+            }
+        }
+    }
+
+    if (hasAudio)
+    {
+        std::uint32_t hasAudioBlock = 0;
+        if (!reader.U32(hasAudioBlock))
+        {
+            error = "scene binary is truncated while reading the audio block";
+            return false;
+        }
+        result.hasAudio = hasAudioBlock != 0;
+        if (result.hasAudio)
+        {
+            std::uint32_t enabled = 1;
+            std::uint32_t musicLoop = 1;
+            std::uint32_t ambienceLoop = 1;
+            if (!reader.U32(enabled) || !reader.F32(result.audio.masterVolumeDb) ||
+                !reader.String(result.audio.music.clip) || !reader.U32(musicLoop) ||
+                !reader.F32(result.audio.music.volumeDb) ||
+                !reader.String(result.audio.ambience.clip) || !reader.U32(ambienceLoop) ||
+                !reader.F32(result.audio.ambience.volumeDb))
+            {
+                error = "scene binary is truncated while reading the audio settings";
+                return false;
+            }
+            result.audio.enabled = enabled != 0;
+            result.audio.music.loop = musicLoop != 0;
+            result.audio.ambience.loop = ambienceLoop != 0;
+        }
+    }
+
+    if (hasWater)
+    {
+        std::uint32_t hasWaterBlock = 0;
+        if (!reader.U32(hasWaterBlock))
+        {
+            error = "scene binary is truncated while reading the water block";
+            return false;
+        }
+        result.water.settings.enabled = hasWaterBlock != 0;
+        if (result.water.settings.enabled)
+        {
+            WaterSettings& water = result.water.settings;
+            std::uint32_t useTerrainWaterLevel = 1;
+            std::uint32_t foamEnabled = 1;
+            std::uint32_t causticsEnabled = 1;
+            if (!reader.U32(useTerrainWaterLevel) || !reader.F32(water.levelMeters) ||
+                !reader.F32(water.surfaceOffsetMeters) ||
+                !reader.Vec3(water.surfaceColor) || !reader.Vec3(water.absorptionColor) ||
+                !reader.Vec3(water.scatteringColor) || !reader.F32(water.scatteringDensity) ||
+                !reader.F32(water.windDirectionDegrees) || !reader.F32(water.windSpeed) ||
+                !reader.F32(water.waveScale) || !reader.F32(water.waveAmplitude) ||
+                !reader.F32(water.waveChoppiness) || !reader.F32(water.detailNormalStrength) ||
+                !reader.F32(water.roughness) || !reader.F32(water.reflectionStrength) ||
+                !reader.F32(water.refractionStrength) || !reader.F32(water.ior) ||
+                !reader.U32(foamEnabled) || !reader.F32(water.foamThresholdMeters) ||
+                !reader.F32(water.foamIntensity) || !reader.U32(causticsEnabled) ||
+                !reader.F32(water.causticStrength) || !reader.F32(water.causticScale) ||
+                !reader.F32(water.causticSpeed) || !reader.U32(water.debugView))
+            {
+                error = "scene binary is truncated while reading the water settings";
+                return false;
+            }
+            if (hasWaterVolume)
+            {
+                if (!reader.F32(water.surfaceOpacity) || !reader.F32(water.underwaterFogDensity))
+                {
+                    error = "scene binary is truncated while reading the water volume settings";
+                    return false;
+                }
+            }
+            if (hasSpectralWaves)
+            {
+                std::uint32_t spectralWaves = 1;
+                if (!reader.U32(spectralWaves))
+                {
+                    error = "scene binary is truncated while reading the spectral wave setting";
+                    return false;
+                }
+                water.spectralWavesEnabled = spectralWaves != 0;
+            }
+            water.useTerrainWaterLevel = useTerrainWaterLevel != 0;
+            water.foamEnabled = foamEnabled != 0;
+            water.causticsEnabled = causticsEnabled != 0;
+            if (water.roughness < 0.0f || water.roughness > 1.0f || water.ior < 1.0f ||
+                water.ior > 2.5f || water.waveScale <= 0.0f || water.waveAmplitude < 0.0f ||
+                water.surfaceOffsetMeters < 0.0f ||
+                water.windSpeed < 0.0f || water.foamThresholdMeters < 0.0f ||
+                water.foamIntensity < 0.0f || water.scatteringDensity < 0.0f ||
+                water.underwaterFogDensity < 0.0f || water.surfaceOpacity < 0.0f ||
+                water.surfaceOpacity > 1.0f || water.reflectionStrength < 0.0f ||
+                water.refractionStrength < 0.0f || water.causticStrength < 0.0f ||
+                water.causticScale <= 0.0f || water.causticSpeed < 0.0f)
+            {
+                error = "scene binary contains invalid water settings";
+                return false;
+            }
         }
     }
 

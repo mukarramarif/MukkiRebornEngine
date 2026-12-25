@@ -47,9 +47,9 @@ The current structure is a good renderer demo, but gameplay and engine ownership
   `UpdateSceneObjectTransform(objectIndex, transform)` and `GetSceneObjectFittedBounds(objectIndex)`.
   Object indices are therefore used as gameplay handles, and collision/physics collider fitting reads
   model bounds back from the renderer.
-- `SceneDescription` is a fixed renderer-oriented schema (`objects`, `lights`, `probes`, physics
-  block, `playerPlane` string). `SceneBinary` v6 serialises exactly that schema; there is no place
-  for game components.
+- `SceneDescription` is a fixed typed schema (`objects`, `lights`, `probes`, physics, animation,
+  terrain, decorations, audio and scene-setting blocks, plus `playerPlane`). `SceneBinary` v16
+  serialises exactly that schema; there is no place for game components.
 - `PhysicsWorld` is already independent (Box3D, single-threaded, internal fixed-step accumulator),
   but the sandbox manually copies transforms and body handles between it, the scene description and
   the renderer.
@@ -81,7 +81,7 @@ flowchart LR
     Extract --> Snapshot["RenderSnapshot<br/>instances · lights · probes · settings"]
     Snapshot --> Renderer["DeferredRenderer"]
 
-    Json["Scene JSON"] --> Compiler["mukki_scene_compiler"] --> Binary["MRES v7"] --> Loader["SceneLoader"]
+    Json["Scene JSON"] --> Compiler["mukki_scene_compiler"] --> Binary["MRES v17"] --> Loader["SceneLoader"]
     Loader --> World
     Loader --> EditWorld
 ```
@@ -189,7 +189,7 @@ module instead.
 | `mukki_runtime` | executable | thin entry point over `mukki_runtime_lib`; no `Editor/` sources and no linked game module |
 | `mukki_editor` | executable | editor shell, hierarchy/inspector, asset/scene browser, PIE, save/compile; no linked game module |
 | `mukki_game_flight` | loadable game module (shared) | fighter-template components/systems/minimal HUD, flight scene data, game tests |
-| `mukki_scene_compiler` | executable | JSON + component registry -> MRES v7; loads `--game` modules dynamically |
+| `mukki_scene_compiler` | executable | JSON + component registry -> MRES v17; loads `--game` modules dynamically |
 | `mukki_tests` / game tests | executable | engine/ECS tests plus per-game tests (game tests load or link the module separately) |
 
 `mukki_editor` and `mukki_runtime` must not appear in any target link interface of `mukki_game_*`,
@@ -357,15 +357,18 @@ Components declare whether they are persistent and which serializer version they
 serialises only persistent components; runtime-only data is rebuilt on load. Gameplay tuning values
 that the UI exposes (flight rates, throttle, etc.) live in persistent components.
 
-### 5.2 MRES v7
+### 5.2 MRES v17 (next available version)
 
 - Keep JSON as the authoring source and `MRES` as the runtime format.
-- Add MRES **v7**: version header, scene settings block, a component/name table, and per-entity
-  records containing scene-local ID plus typed component payloads with schema version and byte
-  length. Serialization goes through `ComponentRegistry`, not hard-coded `SceneDescription` fields.
-- Keep decoding v4, v5 and v6 through the existing `SceneDescription` adapter, which is then lowered
+- Add MRES **v17** (the next free version after main's v16): version header, scene settings block, a
+  component/name table, and per-entity records containing scene-local ID plus typed component
+  payloads with schema version and byte length. Serialization goes through `ComponentRegistry`, not
+  hard-coded `SceneDescription` fields. All existing fixed scene blocks (terrain, animation,
+  decorations, audio, water, ...) must remain represented; they become engine component/root data in
+  the typed schema rather than being dropped.
+- Keep decoding v4-v16 through the existing `SceneDescription` adapter, which is then lowered
   into engine components (`MeshRenderer`, `Light`, `GiProbe`, `RigidBody`, `LocalTransform`, ...).
-  All existing scene tests remain valid; new tests cover v7 round-trips and v4-v6 compatibility.
+  All existing scene tests remain valid; new tests cover v17 round-trips and v4-v16 compatibility.
 - JSON authoring keeps the current readable fields for engine components (objects with
   `model`, `position`, `physics`, lights, probes, environment/clouds). Game components are authored
   under the object's optional `components` block, e.g.
@@ -591,11 +594,11 @@ steady-state frames do not; conflicts fail fast in tests/debug.
 Deliverables:
 
 - Engine component types and registry serializers; `SceneLoader` builds a `World` from MRES.
-- MRES v7 encode/decode with component-table and entity records; v4-v6 adapter; JSON `components`
+- MRES v17 encode/decode with component-table and entity records; v4-v16 adapter; JSON `components`
   authoring; scene compiler `--game` support.
 - `ModelAssetInfo` bounds service; `PhysicsSystem`; `RenderExtractSystem` plus the
   `RendererSceneAdapter`.
-- Tests: component serialization round-trip, v4-v6 compatibility, unknown-component errors, scene
+- Tests: component serialization round-trip, v4-v16 compatibility, unknown-component errors, scene
   load into a world, physics body sync, render snapshot contents.
 
 Exit: existing demo/sss/bistro/sponza scenes load through the ECS path and render identically via the
@@ -676,7 +679,7 @@ performance work is justified by profiles, not added speculatively.
 ## 9. Validation
 
 - **Unit tests:** ECS lifecycle/storage/queries/commands, scheduler order/conflicts, registry and
-  serialization, scene v4-v7 compatibility, physics sync, render snapshot extraction, game-module
+  serialization, scene v4-v17 compatibility, physics sync, render snapshot extraction, game-module
   ABI/version rejection and missing-module/invalid-module errors. Engine tests stay in `Tests/`;
   flight parity and fighter-loop tests move to `Games/Flight/Tests/`.
 - **Fighter template tests:** flight parity vectors, AI steering/firing gates, weapon cooldown,
@@ -706,7 +709,7 @@ performance work is justified by profiles, not added speculatively.
 | Simulation authority | Accepted | ECS world is authoritative; renderer consumes `RenderSnapshot`; removes renderer indices and bounds queries from gameplay |
 | Component identity | Accepted | Namespaced names + 64-bit hash IDs in registry; works across host, dynamic game module, scene compiler and MRES without shared static state |
 | Structural changes during iteration | Accepted | Command buffer; direct ops asserted outside iteration; prevents cached query/column invalidation bugs |
-| Scene format | Accepted | Add MRES v7 typed components; keep reading v4-v6 and JSON authoring; backward compatibility with existing scenes/tests |
+| Scene format | Accepted | Add MRES v17 typed components; keep reading v4-v16 and JSON authoring; backward compatibility with existing scenes/tests |
 | Renderer migration | Accepted | Adapter first, `SyncScene(RenderSnapshot)` later; lets gameplay move to ECS before the renderer scene API is rewritten |
 | Physics step | Accepted | Keep `PhysicsWorld::Step` accumulator in `Update` for now; unifying the fixed-step scheduler is a separate refactor |
 | Multithreading | Accepted | Sequential systems first; parallel batches only after profiling; avoids debugging races before the access model is proven |

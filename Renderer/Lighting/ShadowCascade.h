@@ -43,8 +43,13 @@ struct ShadowSettings
     // Optional hardware ray traced sun shadows. When enabled the lighting pass resolves the sun
     // visibility from a traced mask instead of the cascaded shadow map.
     bool rtSunShadows = true;
-    std::uint32_t rtShadowSamples = 4;
+    // Per-frame cone samples. Penumbrae on kilometre-scale terrain are the temporal bottleneck, so
+    // the default traces a stratified 8-sample cone; the lighting pass also tent-filters the mask.
+    std::uint32_t rtShadowSamples = 8;
     float rtSunAngularRadiusDegrees = 0.5f;
+    // Accumulate the ray traced sun mask over frames (motion reprojected). Disabling shows the raw
+    // per-frame trace and is mainly useful for diagnostics.
+    bool rtShadowAccumulation = true;
     // When enabled, a point light's shadow map is only re-rendered when the light or the scene
     // geometry changed (moving lights still update every frame). When disabled, every point face
     // is re-rendered each frame.

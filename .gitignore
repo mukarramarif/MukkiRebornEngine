@@ -26,3 +26,4 @@ imgui.ini
 # OS
 Thumbs.db
 .DS_Store
+__cmake_systeminformation/

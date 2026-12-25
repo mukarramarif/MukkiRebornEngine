@@ -1,0 +1,16 @@
+{
+  "id": "namaqualand_cliff_02",
+  "name": "Namaqualand Cliff 02",
+  "categories": [
+    "nature",
+    "rocks"
+  ],
+  "semanticTags": {
+    "environment": [
+      "grassland biome",
+      "taiga biome",
+      "tundra biome"
+    ],
+    "maxSize": 22.0
+  }
+}

@@ -759,7 +759,7 @@ bool VkDevice::CreateDescriptorPool()
 {
     const std::array<vk::DescriptorPoolSize, 7> poolSizes{
         vk::DescriptorPoolSize{vk::DescriptorType::eUniformBuffer, 256},
-        vk::DescriptorPoolSize{vk::DescriptorType::eStorageBuffer, 2048},
+        vk::DescriptorPoolSize{vk::DescriptorType::eStorageBuffer, 16384},
         vk::DescriptorPoolSize{vk::DescriptorType::eCombinedImageSampler, 256},
         vk::DescriptorPoolSize{vk::DescriptorType::eSampledImage, rhi::kMaxBindlessTextures},
         vk::DescriptorPoolSize{vk::DescriptorType::eSampler, 64},

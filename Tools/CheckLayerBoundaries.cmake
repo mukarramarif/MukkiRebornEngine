@@ -61,7 +61,7 @@ mre_scan_layer("ECS"
 )
 
 # Engine libraries and tools must not depend on games, the editor or the runtime host layer.
-foreach(layer IN ITEMS Application Assets Core Physics Renderer Scene Utilities Tools)
+foreach(layer IN ITEMS Animation Audio Application Assets Core Physics PCG Renderer Scene Terrain Utilities Tools)
     mre_scan_layer("${layer}"
         "(^|/)games/"
         "(^|/)editor/"

@@ -20,4 +20,9 @@ void OnAssertFailed(const char* expression, std::string_view message, const std:
     std::abort();
 }
 
+void OnAssertFailed(const char* expression, const std::source_location& location)
+{
+    OnAssertFailed(expression, std::string_view{}, location);
+}
+
 } // namespace mukki

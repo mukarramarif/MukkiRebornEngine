@@ -1,0 +1,17 @@
+{
+  "name": "NewCornelBox",
+  "assetRoot": "../../AssetLibrary",
+  "physics": {
+    "gravity": [0.0, -9.81, 0.0],
+    "stepHz": 60.0,
+    "subSteps": 4},
+  "objects": [
+    {
+      "name": "CornelBox",
+      "model": "Cornell_Box_2026_Slatted_Pendant.gltf",
+      "position": [0.0, 0.0, 0.0],
+      "rotation": [0.0, 0.0, 0.0],
+      "scale": [1.0, 1.0, 1.0]
+    }
+  ]
+}

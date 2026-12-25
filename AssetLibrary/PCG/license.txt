@@ -1,0 +1,11 @@
+Model Information:
+* title:	Drevo
+* source:	https://sketchfab.com/3d-models/drevo-7a0f2d413b5846f591b40580f783c53c
+* author:	Peter Leban (https://sketchfab.com/Pjotruska)
+
+Model License:
+* license type:	CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+* requirements:	Author must be credited. Commercial use is allowed.
+
+If you use this 3D model in your project be sure to copy paste this credit wherever you share it:
+This work is based on "Drevo" (https://sketchfab.com/3d-models/drevo-7a0f2d413b5846f591b40580f783c53c) by Peter Leban (https://sketchfab.com/Pjotruska) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)

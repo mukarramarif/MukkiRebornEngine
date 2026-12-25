@@ -1,0 +1,169 @@
+{
+	"assetNamespace": "fab",
+	"listing":
+	{
+		"averageRating": 0,
+		"createdAt": "",
+		"description": "<p><strong>Texel density:</strong> 5578 px/m</p><p><strong>Physical size:</strong> 1.22m x 1.36m x 0.34m</p><p><strong>Mesh type:</strong> Open mesh</p><p><strong>Maps:</strong> Basecolor Fuzz Displacement<em>(high tier only)</em> Gloss Normal Cavity AO Specular Roughness Bump</p> <p><span>Create high-quality 3D experiences and worlds with Quixel Megascans. Browse thousands of photorealistic assets and environments, including materials, 3D assets, plants, decals, and more available </span><a target=\"_blank\" href=\"https://www.fab.com/sellers/Quixel\" rel=\"noopener noreferrer nofollow\"><span><u>here</u></span></a><span> on Fab.</span></p><p></p><p><span>For any questions or support regarding Quixel content, please get in touch </span><a target=\"_blank\" href=\"https://support.fab.com/s/?ProductOrigin=1PC\" rel=\"noopener noreferrer nofollow\"><span><u>here</u></span></a><span>.</span></p>",
+		"isAiForbidden": false,
+		"isAiGenerated": false,
+		"lastUpdatedAt": "",
+		"listingType": "3d-model",
+		"media": "https://media.fab.com/image_previews/gallery_images/b9b9899f-a7ee-47eb-afe5-91f0d5f2e101/76a5c122-7599-42bd-b045-7ff8bf572a61.jpeg",
+		"publishedAt": "2026-11-07T08:46:26.167135Z",
+		"reviewCount": 0,
+		"thumbnail": "https://media.fab.com/image_previews/gallery_images/6bb4f58e-53b9-464a-b706-692e97df9f29/aed4348e-9f0e-4b20-97bf-7b8d1f93879a.jpeg",
+		"title": "Mossy Mounds",
+		"uid": "c519643b-c8d3-4d77-b05d-2bcc7ef4c064",
+		"updatedAt": "",
+		"user":
+		{
+			"coverImageUrl": "https://cdn1.epicgames.com/fab/seller/o-cbf5bbfdb340d6a839b5520cb31328/cover/67dbdb8f.jpg",
+			"profileImageUrl": "https://cdn1.epicgames.com/fab/seller/o-cbf5bbfdb340d6a839b5520cb31328/profile/39e5dabd.png",
+			"sellerName": "Quixel Megascans",
+			"uid": "45ea3429-f62c-4f17-aa15-5bb9dfcd0079"
+		},
+		"tags": [
+			{
+				"name": "Mount",
+				"slug": "mount",
+				"uid": "0697b5f2-1c10-427e-992c-fe36243eeae4"
+			},
+			{
+				"name": "Nordic",
+				"slug": "nordic",
+				"uid": "25be7923-0d09-45bc-b656-adef3eb3180c"
+			},
+			{
+				"name": "Sweden",
+				"slug": "sweden",
+				"uid": "3f18bc1e-6019-4f3e-aec3-8fa4400abf16"
+			},
+			{
+				"name": "Mossy",
+				"slug": "mossy",
+				"uid": "4a5cbc12-00ad-42c8-b155-1b33654ad18d"
+			},
+			{
+				"name": "Moss",
+				"slug": "moss",
+				"uid": "78cc3090-9528-420a-9047-2ebe749633d2"
+			},
+			{
+				"name": "Embankment",
+				"slug": "embankment",
+				"uid": "a40e5dfe-3680-4339-b21a-3d0a187d0ee1"
+			},
+			{
+				"name": "Mound",
+				"slug": "mound",
+				"uid": "ae4de6c4-2907-4268-9dfb-34eac7a3ee75"
+			},
+			{
+				"name": "Soil",
+				"slug": "soil",
+				"uid": "b0843123-1234-4993-870e-5f9e5a0d6c93"
+			},
+			{
+				"name": "Clump",
+				"slug": "clump",
+				"uid": "b25be95d-5428-4472-bd7b-6c51ab3b2257"
+			},
+			{
+				"name": "Forest",
+				"slug": "forest",
+				"uid": "ce0abda8-968f-4046-967f-d7ff632d84a2"
+			}
+		],
+		"category":
+		{
+			"name": "Rocks & Stones",
+			"path": "nature-plants/rocks-stones",
+			"slug": "nature-plants--rocks-stones",
+			"uid": "6af99a0d-ca5b-4784-b0df-15a0a861c00a"
+		},
+		"assetFormats": [
+			{
+				"assetFormatType":
+				{
+					"name": "FBX",
+					"groupName": "3D Exchange Formats",
+					"code": "fbx",
+					"icon": "cube",
+					"extensions": [
+						"fbx"
+					]
+				}
+			},
+			{
+				"assetFormatType":
+				{
+					"name": "Converted Files",
+					"groupName": "",
+					"code": "converted-files",
+					"icon": "cube",
+					"extensions": [
+						"gltf",
+						"glb",
+						"usdz"
+					]
+				}
+			},
+			{
+				"assetFormatType":
+				{
+					"name": "ZBrush",
+					"groupName": "3D DCC Formats",
+					"code": "z-brush",
+					"icon": "zbrush",
+					"extensions": [
+						"zbp",
+						"ztl"
+					]
+				}
+			},
+			{
+				"assetFormatType":
+				{
+					"name": "Additional files",
+					"groupName": "Other Formats",
+					"code": "additional-files",
+					"icon": "file",
+					"extensions": [
+						"zip"
+					]
+				}
+			},
+			{
+				"assetFormatType":
+				{
+					"name": "GLTF",
+					"groupName": "3D Exchange Formats",
+					"code": "gltf",
+					"icon": "cube",
+					"extensions": [
+						"gltf"
+					]
+				}
+			}
+		],
+		"_PluginMetas":
+		{
+			"apiDataVersion": "0.0.1",
+			"entitlementUid": "",
+			"cacheSize": 0,
+			"downloaded": []
+		}
+	},
+	"target": "",
+	"quality": "mid",
+	"format": "gltf",
+	"fileId": "30a1391a-0c9b-4e4d-a6f4-2b07c074ee82",
+	"platformIncluded": "",
+	"distributionPointBaseUrls": [],
+	"distributionMethod": "",
+	"entitlementUid": "",
+	"invertedNormal": false,
+	"isConverted": false,
+	"isQuixel": true
+}

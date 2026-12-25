@@ -31,15 +31,38 @@ constexpr const char* kSceneText = R"({
     "windSpeed": 25.0,
     "windDirectionRadians": 0.7,
     "coverageVariation": 0.5,
-    "temporalBlend": 0.85
+    "temporalBlend": 0.85,
+    "shadows": false,
+    "shadowStrength": 0.6
   },
   "playerPlane": "Box",
+  "terrain": {
+    "enabled": true,
+    "seed": 99,
+    "resolution": 128,
+    "sizeMeters": 800.0,
+    "maxHeightMeters": 300.0,
+    "waterLevel": 0.05,
+    "collision": true,
+    "friction": 0.65
+  },
+  "decorations": {
+    "enabled": true,
+    "catalog": "pcg/catalog.json",
+    "program": "pcg/terrain.pcgg",
+    "seed": 777,
+    "budgets": {
+      "maxInstances": 12345,
+      "maxAnchorsPerNode": 4096
+    }
+  },
   "objects": [
     {
       "name": "Box",
       "model": "Box/glTF/Box.gltf",
       "position": [1.0, 2.0, 3.0],
       "rotation": [10.0, 20.0, 30.0],
+      "modelRotation": [0.0, 90.0, 0.0],
       "scale": [2.0, 2.0, 2.0],
       "physics": {
         "body": "dynamic",
@@ -48,6 +71,13 @@ constexpr const char* kSceneText = R"({
         "density": 400.0,
         "friction": 0.7,
         "restitution": 0.1
+      },
+      "animation": {
+        "clip": "Walk",
+        "autoplay": true,
+        "loop": false,
+        "speed": 1.5,
+        "startTime": 2.25
       }
     },
     {
@@ -122,6 +152,8 @@ TEST(SceneJson, ParsesObjectsAndLights)
     EXPECT_FLOAT_EQ(scene.objects[0].position.y, 2.0f);
     EXPECT_FLOAT_EQ(scene.objects[0].position.z, 3.0f);
     EXPECT_FLOAT_EQ(scene.objects[0].rotation.y, 20.0f);
+    EXPECT_FLOAT_EQ(scene.objects[0].modelRotation.y, 90.0f);
+    EXPECT_FLOAT_EQ(scene.objects[1].modelRotation.y, 0.0f);
     EXPECT_FLOAT_EQ(scene.objects[0].scale.x, 2.0f);
 
     EXPECT_EQ(scene.objects[1].name, "Object 1");
@@ -133,6 +165,14 @@ TEST(SceneJson, ParsesObjectsAndLights)
     EXPECT_FLOAT_EQ(scene.objects[0].physics.density, 400.0f);
     EXPECT_FLOAT_EQ(scene.objects[0].physics.friction, 0.7f);
     EXPECT_FLOAT_EQ(scene.objects[0].physics.restitution, 0.1f);
+    EXPECT_EQ(scene.objects[0].animation.clip, "Walk");
+    EXPECT_TRUE(scene.objects[0].animation.autoplay);
+    EXPECT_FALSE(scene.objects[0].animation.loop);
+    EXPECT_FLOAT_EQ(scene.objects[0].animation.speed, 1.5f);
+    EXPECT_FLOAT_EQ(scene.objects[0].animation.startTime, 2.25f);
+    EXPECT_TRUE(scene.objects[1].animation.clip.empty());
+    EXPECT_TRUE(scene.objects[1].animation.loop);
+    EXPECT_FLOAT_EQ(scene.objects[1].animation.speed, 1.0f);
     EXPECT_EQ(scene.objects[1].physics.body, mukki::ScenePhysicsBody::Static);
     EXPECT_EQ(scene.objects[1].physics.shape, mukki::ScenePhysicsShape::Sphere);
     EXPECT_FLOAT_EQ(scene.objects[1].physics.radius, 0.25f);
@@ -151,10 +191,31 @@ TEST(SceneJson, ParsesObjectsAndLights)
     EXPECT_FLOAT_EQ(scene.clouds.layerTopKm, 2.8f);
     EXPECT_FLOAT_EQ(scene.clouds.windSpeed, 25.0f);
     EXPECT_FLOAT_EQ(scene.clouds.temporalBlend, 0.85f);
+    EXPECT_FALSE(scene.clouds.shadowEnabled);
+    EXPECT_FLOAT_EQ(scene.clouds.shadowStrength, 0.6f);
     EXPECT_EQ(scene.clouds.primarySteps, 64u);
     EXPECT_EQ(scene.clouds.lightSteps, 6u);
 
     EXPECT_EQ(scene.playerPlane, "Box");
+
+    EXPECT_TRUE(scene.terrain.enabled);
+    EXPECT_EQ(scene.terrain.settings.seed, 99u);
+    EXPECT_EQ(scene.terrain.settings.resolution, 128u);
+    EXPECT_FLOAT_EQ(scene.terrain.settings.sizeMeters, 800.0f);
+    EXPECT_FLOAT_EQ(scene.terrain.settings.maxHeightMeters, 300.0f);
+    EXPECT_FLOAT_EQ(scene.terrain.settings.waterLevel, 0.05f);
+    EXPECT_TRUE(scene.terrain.collision);
+    EXPECT_FLOAT_EQ(scene.terrain.friction, 0.65f);
+
+    EXPECT_TRUE(scene.decorations.enabled);
+    EXPECT_EQ(scene.decorations.catalogPath, std::filesystem::path{"pcg/catalog.json"});
+    EXPECT_EQ(scene.decorations.programPath, std::filesystem::path{"pcg/terrain.pcgg"});
+    EXPECT_TRUE(scene.decorations.programSource.empty());
+    EXPECT_EQ(scene.decorations.seed, 777ull);
+    EXPECT_EQ(scene.decorations.budgets.maxInstances, 12345u);
+    EXPECT_EQ(scene.decorations.budgets.maxAnchorsPerNode, 4096u);
+    EXPECT_EQ(scene.decorations.budgets.maxRewrites, 200000u);
+    EXPECT_EQ(scene.decorations.budgets.maxNodes, 1000000u);
 
     ASSERT_EQ(scene.probes.size(), 2u);
     EXPECT_EQ(scene.probes[0].name, "Center");
@@ -203,6 +264,9 @@ TEST(SceneJson, RoundTripsThroughSerialization)
         EXPECT_EQ(reloaded.objects[index].modelPath, scene.objects[index].modelPath);
         EXPECT_FLOAT_EQ(reloaded.objects[index].position.x, scene.objects[index].position.x);
         EXPECT_FLOAT_EQ(reloaded.objects[index].rotation.z, scene.objects[index].rotation.z);
+        EXPECT_FLOAT_EQ(
+            reloaded.objects[index].modelRotation.z,
+            scene.objects[index].modelRotation.z);
         EXPECT_FLOAT_EQ(reloaded.objects[index].scale.z, scene.objects[index].scale.z);
         EXPECT_EQ(reloaded.objects[index].physics.body, scene.objects[index].physics.body);
         EXPECT_EQ(reloaded.objects[index].physics.shape, scene.objects[index].physics.shape);
@@ -215,6 +279,13 @@ TEST(SceneJson, RoundTripsThroughSerialization)
         EXPECT_FLOAT_EQ(
             reloaded.objects[index].physics.restitution,
             scene.objects[index].physics.restitution);
+        EXPECT_EQ(reloaded.objects[index].animation.clip, scene.objects[index].animation.clip);
+        EXPECT_EQ(reloaded.objects[index].animation.autoplay, scene.objects[index].animation.autoplay);
+        EXPECT_EQ(reloaded.objects[index].animation.loop, scene.objects[index].animation.loop);
+        EXPECT_FLOAT_EQ(reloaded.objects[index].animation.speed, scene.objects[index].animation.speed);
+        EXPECT_FLOAT_EQ(
+            reloaded.objects[index].animation.startTime,
+            scene.objects[index].animation.startTime);
     }
 
     EXPECT_FLOAT_EQ(reloaded.physics.gravity.y, scene.physics.gravity.y);
@@ -242,9 +313,40 @@ TEST(SceneJson, RoundTripsThroughSerialization)
     EXPECT_EQ(reloaded.clouds.lightSteps, scene.clouds.lightSteps);
     EXPECT_FLOAT_EQ(reloaded.clouds.resolutionScale, scene.clouds.resolutionScale);
     EXPECT_FLOAT_EQ(reloaded.clouds.temporalBlend, scene.clouds.temporalBlend);
+    EXPECT_EQ(reloaded.clouds.shadowEnabled, scene.clouds.shadowEnabled);
+    EXPECT_FLOAT_EQ(reloaded.clouds.shadowStrength, scene.clouds.shadowStrength);
     EXPECT_FLOAT_EQ(reloaded.clouds.godRayIntensity, scene.clouds.godRayIntensity);
 
     EXPECT_EQ(reloaded.playerPlane, scene.playerPlane);
+
+    EXPECT_EQ(reloaded.terrain.enabled, scene.terrain.enabled);
+    EXPECT_EQ(reloaded.terrain.settings.seed, scene.terrain.settings.seed);
+    EXPECT_EQ(reloaded.terrain.settings.resolution, scene.terrain.settings.resolution);
+    EXPECT_FLOAT_EQ(reloaded.terrain.settings.sizeMeters, scene.terrain.settings.sizeMeters);
+    EXPECT_FLOAT_EQ(
+        reloaded.terrain.settings.maxHeightMeters,
+        scene.terrain.settings.maxHeightMeters);
+    EXPECT_FLOAT_EQ(reloaded.terrain.settings.waterLevel, scene.terrain.settings.waterLevel);
+    EXPECT_FLOAT_EQ(
+        reloaded.terrain.settings.hydraulicDropletDensity,
+        scene.terrain.settings.hydraulicDropletDensity);
+    EXPECT_EQ(
+        reloaded.terrain.settings.hydraulicLifetime,
+        scene.terrain.settings.hydraulicLifetime);
+    EXPECT_EQ(reloaded.terrain.settings.thermalIterations, scene.terrain.settings.thermalIterations);
+    EXPECT_EQ(reloaded.terrain.collision, scene.terrain.collision);
+    EXPECT_FLOAT_EQ(reloaded.terrain.friction, scene.terrain.friction);
+
+    EXPECT_EQ(reloaded.decorations.enabled, scene.decorations.enabled);
+    EXPECT_EQ(reloaded.decorations.catalogPath, scene.decorations.catalogPath);
+    EXPECT_EQ(reloaded.decorations.programPath, scene.decorations.programPath);
+    EXPECT_EQ(reloaded.decorations.seed, scene.decorations.seed);
+    EXPECT_EQ(
+        reloaded.decorations.budgets.maxInstances,
+        scene.decorations.budgets.maxInstances);
+    EXPECT_EQ(
+        reloaded.decorations.budgets.maxAnchorsPerNode,
+        scene.decorations.budgets.maxAnchorsPerNode);
 
     for (std::size_t index = 0; index < scene.probes.size(); ++index)
     {
@@ -310,6 +412,13 @@ TEST(SceneJson, RejectsInvalidInput)
     EXPECT_NE(error.find("torus"), std::string::npos);
 
     EXPECT_FALSE(mukki::SceneJson::Parse(
+        R"({"objects": [{"model": "Box.gltf", "animation": {"clip": "Walk", "speed": -1.0}}]})",
+        base,
+        scene,
+        error));
+    EXPECT_NE(error.find("speed"), std::string::npos);
+
+    EXPECT_FALSE(mukki::SceneJson::Parse(
         R"({"physics": {"stepHz": 500.0}})",
         base,
         scene,
@@ -336,6 +445,39 @@ TEST(SceneJson, RejectsInvalidInput)
     EXPECT_FALSE(mukki::SceneJson::Parse(R"({"environment": []})", base, scene, error));
 
     EXPECT_FALSE(mukki::SceneJson::Parse(R"({"playerPlane": 5})", base, scene, error));
+
+    EXPECT_FALSE(mukki::SceneJson::Parse(R"({"terrain": []})", base, scene, error));
+
+    EXPECT_FALSE(mukki::SceneJson::Parse(
+        R"({"decorations": {"catalog": "c.json", "seed": 1, "budgets": {"maxInstances": 0}}})",
+        base,
+        scene,
+        error));
+
+    EXPECT_FALSE(mukki::SceneJson::Parse(
+        R"({"decorations": {"seed": 1}})",
+        base,
+        scene,
+        error));
+    EXPECT_NE(error.find("catalog"), std::string::npos);
+
+    EXPECT_FALSE(mukki::SceneJson::Parse(
+        R"({"terrain": {"resolution": 4}})",
+        base,
+        scene,
+        error));
+
+    EXPECT_FALSE(mukki::SceneJson::Parse(
+        R"({"terrain": {"sizeMeters": -10.0}})",
+        base,
+        scene,
+        error));
+
+    EXPECT_FALSE(mukki::SceneJson::Parse(
+        R"({"terrain": {"waterLevel": 2.0}})",
+        base,
+        scene,
+        error));
 }
 
 TEST(SceneJson, SceneSettingsAreOptional)
@@ -347,12 +489,84 @@ TEST(SceneJson, SceneSettingsAreOptional)
 
     EXPECT_FALSE(scene.hasEnvironment);
     EXPECT_FALSE(scene.hasClouds);
+    EXPECT_FALSE(scene.terrain.enabled);
     EXPECT_TRUE(scene.playerPlane.empty());
 
     const std::string serialized = mukki::SceneJson::Serialize(scene);
     EXPECT_EQ(serialized.find("\"environment\""), std::string::npos);
     EXPECT_EQ(serialized.find("\"clouds\""), std::string::npos);
+    EXPECT_EQ(serialized.find("\"terrain\""), std::string::npos);
     EXPECT_EQ(serialized.find("\"playerPlane\""), std::string::npos);
+
+    mukki::SceneDescription enabled{};
+    ASSERT_TRUE(mukki::SceneJson::Parse(R"({"terrain": {}})", TestBaseDirectory(), enabled, error))
+        << error;
+    EXPECT_TRUE(enabled.terrain.enabled);
+    EXPECT_EQ(enabled.terrain.settings.resolution, mukki::TerrainSettings{}.resolution);
+    EXPECT_TRUE(enabled.terrain.collision);
+}
+
+TEST(SceneJson, ParsesAndRoundTripsTerrainLodSettings)
+{
+    mukki::SceneDescription scene{};
+    std::string error{};
+    ASSERT_TRUE(mukki::SceneJson::Parse(
+        R"({
+          "terrain": {
+            "lod": {
+              "enabled": true,
+              "chunkCells": 32,
+              "levels": 3,
+              "distanceMeters": 700.0,
+              "distanceScale": 2.5,
+              "skirtDepthMeters": 12.0,
+              "rayTracingLod": 2
+            }
+          }
+        })",
+        TestBaseDirectory(),
+        scene,
+        error))
+        << error;
+
+    EXPECT_TRUE(scene.terrain.settings.lod.enabled);
+    EXPECT_EQ(scene.terrain.settings.lod.chunkCells, 32u);
+    EXPECT_EQ(scene.terrain.settings.lod.lodCount, 3u);
+    EXPECT_FLOAT_EQ(scene.terrain.settings.lod.distanceMeters, 700.0f);
+    EXPECT_FLOAT_EQ(scene.terrain.settings.lod.distanceScale, 2.5f);
+    EXPECT_FLOAT_EQ(scene.terrain.settings.lod.skirtDepthMeters, 12.0f);
+    EXPECT_EQ(scene.terrain.settings.lod.rayTracingLod, 2u);
+
+    const std::string serialized = mukki::SceneJson::Serialize(scene);
+    EXPECT_NE(serialized.find("\"lod\""), std::string::npos);
+
+    mukki::SceneDescription reloaded{};
+    ASSERT_TRUE(mukki::SceneJson::Parse(serialized, TestBaseDirectory(), reloaded, error))
+        << error;
+    EXPECT_EQ(reloaded.terrain.settings.lod.chunkCells, scene.terrain.settings.lod.chunkCells);
+    EXPECT_EQ(reloaded.terrain.settings.lod.lodCount, scene.terrain.settings.lod.lodCount);
+    EXPECT_FLOAT_EQ(
+        reloaded.terrain.settings.lod.distanceMeters,
+        scene.terrain.settings.lod.distanceMeters);
+    EXPECT_EQ(
+        reloaded.terrain.settings.lod.rayTracingLod,
+        scene.terrain.settings.lod.rayTracingLod);
+
+    EXPECT_FALSE(mukki::SceneJson::Parse(
+        R"({"terrain": {"lod": []}})",
+        TestBaseDirectory(),
+        scene,
+        error));
+    EXPECT_FALSE(mukki::SceneJson::Parse(
+        R"({"terrain": {"lod": {"levels": 0}}})",
+        TestBaseDirectory(),
+        scene,
+        error));
+    EXPECT_FALSE(mukki::SceneJson::Parse(
+        R"({"terrain": {"lod": {"levels": 4, "rayTracingLod": 4}}})",
+        TestBaseDirectory(),
+        scene,
+        error));
 }
 
 } // namespace

@@ -1,0 +1,8 @@
+Model Information:
+* title:	Snow Embankment
+* source:	https://www.fab.com/listings/6676d940-e165-47b0-9471-50a68115315c
+* author:	Quixel Megascans (Epic Games)
+
+Model License:
+* license type:	Fab Standard License (free Quixel Megascans asset on Fab)
+* requirements:	Keep this notice with the asset; see the listing for the full terms.

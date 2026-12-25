@@ -1,0 +1,174 @@
+{
+	"assetNamespace": "fab",
+	"listing":
+	{
+		"averageRating": 4.6699999999999999,
+		"createdAt": "",
+		"description": "<p><strong>Texel density:</strong> 5534 px/m</p><p><strong>Physical size:</strong> 1.63m x 3.28m x 1.41m</p><p><strong>Mesh type:</strong> Open mesh</p><p><strong>Maps:</strong> Basecolor Gloss Displacement<em>(high tier only)</em> AO Cavity Bump Normal Specular Fuzz Roughness</p> <p><span>Create high-quality 3D experiences and worlds with Quixel Megascans. Browse thousands of photorealistic assets and environments, including materials, 3D assets, plants, decals, and more available </span><a target=\"_blank\" href=\"https://www.fab.com/sellers/Quixel\" rel=\"noopener noreferrer nofollow\"><span><u>here</u></span></a><span> on Fab.</span></p><p></p><p><span>For any questions or support regarding Quixel content, please get in touch </span><a target=\"_blank\" href=\"https://support.fab.com/s/?ProductOrigin=1PC\" rel=\"noopener noreferrer nofollow\"><span><u>here</u></span></a><span>.</span></p>",
+		"isAiForbidden": false,
+		"isAiGenerated": false,
+		"lastUpdatedAt": "",
+		"listingType": "3d-model",
+		"media": "https://media.fab.com/image_previews/gallery_images/e76200c8-7078-41fd-82dc-df35f461b5dc/47d2b9a7-fded-46a1-801c-eaa0cccbfeed.jpeg",
+		"publishedAt": "2026-11-06T10:43:32.720101Z",
+		"reviewCount": 3,
+		"thumbnail": "https://media.fab.com/image_previews/gallery_images/de77104f-e602-4d5b-bdd3-7ec5a0022459/77a769a7-83ab-4a67-b692-72581a37f3a6.jpeg",
+		"title": "Mossy Rock Formation",
+		"uid": "3acf7891-dfe0-45da-b210-813fdc3d1f77",
+		"updatedAt": "",
+		"user":
+		{
+			"coverImageUrl": "https://cdn1.epicgames.com/fab/seller/o-cbf5bbfdb340d6a839b5520cb31328/cover/67dbdb8f.jpg",
+			"profileImageUrl": "https://cdn1.epicgames.com/fab/seller/o-cbf5bbfdb340d6a839b5520cb31328/profile/39e5dabd.png",
+			"sellerName": "Quixel Megascans",
+			"uid": "45ea3429-f62c-4f17-aa15-5bb9dfcd0079"
+		},
+		"tags": [
+			{
+				"name": "Boulder",
+				"slug": "boulder",
+				"uid": "01d852d9-00a9-4597-ad7a-be66038b03ca"
+			},
+			{
+				"name": "Cracked",
+				"slug": "cracked",
+				"uid": "1b840f32-d934-4e95-be9f-75d1e10331d7"
+			},
+			{
+				"name": "Lichen",
+				"slug": "lichen",
+				"uid": "3888dba2-3262-4a1a-aa7c-041fd5de4cce"
+			},
+			{
+				"name": "Rock",
+				"slug": "rock",
+				"uid": "3f071878-96ef-47c7-ac6e-3264a25fef81"
+			},
+			{
+				"name": "Moss",
+				"slug": "moss",
+				"uid": "78cc3090-9528-420a-9047-2ebe749633d2"
+			},
+			{
+				"name": "Sharp",
+				"slug": "sharp",
+				"uid": "7feb876c-1331-43e0-a762-1a36f9e9c6cb"
+			},
+			{
+				"name": "Rough",
+				"slug": "rough",
+				"uid": "abd824a5-384f-43b7-8e90-b4a5207bb0b3"
+			},
+			{
+				"name": "Soil",
+				"slug": "soil",
+				"uid": "b0843123-1234-4993-870e-5f9e5a0d6c93"
+			},
+			{
+				"name": "Big",
+				"slug": "big",
+				"uid": "fc9d0688-cd64-4567-ae51-e8e797091220"
+			}
+		],
+		"category":
+		{
+			"name": "Rocks & Stones",
+			"path": "nature-plants/rocks-stones",
+			"slug": "nature-plants--rocks-stones",
+			"uid": "6af99a0d-ca5b-4784-b0df-15a0a861c00a"
+		},
+		"assetFormats": [
+			{
+				"assetFormatType":
+				{
+					"name": "FBX",
+					"groupName": "3D Exchange Formats",
+					"code": "fbx",
+					"icon": "cube",
+					"extensions": [
+						"fbx"
+					]
+				}
+			},
+			{
+				"assetFormatType":
+				{
+					"name": "Converted Files",
+					"groupName": "",
+					"code": "converted-files",
+					"icon": "cube",
+					"extensions": [
+						"gltf",
+						"glb",
+						"usdz"
+					]
+				}
+			},
+			{
+				"assetFormatType":
+				{
+					"name": "ZBrush",
+					"groupName": "3D DCC Formats",
+					"code": "z-brush",
+					"icon": "zbrush",
+					"extensions": [
+						"zbp",
+						"ztl"
+					]
+				}
+			},
+			{
+				"assetFormatType":
+				{
+					"name": "Additional files",
+					"groupName": "Other Formats",
+					"code": "additional-files",
+					"icon": "file",
+					"extensions": [
+						"zip"
+					]
+				}
+			},
+			{
+				"assetFormatType":
+				{
+					"name": "GLTF",
+					"groupName": "3D Exchange Formats",
+					"code": "gltf",
+					"icon": "cube",
+					"extensions": [
+						"gltf"
+					]
+				}
+			},
+			{
+				"assetFormatType":
+				{
+					"name": "UEFN Reference",
+					"groupName": "Game Engine Formats",
+					"code": "uefn",
+					"icon": "unreal-engine",
+					"extensions": []
+				}
+			}
+		],
+		"_PluginMetas":
+		{
+			"apiDataVersion": "0.0.1",
+			"entitlementUid": "",
+			"cacheSize": 0,
+			"downloaded": []
+		}
+	},
+	"target": "",
+	"quality": "mid",
+	"format": "gltf",
+	"fileId": "fdaf5f74-1dc9-413d-bc7c-607df7f9d247",
+	"platformIncluded": "",
+	"distributionPointBaseUrls": [],
+	"distributionMethod": "",
+	"entitlementUid": "",
+	"invertedNormal": false,
+	"isConverted": false,
+	"isQuixel": true
+}

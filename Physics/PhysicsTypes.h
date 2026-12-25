@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
+#include <vector>
 
 #include <glm/gtc/quaternion.hpp>
 #include <glm/vec3.hpp>
@@ -24,9 +26,23 @@ enum class ColliderShapeType
     Box,
     Sphere,
     Capsule,
+    Heightfield,
+};
+
+// Shared heightfield collision data. Heights are in metres and row major (z * countX + x); the
+// local origin is the first vertex, so a body that centres the field on the world origin uses
+// position = (-0.5 * (countX - 1) * cellSize.x, 0, -0.5 * (countZ - 1) * cellSize.z). Box3D
+// supports heightfields on static bodies only. `cellSize.y` scales the heights.
+struct HeightfieldCollider
+{
+    std::vector<float> heights{};
+    std::uint32_t countX = 0;
+    std::uint32_t countZ = 0;
+    glm::vec3 cellSize{1.0f};
 };
 
 // Local space collider description. Shapes are centred on the body origin plus offset.
+// The offset is ignored by heightfields (their local origin is the first grid vertex).
 struct ColliderDesc
 {
     ColliderShapeType shape = ColliderShapeType::Box;
@@ -37,6 +53,7 @@ struct ColliderDesc
     float density = 1000.0f;     // kg/m^3, only used by dynamic/kinematic bodies
     float friction = 0.5f;
     float restitution = 0.0f;
+    std::shared_ptr<const HeightfieldCollider> heightfield{}; // Heightfield shape data
 };
 
 struct BodyDesc

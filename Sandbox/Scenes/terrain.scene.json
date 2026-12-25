@@ -1,0 +1,249 @@
+{
+  "name": "Procedural Terrain",
+  "assetRoot": "../../ThirdParty/glTF-Sample-Models/2.0",
+  "physics": {
+    "gravity": [0.0, -9.81, 0.0],
+    "stepHz": 60.0,
+    "subSteps": 4
+  },
+  "clouds": {
+    "enabled": true,
+    "coverage": 0.42,
+    "cloudType": 0.33,
+    "density": 0.022,
+    "detailStrength": 0.35,
+    "layerBottomKm": 1.6,
+    "layerTopKm": 3.6,
+    "altitudeVariationKm": 0.4,
+    "windSpeed": 20.0,
+    "windDirectionRadians": 0.7,
+    "curlStrength": 1.0,
+    "coverageVariation": 0.5,
+    "primarySteps": 64,
+    "lightSteps": 6,
+    "resolutionScale": 0.5,
+    "temporalBlend": 0.88,
+    "godRayIntensity": 0.35,
+    "shadowEnabled": true,
+    "shadowStrength": 0.8
+  },
+  "terrain": {
+    "enabled": true,
+    "seed": 2026,
+    "resolution": 192,
+    "sizeMeters": 8400.0,
+    "maxHeightMeters": 420.0,
+    "continentFrequency": 1.6,
+    "mountainFrequency": 5.5,
+    "octaves": 6,
+    "lacunarity": 2.0,
+    "persistence": 0.5,
+    "ridgeSharpness": 1.6,
+    "mountainCoverage": 0.43,
+    "domainWarp": 0.35,
+    "hydraulicErosion": true,
+    "hydraulicDropletDensity": 0.4,
+    "thermalErosion": true,
+    "thermalIterations": 12,
+    "waterLevel": 0.04,
+    "beachBand": 0.022,
+    "snowLine": 0.62,
+    "treeLine": 0.52,
+    "rockSlope": 0.42,
+    "forestMoisture": 0.56,
+    "collision": true,
+    "friction": 0.8,
+    "lod": {
+      "enabled": true,
+      "chunkCells": 48,
+      "levels": 4,
+      "distanceMeters": 900.0,
+      "distanceScale": 2.2,
+      "rayTracingLod": 0
+    }
+  },
+  "water": {
+    "enabled": true,
+    "useTerrainWaterLevel": true,
+    "windDirectionDegrees": 30.0,
+    "windSpeed": 2.5,
+    "waveScale": 0.08,
+    "waveAmplitude": 0.4,
+    "foamThresholdMeters": 0.8,
+    "causticsEnabled": true
+  },
+  "decorations": {
+    "enabled": true,
+    "catalog": "../../../AssetLibrary/PCG/catalog.json",
+    "program": "../../../Sandbox/PCG/terrain.pcgg",
+    "seed": 2026,
+    "budgets": {
+      "maxRewrites": 200000,
+      "maxNodes": 1000000,
+      "maxInstances": 240000,
+      "maxAnchorsPerNode": 16384
+    }
+  },
+  "playerPlane": "Player Plane",
+  "audio": {
+    "enabled": true,
+    "masterVolumeDb": 0.0
+  },
+  "objects": [
+    {
+      "name": "Player Plane",
+      "model": "../../../AssetLibrary/airplanes/scene.gltf",
+      "position": [
+        0.0,
+        900.0,
+        -1600.0
+      ],
+      "rotation": [
+        0.0,
+        -90.0,
+        0.0
+      ],
+      "modelRotation": [
+        0.0,
+        90.0,
+        0.0
+      ],
+      "scale": [
+        35.0,
+        35.0,
+        35.0
+      ],
+      "audio": {
+        "clip": "../../../AssetLibrary/AudioPack/322178__ikbenraar__f16-fighter-jet-start-up.wav",
+        "loop": false,
+        "volumeDb": -6.0,
+        "pitch": 1.0,
+        "spatialized": true,
+        "minDistanceMeters": 5.0,
+        "maxDistanceMeters": 400.0,
+        "autoplay": false
+      }
+    },
+    {
+      "name": "Crate 00",
+      "model": "Box/glTF/Box.gltf",
+      "position": [0.0, 500.0, 0.0],
+      "rotation": [0.0, 12.0, 0.0],
+      "scale": [2.0, 2.0, 2.0],
+      "physics": {
+        "body": "dynamic",
+        "shape": "box",
+        "density": 400.0,
+        "friction": 0.7,
+        "restitution": 0.15
+      }
+    },
+    {
+      "name": "Crate 01",
+      "model": "Box/glTF/Box.gltf",
+      "position": [40.0, 520.0, 25.0],
+      "rotation": [15.0, 35.0, 5.0],
+      "scale": [1.6, 1.6, 1.6],
+      "physics": {
+        "body": "dynamic",
+        "shape": "box",
+        "density": 350.0,
+        "friction": 0.65,
+        "restitution": 0.2
+      }
+    },
+    {
+      "name": "Crate 02",
+      "model": "Box/glTF/Box.gltf",
+      "position": [-35.0, 510.0, 20.0],
+      "rotation": [0.0, -25.0, 10.0],
+      "scale": [2.4, 2.4, 2.4],
+      "physics": {
+        "body": "dynamic",
+        "shape": "box",
+        "density": 450.0,
+        "friction": 0.75,
+        "restitution": 0.1
+      }
+    },
+    {
+      "name": "Crate 03",
+      "model": "Box/glTF/Box.gltf",
+      "position": [25.0, 505.0, -40.0],
+      "rotation": [5.0, 70.0, -8.0],
+      "scale": [1.8, 1.8, 1.8],
+      "physics": {
+        "body": "dynamic",
+        "shape": "box",
+        "density": 380.0,
+        "friction": 0.6,
+        "restitution": 0.25
+      }
+    },
+    {
+      "name": "Crate 04",
+      "model": "Box/glTF/Box.gltf",
+      "position": [-20.0, 515.0, -25.0],
+      "rotation": [0.0, 0.0, 0.0],
+      "scale": [3.0, 3.0, 3.0],
+      "physics": {
+        "body": "dynamic",
+        "shape": "box",
+        "density": 500.0,
+        "friction": 0.8,
+        "restitution": 0.05
+      }
+    },
+    {
+      "name": "Crate 05",
+      "model": "Box/glTF/Box.gltf",
+      "position": [60.0, 530.0, 50.0],
+      "rotation": [20.0, 45.0, 0.0],
+      "scale": [1.4, 1.4, 1.4],
+      "physics": {
+        "body": "dynamic",
+        "shape": "box",
+        "density": 300.0,
+        "friction": 0.7,
+        "restitution": 0.3
+      }
+    },
+    {
+      "name": "Crate 06",
+      "model": "Box/glTF/Box.gltf",
+      "position": [-70.0, 525.0, -60.0],
+      "rotation": [10.0, -60.0, 0.0],
+      "scale": [2.2, 2.2, 2.2],
+      "physics": {
+        "body": "dynamic",
+        "shape": "box",
+        "density": 420.0,
+        "friction": 0.75,
+        "restitution": 0.1
+      }
+    },{
+      "name": "Fox",
+      "model": "Fox/glTF/Fox.gltf",
+      "position": [0.0, 200.0, 0.0],
+      "rotation": [0.0, 0.0, 0.0],
+      "scale": [4.0, 4.0, 4.0],
+      "physics": {
+        "body": "static",
+        "shape": "capsule",
+        "density": 200.0,
+        "friction": 0.5,
+        "restitution": 0.2
+        }
+    }
+  ],
+  "lights": [
+    {
+      "name": "Sun",
+      "type": "directional",
+      "direction": [-0.45, -1.0, -0.35],
+      "color": [1.0, 0.96, 0.9],
+      "intensity": 3.0,
+      "castShadows": true
+    }
+  ]
+}

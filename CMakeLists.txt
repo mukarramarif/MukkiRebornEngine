@@ -22,6 +22,7 @@ option(MRE_ENABLE_TRACY "Enable Tracy profiler instrumentation" OFF)
 
 find_package(Vulkan REQUIRED)
 find_package(box3d CONFIG REQUIRED)
+find_package(draco CONFIG REQUIRED)
 find_package(glfw3 CONFIG REQUIRED)
 find_package(glm CONFIG REQUIRED)
 find_package(VulkanMemoryAllocator CONFIG REQUIRED)
@@ -29,14 +30,35 @@ find_package(imgui CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(unofficial-spirv-reflect CONFIG REQUIRED)
 find_package(meshoptimizer CONFIG REQUIRED)
+find_package(assimp CONFIG REQUIRED)
 find_package(Threads REQUIRED)
+
+find_path(MRE_MINIAUDIO_INCLUDE_DIR NAMES miniaudio.h)
+if(NOT MRE_MINIAUDIO_INCLUDE_DIR)
+    message(FATAL_ERROR "miniaudio.h not found; add the miniaudio vcpkg port to vcpkg.json")
+endif()
 
 if(MRE_ENABLE_TRACY)
     find_package(Tracy CONFIG REQUIRED)
 endif()
 
-find_path(MRE_TINYGLTF_INCLUDE_DIR NAMES tiny_gltf.h REQUIRED)
+# vcpkg places TracyClient.dll in an extra per-config subdirectory
+# (debug/bin/Debug), which the app-local deployment step does not scan, so the
+# executables that link the engine would fail to start. Copy it next to them.
+function(mre_copy_tracy_runtime target)
+    if(NOT WIN32 OR NOT MRE_ENABLE_TRACY)
+        return()
+    endif()
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:Tracy::TracyClient>"
+            "$<TARGET_FILE_DIR:${target}>"
+        VERBATIM
+    )
+endfunction()
+
 find_path(MRE_STB_INCLUDE_DIR NAMES stb_image.h REQUIRED)
+find_path(MRE_TINYGLTF_INCLUDE_DIR NAMES tiny_gltf.h REQUIRED)
 
 find_program(MRE_SLANGC_EXECUTABLE
     NAMES slangc
@@ -105,6 +127,9 @@ target_include_directories(mukki_ecs PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(mukki_ecs PUBLIC cxx_std_20)
 
 add_library(mukki_engine STATIC
+    Animation/PoseEvaluator.cpp
+    Audio/Backend/Miniaudio/MiniaudioBackend.cpp
+    Audio/Backend/Miniaudio/MiniaudioImplementation.cpp
     Application/Application.cpp
     Application/Camera.cpp
     Application/Input.cpp
@@ -113,16 +138,27 @@ add_library(mukki_engine STATIC
     Application/UI/UiStyles.cpp
     Application/Window.cpp
     Assets/AsyncGltfLoader.cpp
+    Assets/AssimpModelLoader.cpp
     Assets/GltfLoader.cpp
+    Assets/ModelLoader.cpp
+    Assets/ModelLod.cpp
     Assets/HdrLoader.cpp
     Core/Engine.cpp
     Core/JobSystem.cpp
     Core/Time.cpp
+    PCG/PcgBatching.cpp
+    PCG/PcgCatalog.cpp
+    PCG/PcgLexer.cpp
+    PCG/PcgParser.cpp
+    PCG/PcgRewriter.cpp
+    PCG/PcgTerrainGraph.cpp
+    PCG/PcgValidator.cpp
     Physics/PhysicsWorld.cpp
     Renderer/BufferManager.cpp
     Renderer/Clouds/CloudNoise.cpp
     Renderer/Debug/DebugLines.cpp
     Renderer/Deferred/DeferredRenderer.cpp
+    Renderer/Deferred/Frustum.cpp
     Renderer/Deferred/GBuffer.cpp
     Renderer/GlobalIllumination/GiAtrousSchedule.cpp
     Renderer/Lighting/ClusterGrid.cpp
@@ -132,9 +168,16 @@ add_library(mukki_engine STATIC
     Renderer/Lighting/Subsurface.cpp
     Renderer/Meshlets/MeshletBuilder.cpp
     Renderer/RHI/Resources.cpp
+    Renderer/Water/OceanSimulation.cpp
+    Renderer/Water/WaterSurface.cpp
     Scene/SceneBinary.cpp
     Scene/SceneDescription.cpp
     Scene/SceneJson.cpp
+    Terrain/TerrainErosion.cpp
+    Terrain/TerrainGenerator.cpp
+    Terrain/TerrainMesh.cpp
+    Terrain/TerrainNoise.cpp
+    Terrain/TerrainTypes.cpp
     Renderer/Vulkan/Core/FrameSync.cpp
     Renderer/Vulkan/Core/VkCommandList.cpp
     Renderer/Vulkan/Core/VkConversions.cpp
@@ -160,8 +203,8 @@ add_library(mukki::engine ALIAS mukki_engine)
 
 target_include_directories(mukki_engine PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(mukki_engine SYSTEM PRIVATE
-    "${MRE_TINYGLTF_INCLUDE_DIR}"
     "${MRE_STB_INCLUDE_DIR}"
+    "${MRE_TINYGLTF_INCLUDE_DIR}"
 )
 target_compile_definitions(mukki_engine PUBLIC
     MRE_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
@@ -173,7 +216,14 @@ target_compile_definitions(mukki_engine PRIVATE
     VMA_STATIC_VULKAN_FUNCTIONS=1
     VMA_DYNAMIC_VULKAN_FUNCTIONS=0
 )
-target_link_libraries(mukki_engine PRIVATE nlohmann_json::nlohmann_json unofficial::spirv-reflect box3d::box3d meshoptimizer::meshoptimizer)
+target_include_directories(mukki_engine SYSTEM PRIVATE "${MRE_MINIAUDIO_INCLUDE_DIR}")
+if(WIN32)
+    target_link_libraries(mukki_engine PRIVATE ole32 winmm)
+else()
+    target_link_libraries(mukki_engine PRIVATE ${CMAKE_DL_LIBS})
+endif()
+
+target_link_libraries(mukki_engine PRIVATE nlohmann_json::nlohmann_json unofficial::spirv-reflect box3d::box3d draco::draco meshoptimizer::meshoptimizer assimp::assimp)
 target_link_libraries(mukki_engine
     PUBLIC
         mukki::ecs
@@ -195,6 +245,7 @@ if(MRE_BUILD_SANDBOX)
         Sandbox/main.cpp
     )
     target_link_libraries(mukki_sandbox PRIVATE mukki::engine)
+    mre_copy_tracy_runtime(mukki_sandbox)
 
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/glTF-Sample-Models/2.0")
         message(STATUS "glTF sample models submodule not found; the demo scene models will not load")
@@ -233,13 +284,20 @@ if(MRE_BUILD_SANDBOX)
         Renderer/Shaders/reflection_upsample.comp.slang
         Renderer/Shaders/rt_shadows.comp.slang
         Renderer/Shaders/clouds.comp.slang
+        Renderer/Shaders/cloud_shadows.comp.slang
         Renderer/Shaders/cloud_reproject.comp.slang
         Renderer/Shaders/cloud_godrays.comp.slang
         Renderer/Shaders/cloud_upsample.comp.slang
         Renderer/Shaders/debug_line.vert.slang
         Renderer/Shaders/debug_line.frag.slang
         Renderer/Shaders/sss_blur.comp.slang
+        Renderer/Shaders/water.comp.slang
         Renderer/Shaders/composite.frag.slang
+        Renderer/Shaders/grass_cull.comp.slang
+        Renderer/Shaders/grass.mesh.slang
+        Renderer/Shaders/grass.frag.slang
+        Renderer/Shaders/jet_exhaust.vert.slang
+        Renderer/Shaders/jet_exhaust.frag.slang
     )
 endif()
 
@@ -247,6 +305,13 @@ add_executable(mukki_scene_compiler
     Tools/SceneCompiler/main.cpp
 )
 target_link_libraries(mukki_scene_compiler PRIVATE mukki::engine)
+mre_copy_tracy_runtime(mukki_scene_compiler)
+
+add_executable(mukki_pcg_catalog
+    Tools/PcgCatalog/main.cpp
+)
+target_link_libraries(mukki_pcg_catalog PRIVATE mukki::engine)
+mre_copy_tracy_runtime(mukki_pcg_catalog)
 
 if(MRE_BUILD_TESTS)
     enable_testing()

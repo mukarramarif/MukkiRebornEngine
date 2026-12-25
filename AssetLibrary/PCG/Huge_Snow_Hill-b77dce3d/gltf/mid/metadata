@@ -1,0 +1,194 @@
+{
+	"assetNamespace": "fab",
+	"listing":
+	{
+		"averageRating": 0,
+		"createdAt": "",
+		"description": "<p><strong>Texel density:</strong> 5817 px/m</p><p><strong>Physical size:</strong> 7.21m x 15.21m x 1.73m</p><p><strong>Mesh type:</strong> Open mesh</p><p><strong>Maps:</strong> Roughness Specular Cavity Transmission Normal Bump AO Basecolor Displacement<em>(high tier only)</em> Gloss</p> <p><span>Create high-quality 3D experiences and worlds with Quixel Megascans. Browse thousands of photorealistic assets and environments, including materials, 3D assets, plants, decals, and more available </span><a target=\"_blank\" href=\"https://www.fab.com/sellers/Quixel\" rel=\"noopener noreferrer nofollow\"><span><u>here</u></span></a><span> on Fab.</span></p><p></p><p><span>For any questions or support regarding Quixel content, please get in touch </span><a target=\"_blank\" href=\"https://support.fab.com/s/?ProductOrigin=1PC\" rel=\"noopener noreferrer nofollow\"><span><u>here</u></span></a><span>.</span></p>",
+		"isAiForbidden": false,
+		"isAiGenerated": false,
+		"lastUpdatedAt": "",
+		"listingType": "3d-model",
+		"media": "https://media.fab.com/image_previews/gallery_images/0cb78252-d2ac-4902-8eef-56d27fe9f3fc/78653fed-e45d-437e-b62f-0fc59da61027.jpeg",
+		"publishedAt": "2026-11-06T22:23:17.665009Z",
+		"reviewCount": 0,
+		"thumbnail": "https://media.fab.com/image_previews/gallery_images/b79c4e90-6836-4692-ad7e-157395d3918a/01648603-9f07-4afa-9a3a-5cf3555e4641.jpeg",
+		"title": "Huge Snow Hill",
+		"uid": "b77dce3d-44e8-4d32-9fc5-fe712db2f18c",
+		"updatedAt": "",
+		"user":
+		{
+			"coverImageUrl": "https://cdn1.epicgames.com/fab/seller/o-cbf5bbfdb340d6a839b5520cb31328/cover/67dbdb8f.jpg",
+			"profileImageUrl": "https://cdn1.epicgames.com/fab/seller/o-cbf5bbfdb340d6a839b5520cb31328/profile/39e5dabd.png",
+			"sellerName": "Quixel Megascans",
+			"uid": "45ea3429-f62c-4f17-aa15-5bb9dfcd0079"
+		},
+		"tags": [
+			{
+				"name": "Rocky",
+				"slug": "rocky",
+				"uid": "043b758d-ca9a-4af6-9ac4-56167eccbdc0"
+			},
+			{
+				"name": "Mount",
+				"slug": "mount",
+				"uid": "0697b5f2-1c10-427e-992c-fe36243eeae4"
+			},
+			{
+				"name": "Drone",
+				"slug": "drone",
+				"uid": "09e8dd20-820c-4904-86ae-ebf8c73c5560"
+			},
+			{
+				"name": "Snow",
+				"slug": "snow",
+				"uid": "2e4b792b-895d-4db0-a02c-f3404afea7a7"
+			},
+			{
+				"name": "Arctic",
+				"slug": "arctic",
+				"uid": "5fb49361-9d5d-40e3-b6ec-a0107ea26bdd"
+			},
+			{
+				"name": "Mountain",
+				"slug": "mountain",
+				"uid": "8969afa8-66b3-4638-86ff-f4c6cea35cf5"
+			},
+			{
+				"name": "Nature",
+				"slug": "nature",
+				"uid": "8d858676-26d9-4329-b3f7-0b3a4107b7f9"
+			},
+			{
+				"name": "Cold",
+				"slug": "cold",
+				"uid": "9a21c76b-38e0-45e8-9c7e-805599de47e0"
+			},
+			{
+				"name": "Winter",
+				"slug": "winter",
+				"uid": "ab84d47d-6822-46a1-958a-ea372bedea70"
+			},
+			{
+				"name": "Rough",
+				"slug": "rough",
+				"uid": "abd824a5-384f-43b7-8e90-b4a5207bb0b3"
+			},
+			{
+				"name": "Mound",
+				"slug": "mound",
+				"uid": "ae4de6c4-2907-4268-9dfb-34eac7a3ee75"
+			},
+			{
+				"name": "Hill",
+				"slug": "hill",
+				"uid": "b8965fdc-6961-4a54-880f-223533169ff1"
+			},
+			{
+				"name": "Frozen",
+				"slug": "frozen",
+				"uid": "cb426bf4-538a-4715-8bf6-989267541783"
+			},
+			{
+				"name": "Ice",
+				"slug": "ice",
+				"uid": "e32c9c2c-0398-44cb-a0c5-a1b0bae83dbd"
+			},
+			{
+				"name": "Snowy",
+				"slug": "snowy",
+				"uid": "f84acc30-bb3f-4783-ace6-f75afed19d41"
+			}
+		],
+		"category":
+		{
+			"name": "Snow",
+			"path": "nature-plants/snow",
+			"slug": "nature-plants--snow",
+			"uid": "043ddb60-eace-432f-987f-18ee83d91e9d"
+		},
+		"assetFormats": [
+			{
+				"assetFormatType":
+				{
+					"name": "FBX",
+					"groupName": "3D Exchange Formats",
+					"code": "fbx",
+					"icon": "cube",
+					"extensions": [
+						"fbx"
+					]
+				}
+			},
+			{
+				"assetFormatType":
+				{
+					"name": "Converted Files",
+					"groupName": "",
+					"code": "converted-files",
+					"icon": "cube",
+					"extensions": [
+						"gltf",
+						"glb",
+						"usdz"
+					]
+				}
+			},
+			{
+				"assetFormatType":
+				{
+					"name": "ZBrush",
+					"groupName": "3D DCC Formats",
+					"code": "z-brush",
+					"icon": "zbrush",
+					"extensions": [
+						"zbp",
+						"ztl"
+					]
+				}
+			},
+			{
+				"assetFormatType":
+				{
+					"name": "Additional files",
+					"groupName": "Other Formats",
+					"code": "additional-files",
+					"icon": "file",
+					"extensions": [
+						"zip"
+					]
+				}
+			},
+			{
+				"assetFormatType":
+				{
+					"name": "GLTF",
+					"groupName": "3D Exchange Formats",
+					"code": "gltf",
+					"icon": "cube",
+					"extensions": [
+						"gltf"
+					]
+				}
+			}
+		],
+		"_PluginMetas":
+		{
+			"apiDataVersion": "0.0.1",
+			"entitlementUid": "",
+			"cacheSize": 0,
+			"downloaded": []
+		}
+	},
+	"target": "",
+	"quality": "mid",
+	"format": "gltf",
+	"fileId": "dd79bc32-8beb-47e7-a9df-2d1fd5d0c11c",
+	"platformIncluded": "",
+	"distributionPointBaseUrls": [],
+	"distributionMethod": "",
+	"entitlementUid": "",
+	"invertedNormal": false,
+	"isConverted": false,
+	"isQuixel": true
+}

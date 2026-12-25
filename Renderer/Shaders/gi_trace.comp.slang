@@ -51,7 +51,7 @@ void computeMain(uint3 dispatchThreadId : SV_DispatchThreadID)
 
     const uint frame = uint(gGi.params.y);
     const uint traceSamples = uint(clamp(gGi.params4.z, 1.0, 8.0));
-    const float3 origin = worldPosition + normal * 0.01;
+    const float3 origin = worldPosition + normal * SceneBias(worldPosition, 0.01);
     const float3 f0 = float3(0.04, 0.04, 0.04);
 
     // Smooth surfaces below the reflection cutoff are covered by the ray traced reflection pass;

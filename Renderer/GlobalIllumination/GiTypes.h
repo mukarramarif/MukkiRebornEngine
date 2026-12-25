@@ -88,6 +88,13 @@ struct GiUniform
     glm::vec4 skyHorizon{0.0f};
     glm::vec4 skyGround{0.0f};
     glm::vec4 skyMap{0.0f};     // x: bindless index, y: sampler index, z: has map, w: unused
+    // Water caustics on underwater hits (mirrors the lighting pass):
+    // levelBounds x: water level, yz: footprint min, w: active.
+    glm::vec4 waterLevelBounds{0.0f};
+    // waterFootprint xy: footprint max, z: caustics enabled, w: caustic strength.
+    glm::vec4 waterFootprint{0.0f};
+    // waterCaustics x: caustic scale, y: caustic speed, z: time, w: unused.
+    glm::vec4 waterCaustics{0.0f};
 };
 
 // CPU-side world space GI probe. The radius only controls the debug marker size.

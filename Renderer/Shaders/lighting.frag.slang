@@ -1,3 +1,5 @@
+#include "water.slang"
+
 struct SceneUniform
 {
     float4x4 viewProjection;
@@ -40,6 +42,18 @@ struct ShadowUniform
     float4 rtParams; // x: ray traced sun shadows enabled, y/z/w: unused
 };
 
+// Mirrors mukki::CloudShadowUniform in Renderer/Clouds/CloudSettings.h.
+struct CloudShadowUniform
+{
+    float4 mapParams;    // x/y: world entry point at the map centre, z: extent (m), w: texel size
+    float4 layerParams;  // x: bottom (m), y: top (m), z: density, w: detail strength
+    float4 cloudParams;  // x: coverage, y: cloud type, z: curl strength, w: unused
+    float4 windParams;   // xyz: wind offset (m)
+    float4 sunParams;    // xyz: direction toward the sun, w: strength
+    float4 noiseScales;  // x/y/z: base/detail/curl (1 / metres)
+    float4 shadowParams; // x: resolution, y: enabled, z/w: unused
+};
+
 struct GpuGiProbe
 {
     float4 position; // xyz: world position
@@ -65,12 +79,17 @@ struct GpuObjectData
     float4 sheen;
     uint4 sheenTextureIndices;
     uint4 sheenSamplerIndices;
+    float4 clearcoat;              // x: clearcoatFactor, y: clearcoatRoughnessFactor
+    uint4 clearcoatTextureIndices; // x: clearcoatTexture, y: clearcoatRoughnessTexture
+    uint4 clearcoatSamplerIndices;
     float4 emissive; // rgb: emissiveFactor (incl. strength)
     uint4 emissiveTextureIndices;
     uint4 emissiveSamplerIndices;
     float4 subsurface;            // rgb: diffuseTransmissionColor, a: factor
     uint4 subsurfaceTextureIndices; // x: diffuseTransmissionTexture, y: color texture
     uint4 subsurfaceSamplerIndices;
+    uint4 skinning;
+    uint4 uvTransform;
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<SceneUniform> gScene;
@@ -100,9 +119,13 @@ struct GpuObjectData
 [[vk::binding(23, 0)]] Texture2D gClouds; // rgb: scattering, a: transmittance
 [[vk::binding(24, 0)]] SamplerState gCloudSampler;
 [[vk::binding(25, 0)]] Texture2D gGodRays; // rgb: sun-tinted god rays
+[[vk::binding(26, 0)]] Texture2D<float> gCloudShadowMap; // cloud shadow transmittance (1 = lit)
+[[vk::binding(27, 0)]] ConstantBuffer<CloudShadowUniform> gCloudShadow;
+[[vk::binding(28, 0)]] ConstantBuffer<WaterUniform> gWater;
 
 [[vk::binding(0, 1)]] Texture2D gTextures[];
 [[vk::binding(1, 1)]] SamplerState gSamplers[16];
+[[vk::binding(2, 1)]] ByteAddressBuffer gBuffers[];
 
 static const uint kMaxLightsPerCluster = 64;
 static const uint kLightTypeDirectional = 0;
@@ -110,6 +133,7 @@ static const uint kLightTypePoint = 1;
 #include "brdf.slang"
 #include "sheen_brdf.slang"
 #include "sky.slang"
+#include "texture_transform.slang"
 
 static const float kShadowMapSize = 1024.0;
 static const float kShadowCompareBiasScale = 0.0002;
@@ -142,21 +166,24 @@ float sampleShadowFactor(float3 worldPosition, float3 normal, int2 pixel)
 
     if (gShadow.rtParams.x > 0.5)
     {
-        // Ray traced sun visibility. The mask is binary per sample, so average a small
-        // neighborhood to soften the shadow edges.
+        // Ray traced sun visibility. The accumulated mask still carries residual temporal noise, so
+        // a small tent filter blends the neighborhood at display time (radius 3 px).
         const int2 size = int2(gScene.screenSize.xy);
         float visibility = 0.0;
+        float weightSum = 0.0;
         [unroll]
-        for (int y = -1; y <= 1; ++y)
+        for (int y = -3; y <= 3; ++y)
         {
             [unroll]
-            for (int x = -1; x <= 1; ++x)
+            for (int x = -3; x <= 3; ++x)
             {
+                const float weight = float((4 - abs(x)) * (4 - abs(y)));
                 const int2 tap = clamp(pixel + int2(x, y), int2(0, 0), size - 1);
-                visibility += gRtSunShadow.Load(int3(tap, 0)).r;
+                visibility += gRtSunShadow.Load(int3(tap, 0)).r * weight;
+                weightSum += weight;
             }
         }
-        return visibility / 9.0;
+        return visibility / weightSum;
     }
 
     const float viewDepth = -mul(gScene.view, float4(worldPosition, 1.0)).z;
@@ -207,6 +234,31 @@ float sampleShadowFactor(float3 worldPosition, float3 normal, int2 pixel)
     }
 
     return shadow / 9.0;
+}
+
+// Cloud shadows: project the shaded point toward the sun to the cloud layer bottom, where the
+// sun-projected transmittance map is indexed. Returns 1 outside the map / when disabled.
+float SampleCloudShadow(float3 worldPosition)
+{
+    if (gCloudShadow.shadowParams.y < 0.5)
+    {
+        return 1.0;
+    }
+
+    const float3 sunDirection = gCloudShadow.sunParams.xyz;
+    if (sunDirection.y <= 1e-3)
+    {
+        return 1.0;
+    }
+
+    const float entryDistance = (gCloudShadow.layerParams.x - worldPosition.y) / sunDirection.y;
+    const float2 entry = worldPosition.xz + sunDirection.xz * entryDistance;
+    const float2 uv = (entry - gCloudShadow.mapParams.xy) / gCloudShadow.mapParams.z + 0.5;
+    if (any(uv < 0.0) || any(uv > 1.0))
+    {
+        return 1.0;
+    }
+    return gCloudShadowMap.SampleLevel(gCloudSampler, uv, 0);
 }
 
 float sampleSpotShadowFactor(uint shadowIndex, float3 worldPosition, float3 normal)
@@ -348,6 +400,13 @@ LightingOutput MakeOutput(float3 color, float3 subsurface, float subsurfaceCover
 [shader("fragment")]
 LightingOutput fragmentMain(VertexOutput input)
 {
+    // Ray traced sun shadow mask debug view (0 = occluded, 1 = lit).
+    if (gScene.screenSize.z > 3.5)
+    {
+        const float visibility = gRtSunShadow.Load(int3(int2(input.position.xy), 0)).r;
+        return MakeOutput(float3(visibility, visibility, visibility), float3(0.0), 0.0);
+    }
+
     const float4 albedoMetalness = gAlbedo.Sample(input.uv);
     const float4 normalRoughness = gNormal.Sample(input.uv);
     const float4 worldPosition = gPosition.Sample(input.uv);
@@ -385,7 +444,7 @@ LightingOutput fragmentMain(VertexOutput input)
     const float3 albedo = albedoMetalness.rgb;
     // Meshlet debug view: the G-buffer albedo carries the per-meshlet color written by the mesh
     // shader; skip all lighting so the colors stay readable.
-    if (gScene.screenSize.z > 2.5)
+    if (gScene.screenSize.z > 2.5 && gScene.screenSize.z < 3.5)
     {
         return MakeOutput(albedo, float3(0.0), 0.0);
     }
@@ -402,6 +461,8 @@ LightingOutput fragmentMain(VertexOutput input)
     const float4 sheenMaterial = gSheenMaterial.Load(int3(int2(input.position.xy), 0));
     const float3 sheenColor = sheenMaterial.rgb;
     const float sheenRoughness = sheenMaterial.a;
+    float clearcoatFactor = 0.0;
+    float clearcoatRoughness = 0.04;
 
     // Emissive: position.w stores the object index + 1 (0 = sky) and motion.zw the object UV, so
     // the emissive texture is sampled with its real texture coordinates instead of screen UVs.
@@ -414,31 +475,57 @@ LightingOutput fragmentMain(VertexOutput input)
     if (worldPosition.w > 0.5)
     {
         const GpuObjectData object = gObjects[uint(worldPosition.w - 0.5)];
+        const float2 objectUv = gbufferMotion.zw;
         const float3 emissiveSample =
             gTextures[NonUniformResourceIndex(object.emissiveTextureIndices.x)].Sample(
                 gSamplers[NonUniformResourceIndex(object.emissiveSamplerIndices.x)],
-                gbufferMotion.zw).rgb;
+                TransformMaterialUv(object.uvTransform, kUvSlotEmissive, objectUv)).rgb;
         emissive = object.emissive.rgb * emissiveSample;
 
         const float subsurfaceFactorSample =
             gTextures[NonUniformResourceIndex(object.subsurfaceTextureIndices.x)].Sample(
                 gSamplers[NonUniformResourceIndex(object.subsurfaceSamplerIndices.x)],
-                gbufferMotion.zw).a;
+                TransformMaterialUv(
+                    object.uvTransform,
+                    kUvSlotDiffuseTransmission,
+                    objectUv)).a;
         const float3 subsurfaceColorSample =
             gTextures[NonUniformResourceIndex(object.subsurfaceTextureIndices.y)].Sample(
                 gSamplers[NonUniformResourceIndex(object.subsurfaceSamplerIndices.y)],
-                gbufferMotion.zw).rgb;
+                TransformMaterialUv(
+                    object.uvTransform,
+                    kUvSlotDiffuseTransmissionColor,
+                    objectUv)).rgb;
         subsurfaceFactor = object.subsurface.a * subsurfaceFactorSample;
         subsurfaceColor = object.subsurface.rgb * subsurfaceColorSample;
+
+        // KHR_materials_clearcoat: factor (clearcoatTexture.r) and roughness
+        // (clearcoatRoughnessTexture.g) are fetched per pixel from the object UV.
+        const float clearcoatSample =
+            gTextures[NonUniformResourceIndex(object.clearcoatTextureIndices.x)].Sample(
+                gSamplers[NonUniformResourceIndex(object.clearcoatSamplerIndices.x)],
+                TransformMaterialUv(object.uvTransform, kUvSlotClearcoat, objectUv)).r;
+        const float clearcoatRoughnessSample =
+            gTextures[NonUniformResourceIndex(object.clearcoatTextureIndices.y)].Sample(
+                gSamplers[NonUniformResourceIndex(object.clearcoatSamplerIndices.y)],
+                TransformMaterialUv(
+                    object.uvTransform,
+                    kUvSlotClearcoatRoughness,
+                    objectUv)).g;
+        clearcoatFactor = saturate(object.clearcoat.x * clearcoatSample);
+        clearcoatRoughness = clamp(object.clearcoat.y * clearcoatRoughnessSample, 0.04, 1.0);
     }
+    // The coat reflects part of the ambient/indirect light at near-normal incidence (F0 = 0.04).
+    const float clearcoatAmbientWeight = 1.0 - clearcoatFactor * 0.04;
     const float3 diffuseAlbedo = albedo * (1.0 - subsurfaceFactor);
 
     // Ambient/indirect diffuse: SH irradiance from the environment, or the flat ambient fallback.
     // `color` accumulates the indirect signal; direct light goes into `directColor` so the GI-only
     // debug view can show the indirect part alone.
     float3 color = gScene.skyParams.x > 0.5
-                       ? EvaluateSkySh(gScene.skySh, normal) * diffuseAlbedo * (1.0 - metalness) * surfaceWeight
-                       : gScene.ambientColor.rgb * diffuseAlbedo * surfaceWeight;
+                       ? EvaluateSkySh(gScene.skySh, normal) * diffuseAlbedo * (1.0 - metalness) * surfaceWeight *
+                             clearcoatAmbientWeight
+                       : gScene.ambientColor.rgb * diffuseAlbedo * surfaceWeight * clearcoatAmbientWeight;
     float3 directColor = 0.0;
     // Subsurface diffuse transmission is written to the second attachment and diffused by the
     // screen space passes; the composite adds the blurred result.
@@ -446,6 +533,38 @@ LightingOutput fragmentMain(VertexOutput input)
     const float subsurfaceCoverage = subsurfaceFactor > 0.0 ? 1.0 : 0.0;
 
     const float shadowFactor = sampleShadowFactor(worldPosition.xyz, normal, int2(input.position.xy));
+    const float cloudShadowFactor = SampleCloudShadow(worldPosition.xyz);
+
+    // Sun caustics on underwater receivers: project the receiver along the sun direction to the
+    // water surface and sample the animated caustic web there. `levelBounds.w` is the active flag
+    // (0 when the scene has no water).
+    float causticFactor = 1.0;
+    if (gWater.levelBounds.w > 0.5 && gWater.caustics.x > 0.5 && gWater.caustics.y > 0.0)
+    {
+        const float waterLevel = gWater.levelBounds.x;
+        const float2 minXz = gWater.levelBounds.yz;
+        const float2 maxXz = gWater.footprintMax.xy;
+        const float3 wp = worldPosition.xyz;
+        if (wp.y < waterLevel && wp.x >= minXz.x && wp.x <= maxXz.x &&
+            wp.z >= minXz.y && wp.z <= maxXz.y)
+        {
+            const float3 sunDirection = normalize(gScene.sunDirection.xyz);
+            if (sunDirection.y > 0.05)
+            {
+                const float depth = waterLevel - wp.y;
+                const float2 surfaceXz = wp.xz + sunDirection.xz * (depth / sunDirection.y);
+                const float time = gWater.waves2.z * gWater.caustics.w;
+                const float pattern =
+                    WaterCausticPattern(surfaceXz * (0.02 * gWater.caustics.z), time);
+                // Fades with water depth and with camera distance so the high-frequency filament
+                // pattern does not alias/shimmer on far terrain.
+                const float cameraDistance = distance(gScene.cameraPosition.xyz, wp);
+                const float depthFade =
+                    (1.0 / (1.0 + depth * 0.08)) * saturate(1.0 - cameraDistance / 900.0);
+                causticFactor = 1.0 + gWater.caustics.y * pattern * depthFade;
+            }
+        }
+    }
 
     const uint clusterIndex = clusterIndexOf(worldPosition.xyz, input.position.xy);
     const uint clusterBase = clusterIndex * kMaxLightsPerCluster;
@@ -479,7 +598,7 @@ LightingOutput fragmentMain(VertexOutput input)
         if (type == kLightTypeDirectional)
         {
             lightDirection = -light.directionIntensity.xyz;
-            radiance *= shadowFactor;
+            radiance *= shadowFactor * cloudShadowFactor * causticFactor;
         }
         else
         {
@@ -517,8 +636,20 @@ LightingOutput fragmentMain(VertexOutput input)
 
         const float rawNdotL = dot(normal, lightDirection);
         const float nDotL = max(rawNdotL, 0.0);
+        float clearcoatBaseAttenuation = 1.0;
+        float3 clearcoatContribution = float3(0.0);
         if (nDotL > 0.0)
         {
+            clearcoatContribution = EvaluateClearcoat(
+                clearcoatFactor,
+                clearcoatRoughness,
+                normal,
+                viewDirection,
+                lightDirection,
+                radiance,
+                nDotL,
+                clearcoatBaseAttenuation);
+            const float baseWeight = surfaceWeight * clearcoatBaseAttenuation;
             directColor += EvaluateCookTorrance(
                                diffuseAlbedo,
                                f0,
@@ -528,7 +659,7 @@ LightingOutput fragmentMain(VertexOutput input)
                                viewDirection,
                                lightDirection,
                                radiance) *
-                           surfaceWeight;
+                           baseWeight;
             directColor += EvaluateSheenBRDF(
                                sheenColor,
                                sheenRoughness,
@@ -537,7 +668,8 @@ LightingOutput fragmentMain(VertexOutput input)
                                lightDirection,
                                radiance,
                                nDotL) *
-                           surfaceWeight;
+                           baseWeight;
+            directColor += clearcoatContribution * surfaceWeight;
         }
         if (subsurfaceFactor > 0.0)
         {
@@ -549,7 +681,7 @@ LightingOutput fragmentMain(VertexOutput input)
                                     metalness,
                                     rawNdotL,
                                     radiance) *
-                                surfaceWeight;
+                                surfaceWeight * clearcoatBaseAttenuation;
         }
     }
 
@@ -571,12 +703,37 @@ LightingOutput fragmentMain(VertexOutput input)
         const float2 brdf = gBrdfLut
                                 .Sample(gBrdfLutSampler, float2(saturate(dot(normal, viewDirection)), roughness))
                                 .rg;
-        color += prefiltered * (f0 * brdf.x + brdf.y) * surfaceWeight;
+        color += prefiltered * (f0 * brdf.x + brdf.y) * surfaceWeight * clearcoatAmbientWeight;
+        if (clearcoatFactor > 1e-4)
+        {
+            // Clearcoat IBL: the coat uses its own roughness and the fixed dielectric F0.
+            const float3 coatPrefiltered = EnvironmentPrefiltered(
+                reflection,
+                clearcoatRoughness,
+                gScene.skyZenith.rgb,
+                gScene.skyHorizon.rgb,
+                gScene.skyGround.rgb,
+                gScene.skyParams.y,
+                gScene.skySh,
+                uint(gScene.skyMap.x + 0.5),
+                uint(gScene.skyMap.y + 0.5),
+                gScene.skyMap.z > 0.5);
+            const float2 coatBrdf = gBrdfLut
+                                        .Sample(
+                                            gBrdfLutSampler,
+                                            float2(
+                                                saturate(dot(normal, viewDirection)),
+                                                clearcoatRoughness))
+                                        .rg;
+            color += coatPrefiltered * (0.04 * coatBrdf.x + coatBrdf.y) * clearcoatFactor *
+                     surfaceWeight;
+        }
     }
 
     if (gScene.screenSize.w > 0.5)
     {
-        color += gIndirect.Load(int3(int2(input.position.xy), 0)).rgb * surfaceWeight;
+        color += gIndirect.Load(int3(int2(input.position.xy), 0)).rgb * surfaceWeight *
+                 clearcoatAmbientWeight;
     }
     else if (gScene.ambientColor.w > 0.5)
     {
@@ -615,7 +772,7 @@ LightingOutput fragmentMain(VertexOutput input)
         }
         if (weightSum > 0.0)
         {
-            color += albedo * indirect / weightSum * surfaceWeight;
+            color += albedo * indirect / weightSum * surfaceWeight * clearcoatAmbientWeight;
         }
     }
 

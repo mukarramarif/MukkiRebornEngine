@@ -24,6 +24,7 @@ enum class Format : std::uint8_t
     R32G32Sfloat,
     R32G32B32Sfloat,
     R32G32B32A32Sfloat,
+    R32G32B32A32Uint,
     D32Sfloat,
 };
 
@@ -73,6 +74,7 @@ enum class ShaderStageMask : std::uint8_t
     FragmentCompute = 6,
     FragmentMesh = 10,
     FragmentComputeMesh = 14,
+    VertexFragmentComputeMesh = 15,
 };
 
 enum class CullMode : std::uint8_t
@@ -114,7 +116,10 @@ enum class DescriptorType : std::uint8_t
 
 inline constexpr std::uint32_t kMaxBindlessTextures = 4096;
 inline constexpr std::uint32_t kMaxBindlessSamplers = 16;
-inline constexpr std::uint32_t kMaxBindlessBuffers = 1024;
+// Chunked terrain LOD registers one vertex buffer and one meshlet buffer per chunk; the dense PCG
+// groundcover registers a vertex/index/meshlet buffer per merged batch, and the tree props add a
+// few hundred more, so the array is sized well past the terrain + decoration draw sets.
+inline constexpr std::uint32_t kMaxBindlessBuffers = 16384;
 
 struct Extent2D
 {
@@ -427,6 +432,8 @@ struct PipelineDesc
     float depthBiasSlope = 0.0f;
     float depthBiasClamp = 0.0f;
     bool blend = false;
+    // When blending, use src*1 + dst*1 (additive glow) instead of src-alpha over dst.
+    bool additiveBlend = false;
     CullMode cullMode = CullMode::Back;
     PrimitiveTopology topology = PrimitiveTopology::TriangleList;
     std::uint32_t pushConstantSize = 0;

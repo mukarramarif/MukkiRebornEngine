@@ -1,0 +1,174 @@
+{
+	"assetNamespace": "fab",
+	"listing":
+	{
+		"averageRating": 5,
+		"createdAt": "",
+		"description": "<p><strong>Texel density:</strong> 6193 px/m</p><p><strong>Physical size:</strong> 2.12m x 4.66m x 0.97m</p><p><strong>Mesh type:</strong> Open mesh</p><p><strong>Maps:</strong> AO Gloss Cavity Roughness Displacement<em>(high tier only)</em> Normal Transmission Specular Basecolor Bump</p> <p><span>Create high-quality 3D experiences and worlds with Quixel Megascans. Browse thousands of photorealistic assets and environments, including materials, 3D assets, plants, decals, and more available </span><a target=\"_blank\" href=\"https://www.fab.com/sellers/Quixel\" rel=\"noopener noreferrer nofollow\"><span><u>here</u></span></a><span> on Fab.</span></p><p></p><p><span>For any questions or support regarding Quixel content, please get in touch </span><a target=\"_blank\" href=\"https://support.fab.com/s/?ProductOrigin=1PC\" rel=\"noopener noreferrer nofollow\"><span><u>here</u></span></a><span>.</span></p>",
+		"isAiForbidden": false,
+		"isAiGenerated": false,
+		"lastUpdatedAt": "",
+		"listingType": "3d-model",
+		"media": "https://media.fab.com/image_previews/gallery_images/f3645ea9-5d0f-45d7-9e11-71dc12f3a21d/bdd9f1c7-793f-406c-81d5-49ba11025574.jpeg",
+		"publishedAt": "2026-11-06T10:51:07.605303Z",
+		"reviewCount": 1,
+		"thumbnail": "https://media.fab.com/image_previews/gallery_images/dfe50295-661a-478d-8ea2-c794deacbd0c/df1268a0-8367-4326-9320-50f2ef23ea01.jpeg",
+		"title": "Snow Embankment",
+		"uid": "3d107ff1-74c8-47ae-82b5-c5e9e2146beb",
+		"updatedAt": "",
+		"user":
+		{
+			"coverImageUrl": "https://cdn1.epicgames.com/fab/seller/o-cbf5bbfdb340d6a839b5520cb31328/cover/67dbdb8f.jpg",
+			"profileImageUrl": "https://cdn1.epicgames.com/fab/seller/o-cbf5bbfdb340d6a839b5520cb31328/profile/39e5dabd.png",
+			"sellerName": "Quixel Megascans",
+			"uid": "45ea3429-f62c-4f17-aa15-5bb9dfcd0079"
+		},
+		"tags": [
+			{
+				"name": "Snow",
+				"slug": "snow",
+				"uid": "2e4b792b-895d-4db0-a02c-f3404afea7a7"
+			},
+			{
+				"name": "Arctic",
+				"slug": "arctic",
+				"uid": "5fb49361-9d5d-40e3-b6ec-a0107ea26bdd"
+			},
+			{
+				"name": "Mountain",
+				"slug": "mountain",
+				"uid": "8969afa8-66b3-4638-86ff-f4c6cea35cf5"
+			},
+			{
+				"name": "Nature",
+				"slug": "nature",
+				"uid": "8d858676-26d9-4329-b3f7-0b3a4107b7f9"
+			},
+			{
+				"name": "Glacier",
+				"slug": "glacier",
+				"uid": "91df6f63-b375-4e3c-a7cf-4adcdabf3a26"
+			},
+			{
+				"name": "Cold",
+				"slug": "cold",
+				"uid": "9a21c76b-38e0-45e8-9c7e-805599de47e0"
+			},
+			{
+				"name": "Winter",
+				"slug": "winter",
+				"uid": "ab84d47d-6822-46a1-958a-ea372bedea70"
+			},
+			{
+				"name": "Rough",
+				"slug": "rough",
+				"uid": "abd824a5-384f-43b7-8e90-b4a5207bb0b3"
+			},
+			{
+				"name": "Frozen",
+				"slug": "frozen",
+				"uid": "cb426bf4-538a-4715-8bf6-989267541783"
+			},
+			{
+				"name": "Ice",
+				"slug": "ice",
+				"uid": "e32c9c2c-0398-44cb-a0c5-a1b0bae83dbd"
+			},
+			{
+				"name": "Snowy",
+				"slug": "snowy",
+				"uid": "f84acc30-bb3f-4783-ace6-f75afed19d41"
+			}
+		],
+		"category":
+		{
+			"name": "Snow",
+			"path": "nature-plants/snow",
+			"slug": "nature-plants--snow",
+			"uid": "043ddb60-eace-432f-987f-18ee83d91e9d"
+		},
+		"assetFormats": [
+			{
+				"assetFormatType":
+				{
+					"name": "FBX",
+					"groupName": "3D Exchange Formats",
+					"code": "fbx",
+					"icon": "cube",
+					"extensions": [
+						"fbx"
+					]
+				}
+			},
+			{
+				"assetFormatType":
+				{
+					"name": "Converted Files",
+					"groupName": "",
+					"code": "converted-files",
+					"icon": "cube",
+					"extensions": [
+						"gltf",
+						"glb",
+						"usdz"
+					]
+				}
+			},
+			{
+				"assetFormatType":
+				{
+					"name": "ZBrush",
+					"groupName": "3D DCC Formats",
+					"code": "z-brush",
+					"icon": "zbrush",
+					"extensions": [
+						"zbp",
+						"ztl"
+					]
+				}
+			},
+			{
+				"assetFormatType":
+				{
+					"name": "Additional files",
+					"groupName": "Other Formats",
+					"code": "additional-files",
+					"icon": "file",
+					"extensions": [
+						"zip"
+					]
+				}
+			},
+			{
+				"assetFormatType":
+				{
+					"name": "GLTF",
+					"groupName": "3D Exchange Formats",
+					"code": "gltf",
+					"icon": "cube",
+					"extensions": [
+						"gltf"
+					]
+				}
+			}
+		],
+		"_PluginMetas":
+		{
+			"apiDataVersion": "0.0.1",
+			"entitlementUid": "",
+			"cacheSize": 0,
+			"downloaded": []
+		}
+	},
+	"target": "",
+	"quality": "mid",
+	"format": "gltf",
+	"fileId": "aa62e520-5edd-4e0b-849e-e8e253bbb4a2",
+	"platformIncluded": "",
+	"distributionPointBaseUrls": [],
+	"distributionMethod": "",
+	"entitlementUid": "",
+	"invertedNormal": false,
+	"isConverted": false,
+	"isQuixel": true
+}

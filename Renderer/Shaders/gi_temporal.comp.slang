@@ -61,7 +61,8 @@ void AccumulateSignal(
     RWTexture2D<float4> historyOut,
     RWTexture2D<float4> momentsOut,
     int2 halfPixel,
-    float2 previousUv)
+    float2 previousUv,
+    bool moving)
 {
     const int2 halfMax = int2(gGi.halfSize.xy) - 1;
 
@@ -111,7 +112,9 @@ void AccumulateSignal(
         return;
     }
 
-    const float count = clamp(momentsSample.z, 0.0, 64.0);
+    // Cap the accumulated sample count lower while moving so disocclusion ghosting clears faster;
+    // static pixels keep the full sixty-frame convergence window.
+    const float count = clamp(momentsSample.z, 0.0, moving ? 16.0 : 64.0);
     const float alpha = clamp(max(1.0 / (count + 1.0), gGi.params2.x), 0.0, 1.0);
     const float3 clamped = clamp(historySample.rgb, minColor, maxColor);
     const float3 color = lerp(clamped, current, alpha);
@@ -144,7 +147,13 @@ void computeMain(uint3 dispatchThreadId : SV_DispatchThreadID)
     const float2 previousUv = (float2(fullPixel) + 0.5 - motion) / gGi.screenSize.xy;
 
     const bool resetHistory = gGi.params3.w > 0.5;
-    if (resetHistory || depth <= 0.0 || depth >= 1.0 || !ValidateHistory(depth, normal, previousUv))
+    // The current-frame depth/normal test only catches disocclusions for (near) static pixels;
+    // under motion the reprojected pixel shows a different surface in the current G-buffer and
+    // would reject every frame, leaving the raw trace noise visible. Moving pixels therefore trust
+    // the motion vector and accumulate with the reduced count cap above.
+    const bool moving = length(motion) > 1.5;
+    if (resetHistory || depth <= 0.0 || depth >= 1.0 ||
+        (!moving && !ValidateHistory(depth, normal, previousUv)))
     {
         const float3 diffuse = Sanitize(gDiffuseNoisy.Load(int3(halfPixel, 0)).rgb);
         const float3 specular = Sanitize(gSpecularNoisy.Load(int3(halfPixel, 0)).rgb);
@@ -165,7 +174,8 @@ void computeMain(uint3 dispatchThreadId : SV_DispatchThreadID)
         gDiffuseHistoryOut,
         gDiffuseMomentsOut,
         halfPixel,
-        previousUv);
+        previousUv,
+        moving);
     AccumulateSignal(
         gSpecularNoisy,
         gSpecularHistory,
@@ -173,5 +183,6 @@ void computeMain(uint3 dispatchThreadId : SV_DispatchThreadID)
         gSpecularHistoryOut,
         gSpecularMomentsOut,
         halfPixel,
-        previousUv);
+        previousUv,
+        moving);
 }

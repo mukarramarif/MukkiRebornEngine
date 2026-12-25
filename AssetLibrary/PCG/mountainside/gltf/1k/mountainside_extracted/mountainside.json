@@ -1,0 +1,16 @@
+{
+  "id": "mountainside",
+  "name": "Mountainside",
+  "categories": [
+    "nature",
+    "rocks"
+  ],
+  "semanticTags": {
+    "environment": [
+      "taiga biome",
+      "tundra biome",
+      "forest biome"
+    ],
+    "maxSize": 14.0
+  }
+}

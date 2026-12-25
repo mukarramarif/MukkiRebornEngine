@@ -3,7 +3,14 @@
 A vendor-agnostic game engine: C++20, Vulkan 1.4 (vulkan.hpp + VMA), deferred rendering, Slang
 shaders and an ImGui docking UI. Rewrite of an older Vulkan renderer into a proper engine.
 
-## Photo ShowCase of Progress
+## ShowCase of Progress
+
+
+https://github.com/user-attachments/assets/78b79053-3ed6-4d1a-850c-03a4e3dcfa5d
+
+<img width="1006" height="1163" alt="Screenshot 2026-12-23 012423" src="https://github.com/user-attachments/assets/f48839b6-9c44-4fd2-9e29-a5edb02022dd" />
+<img width="1706" height="1390" alt="Screenshot 2026-12-23 150935" src="https://github.com/user-attachments/assets/f3c76554-5896-4b1a-9e70-cefbe61e2e28" />
+
 <img width="3426" height="1390" alt="Screenshot 2026-10-08 155529" src="https://github.com/user-attachments/assets/bfc08da8-e0d1-461f-ac46-f6d258a5a229" />
 <img width="3440" height="1404" alt="Screenshot 2026-10-02 211233" src="https://github.com/user-attachments/assets/0a43a918-3dd0-48c4-8ab4-f67b8975c896" />
 <img width="3426" height="1390" alt="Screenshot 2026-10-01 131615" src="https://github.com/user-attachments/assets/3b49fa13-8b27-43d5-a5f8-50f9ac46854e" />
@@ -21,36 +28,15 @@ shaders and an ImGui docking UI. Rewrite of an older Vulkan renderer into a prop
 
 ## Setup
 
-Set `VCPKG_ROOT` once so the CMake presets can find the vcpkg toolchain:
-
-```powershell
-# Windows (persistent, restart your terminal afterwards)
-[Environment]::SetEnvironmentVariable('VCPKG_ROOT', 'C:\path\to\vcpkg', 'User')
-```
-
-```sh
-# Linux
-echo 'export VCPKG_ROOT=$HOME/vcpkg' >> ~/.bashrc
-```
-
 Dependencies are declared in `vcpkg.json` and installed automatically in manifest mode on the first
-configure into `build/<preset>/vcpkg_installed`. That first configure can take several minutes while
-vcpkg builds the dependencies. `tinygltf` is pinned to 2.9.3 because the 3.0.0 port hash no longer
-matches GitHub's regenerated tarball.
+configure into `build/<preset>/vcpkg_installed`.
 
 Sample assets live in two submodules (about 1.7 GB and 12 MB, cloned shallow):
 
 ```sh
-git clone --recurse-submodules <repository-url>
+git clone --recurse-submodules git@github.com:mukarramarif/MukkiRebornEngine.git
 # or, in an existing checkout
 git submodule update --init --depth 1
-```
-
-`ThirdParty/glTF-Sample-Assets` uses a sparse checkout (only
-`Models/DiffuseTransmissionPlant`) to keep the download small; after initializing it run:
-
-```sh
-git -C ThirdParty/glTF-Sample-Assets sparse-checkout set Models/DiffuseTransmissionPlant
 ```
 
 Without the submodules the engine still builds and tests pass, but the demo scenes cannot load their
@@ -115,18 +101,27 @@ copied next to the executable automatically.
 
 Pass `--frames N` to run a fixed number of frames and exit (used for smoke testing). Pass
 `--model <path>` to load a specific glTF/GLB file instead of the default scene, `--scene <path>`
-to load a JSON scene (compiled to bytecode next to the executable, see [Scenes](#scenes)), or
+to load a JSON scene (compiled to bytecode next to the executable, see [Scenes](#scenes)),
 `--env <path>` to use a Radiance `.hdr` equirectangular environment map for the image based
-lighting (a sample lives in `AssetLibrary/lakeside_sunrise_2k.hdr`).
+lighting (a sample lives in `AssetLibrary/lakeside_sunrise_2k.hdr`), or `--terrain` to generate
+and display the default procedural terrain at startup. `--shadow-mask` shows the accumulated ray
+traced sun visibility mask, `--static-camera` freezes the free camera (temporal diagnostics) and
+`--hide-ui` hides the sandbox windows (clean screenshots and captures).
 
 Controls: `WASD`/`QE` to move, mouse to look, `Shift` to move faster, `Tab` to toggle the cursor for
 UI interaction (or hold `Left Alt`), `Esc` to quit.
 
 The sandbox uses a docked ImGui layout persisted next to the executable (`imgui.ini`): `Stats`,
 `Scenes` and `G-buffer` tab together in the left group, while `GI & Lights`, `Objects & Physics`,
-`Volumetrics` (environment + clouds) and `Flight` tab together in the main group. `View -> Reset
-layout` in the `Stats` menu restores the default layout; stale layouts from older window sets are
-rebuilt automatically. glTF objects loaded from a scene are auto-fitted to the ground plane.
+`Volumetrics` (environment + clouds), `Terrain` and `Flight` tab together in the main group. `View
+-> Reset layout` in the `Stats` menu restores the default layout; stale layouts from older window
+sets are rebuilt automatically. glTF objects loaded from a scene are auto-fitted to the ground
+plane.
+
+The `Terrain` window generates seeded PCG landscapes: Perlin-based mountains and greenland, hydraulic
+and thermal erosion, biome classification (water, beach, grassland, forest, rock, snow), and a
+hill-shaded biome preview. Generation runs asynchronously on the job system; `Generate` uploads the
+new mesh and hides the ground plane.
 
 ## Rendering pipeline
 
@@ -218,7 +213,9 @@ flowchart TB
   G-buffer and shadow passes render them with `gbuffer.mesh.slang` / `shadow.mesh.slang`: one mesh
   shader workgroup per meshlet, culled against the view frustum and the normal cone, emitting its
   deduplicated vertices and packed triangles. The vertex pipeline remains for transparent
-  materials, the ground plane and devices without `VK_EXT_mesh_shader`. Meshlet rendering is on by
+  materials, the ground plane, skinned and morphed primitives (their vertices deform per pose,
+  so they use GPU skinning and morph deltas in the vertex shaders) and devices without
+  `VK_EXT_mesh_shader`. Meshlet rendering is on by
   default when supported; the `Scenes` window toggles it and `MRE_MESHLETS_OFF` disables it. The
   G-buffer and shadow paths first run compute culls (`meshlet_cull.comp.slang` /
   `shadow_cull.comp.slang`): each (view, draw) compacts its surviving meshlets into a per-frame
@@ -284,7 +281,12 @@ A minimal scene:
 
 - `assetRoot` is optional; relative `model` paths are resolved against it. It defaults to the
   directory containing the JSON file.
-- `rotation` is Euler degrees applied in YXZ order. `position` and `scale` are in world units.
+- `rotation` is Euler degrees applied in YXZ order and defines the object's world heading. `position`
+  and `scale` are in world units.
+- `modelRotation` is an optional extra local rotation (degrees, YXZ) applied inside the object
+  transform, before `scale`. Use it when the asset's forward axis is not the engine's `-Z` (the
+  F-16 in `Sandbox/Scenes/terrain.scene.json` points along `+X`, so it authors `[0, 90, 0]`) while
+  `rotation` keeps describing the world heading. Requires scene binary version 9+.
 - Light `type` is `directional`, `point` or `spot`; cone angles are degrees. Point and spot lights
   use `range`, directional lights ignore `position`/`range`, and point lights ignore `direction`.
 - Up to 256 lights (`kMaxLights`) and any number of glTF objects are supported. Models referenced
@@ -295,12 +297,15 @@ A minimal scene:
   environment map (resolved like model paths), and `clouds` overrides the volumetric cloud settings
   (same fields as the `Volumetrics` UI). Scenes without these blocks keep the current renderer
   settings, so `--env` still works for older scenes.
+- The optional root `terrain` block authors a procedural PCG landscape that is generated while the
+  scene loads; see [Procedural terrain](#procedural-terrain).
 - `playerPlane` names the scene object that enters flight mode on load; see the
   [Airplane demo](#airplane-demo).
 - `Sandbox/Scenes/demo.scene.json` is a complete example with 11 glTF objects (including two dynamic
   bodies and one static body) and 10 lights; `Sandbox/Scenes/flight.scene.json` is the playable
-  airplane demo and `Sandbox/Scenes/sss.scene.json` demonstrates subsurface scattering on the
-  Khronos diffuse transmission plant.
+  airplane demo, `Sandbox/Scenes/terrain.scene.json` drops dynamic crates onto procedural terrain
+  and `Sandbox/Scenes/sss.scene.json` demonstrates subsurface scattering on the Khronos diffuse
+  transmission plant.
 
 ### Compiling
 
@@ -328,6 +333,9 @@ then loads only that bytecode:
 
 # any scene JSON
 .\build\windows-debug\Debug\mukki_sandbox.exe --scene C:\scenes\city.scene.json
+
+# procedural terrain with dynamic crates falling onto its heightfield collider
+.\build\windows-debug\Debug\mukki_sandbox.exe --scene Sandbox\Scenes\terrain.scene.json
 
 # smoke test a scene for a fixed number of frames
 .\build\windows-debug\Debug\mukki_sandbox.exe --scene Sandbox\Scenes\demo.scene.json --frames 240
@@ -361,6 +369,8 @@ bottom of the scene bounds.
 ```
 
 - `body` is `none` (default), `static` or `dynamic`; `shape` is `box`, `sphere` or `capsule`.
+  Scenes with terrain additionally get a static heightfield collider when `terrain.collision` is
+  true (the collider uses the generated heights and follows the uniform model scale).
 - With zero `halfExtents`/`radius`/`height` the collider is fitted to the loaded model bounds (a
   single box for boxes, the max extent as radius for spheres/capsules); set them to override.
   `offset` moves the collider in body local space and `density`/`friction`/`restitution` set the
@@ -377,9 +387,51 @@ bottom of the scene bounds.
 - The `Static floor` controls adjust the default ground collider at runtime: enable/disable, top
   surface height (Y), XZ center, half extents and thickness. `Reset floor` fits it to the loaded
   scene bounds again; only the floor collider is recreated while editing so moving bodies keep
-  simulating. The floor is runtime only (not serialized into the scene JSON).
-- Scene files with physics require scene binary version 5+ (`MRES`); older files still load with
-  physics defaults.
+  simulating. The floor is runtime only (not serialized into the scene JSON) and is disabled
+  automatically for terrain scenes with collision.
+- Scene files with physics require scene binary version 5+ (`MRES`); scene terrain requires version
+  8+ and a per-object `modelRotation` version 9+; older files still load with defaults.
+
+### Procedural terrain
+
+Scenes can author a PCG landscape in the root `terrain` block. The renderer generates it while
+loading the scene (after the glTF objects), appends it as an extra scene instance, and the sandbox
+builds a static Box3D heightfield collider when `collision` is true. The built-in ground plane is
+hidden and the default floor body is disabled so the terrain is the ground.
+
+```json
+{
+  "assetRoot": "../../ThirdParty/glTF-Sample-Models/2.0",
+  "terrain": {
+    "enabled": true,
+    "seed": 2026,
+    "resolution": 192,
+    "sizeMeters": 1200.0,
+    "maxHeightMeters": 420.0,
+    "waterLevel": 0.04,
+    "snowLine": 0.62,
+    "collision": true,
+    "friction": 0.8
+  },
+  "objects": [
+    {
+      "name": "Crate",
+      "model": "Box/glTF/Box.gltf",
+      "position": [0.0, 500.0, 0.0],
+      "physics": { "body": "dynamic", "shape": "box" }
+    }
+  ]
+}
+```
+
+- The block accepts every `TerrainSettings` field exposed in the `Terrain` window; omitted fields use
+  the defaults (`resolution` 256, `sizeMeters` 2048, `maxHeightMeters` 700, ...).
+- `collision` (default `true`) builds the static heightfield collider and `friction` sets its
+  material. Dynamic bodies dropped on the landscape settle on the rendered surface.
+- The landscape is deterministic for a given seed. The scene binary stores only the settings
+  (version 8), not the generated mesh. A scene with terrain and no `playerPlane` frames the
+  landscape on load.
+- `Sandbox/Scenes/terrain.scene.json` drops seven dynamic crates onto the default landscape.
 
 ### Airplane demo
 
@@ -440,9 +492,15 @@ The renderer implements shadow mapping for all light types:
 - Alpha-masked materials (glTF `MASK`) are cut out in both the G-buffer and the shadow pass, so the
   chain rails and foliage in Sponza cast shaped shadows instead of solid quads.
 - On ray tracing hardware the `Shadows` section can switch the sun to **ray traced sun shadows**
-  (`RT shadow samples`, `RT sun angular radius`): a compute pass traces jittered rays from the
-  G-buffer and the lighting pass reads the resulting full-resolution visibility mask instead of the
-  cascades. Spot and point lights keep using shadow maps.
+  (`RT shadow samples`, `RT sun angular radius`): a compute pass traces a stratified cone of
+  jittered rays from the G-buffer (8 samples by default, golden-angle pattern rotated per frame)
+  and accumulates the visibility mask temporally per frame slot (bilinear motion reprojection;
+  near-static pixels are depth/normal validated, moving pixels only reject clearly discontinuous
+  history) so penumbrae are stable while the camera moves. The lighting pass reads the resulting
+  full-resolution mask instead of the cascades and tent-filters it (7x7) to soften the residual
+  noise. `Accumulate RT shadows` (on by default) keeps the temporal blend; disable it to inspect
+  the raw per-frame trace. `Shadow mask view` displays the accumulated mask as grayscale. Spot and
+  point lights keep using shadow maps.
 
 The `Scene` window exposes `Enabled`, `Distance`, `Depth bias`, `Normal bias` and
 `Dynamic point shadows` controls, and every light editor has a `Casts shadows` checkbox (subject
@@ -460,7 +518,9 @@ clustered lights:
   rays plus GGX VNDF specular rays (`Trace samples` path pairs per pixel). Sun visibility uses the
   smoothed ray traced sun shadow mask when it is enabled and falls back to `sunShadowSamples`
   jittered rays within `Sun angular radius` otherwise. Hits are shaded with the bindless material
-  textures, and the previous frame's indirect result feeds multi-bounce energy back in.
+  textures, and the previous use of the frame slot's indirect result feeds multi-bounce energy
+  back in. Temporal history is stored per frame in flight, so reprojection uses the transform
+  recorded when that slot last rendered rather than the immediately preceding frame.
 - Fireflies are rejected against the accumulated moments (mean + 4 sigma) before the history
   clamp, the a-trous taps are clamped to the center variance, and the history accumulates up to 64
   frames (`Temporal alpha min`).
@@ -490,11 +550,18 @@ clustered lights:
   assets; ~4 s Debug, <1 s Release). The half-resolution trace (0.25x-1x) reads the G-buffer
   depth, applies curl distortion and height gradients per cloud type, light-marches toward the sun
   (cone sampling, dual-lobe HG, double Beer-Lambert and powder), temporally reprojects per frame
-  and upsamples depth/distance-aware;
-  god rays radially blur the sun-occlusion mask. Clouds composite over the sky in the lighting
-  pass only (no cloud shadows on geometry yet). Controls: `Clouds`, `Coverage`, `Cloud type`,
-  `Density`, `Detail erosion`, `Coverage variation`, layer/altitude, `Wind speed`/`direction`,
-  `Curl strength`, `Primary/Light steps`, `Cloud trace scale`, `Cloud temporal blend`, `God rays`.
+  and upsamples depth/distance-aware; god rays radially blur the sun-occlusion mask at full
+  resolution with jittered bilinear taps so the streaks do not inherit the half-res cloud grid.
+  Clouds composite over the sky in the lighting pass only; the terrain, objects and water receive
+  sun-projected cloud shadows: `cloud_shadows.comp.slang` marches the same density model along the
+  sun for a 1024^2 transmittance map (16 km extent centred on the camera, indexed by where the sun
+  rays enter the layer bottom, snapped to whole texels) and the lighting pass multiplies the
+  directional sun radiance by the bilinearly sampled value. The shadow march uses the base cloud
+  shape (no detail erosion) and the nominal layer heights, so it does not fight the 15 m texel
+  resolution; `Cloud shadows` and `Shadow strength` control it. Controls: `Clouds`, `Coverage`,
+  `Cloud type`, `Density`, `Detail erosion`, `Coverage variation`, layer/altitude,
+  `Wind speed`/`direction`, `Curl strength`, `Primary/Light steps`, `Cloud trace scale`,
+  `Cloud temporal blend`, `God rays`, `Cloud shadows` and `Shadow strength`.
 - **Emissive materials**: glTF `emissiveFactor` (scaled by `KHR_materials_emissive_strength`) and
   `emissiveTexture` are lit into the HDR image before tonemapping, in the transparent forward pass,
   and in ray traced hits (so emissive surfaces glow in GI and reflections).
@@ -554,15 +621,15 @@ parameters, `A-trous iterations`, `Sun shadow ray` and the punctual-light contro
 (`Point/spot lights in GI`, `GI light count`, `GI light shadows`, `GI light shadow bias`). Devices
 without ray tracing report `(ray tracing unavailable)` and render the clustered lights only. The
 `Volumetrics` window hosts the environment controls and the `Volumetric clouds (Nubis)`
-coverage/type/density, layer, wind/curl, step count, trace scale, temporal blend and god-ray
-controls.
+coverage/type/density, layer, wind/curl, step count, trace scale, temporal blend, god-ray and cloud
+shadow controls.
 
 In the sandbox, the `Scenes` window browses and loads the JSON scenes found in `Sandbox/Scenes`
 (with a global transform scale). The `Objects & Physics` window lists the loaded objects and
 lights:
 
-- Selecting an object lets you edit its position, rotation (degrees, YXZ) and scale; the change is
-  applied to the renderer immediately. The `Probes` section below the objects manages the
+- Selecting an object lets you edit its position, rotation (degrees, YXZ), model rotation and
+  scale; the change is applied to the renderer immediately. The `Probes` section below the objects manages the
   world-space GI probes (`Add probe` places one in front of the camera, `Add grid` drops a 3x2x3
   grid, and the selected probe has position/radius/enabled controls); they are persisted in the
   scene JSON and bytecode. The fill controls place the GPU-budget of `kMaxGiProbes` probes without
@@ -586,7 +653,7 @@ in-memory edits to `<exe>\scenes\<name>.mres`, and `Save JSON` dumps them back t
 ## Layout
 
 - `Application/` - windowing, input, keybinds, camera, ImGui styles
-- `Assets/` - asset loading (glTF via tinygltf, KTX2 planned)
+- `Assets/` - asset loading (glTF/FBX via assimp, KTX2 planned)
 - `Core/` - engine core (version, time)
 - `Physics/` - Box3D rigid body world (single threaded, fixed-step accumulator)
 - `Renderer/RHI/` - vendor-agnostic render hardware interface (device, command lists, resources)
@@ -600,7 +667,7 @@ in-memory edits to `<exe>\scenes\<name>.mres`, and `Save JSON` dumps them back t
 - `Scene/` - scene description, JSON authoring (nlohmann/json) and `MRES` bytecode
 - `Tools/` - command line tools (`mukki_scene_compiler`)
 - `ThirdParty/` - submodules (glTF sample models, glTF sample assets)
-- `overlay-ports/` - local vcpkg ports (tinygltf, box3d)
+- `overlay-ports/` - local vcpkg ports (box3d, kubazip)
 - `Utilities/` - logging, asserts, future containers and allocators
 - `Tests/` - GoogleTest unit tests
 - `Sandbox/` - sandbox executable and `Scenes/demo.scene.json`

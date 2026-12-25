@@ -1,0 +1,15 @@
+{
+  "id": "searsia_lucida",
+  "name": "Searsia Lucida",
+  "categories": [
+    "nature",
+    "trees"
+  ],
+  "semanticTags": {
+    "environment": [
+      "forest biome",
+      "grassland biome"
+    ],
+    "maxSize": 10.0
+  }
+}

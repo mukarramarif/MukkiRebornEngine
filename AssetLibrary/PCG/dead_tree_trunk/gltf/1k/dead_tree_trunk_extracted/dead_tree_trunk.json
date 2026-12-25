@@ -1,0 +1,15 @@
+{
+  "id": "dead_tree_trunk",
+  "name": "Dead Tree Trunk",
+  "categories": [
+    "nature",
+    "props"
+  ],
+  "semanticTags": {
+    "environment": [
+      "forest biome",
+      "grassland biome"
+    ],
+    "maxSize": 4.0
+  }
+}

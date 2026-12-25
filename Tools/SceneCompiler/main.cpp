@@ -76,6 +76,23 @@ int main(int argc, char** argv)
             scene.assetRoot = pathError ? assetRoot : canonical;
         }
 
+        // Validate the PCG decorations block against its catalog and embed the program source
+        // into the binary so the engine never reads the .pcgg file at runtime.
+        if (!mukki::PrepareSceneDecorations(scene, error))
+        {
+            MRE_ERROR("{}", error);
+            mukki::Log::Shutdown();
+            return EXIT_FAILURE;
+        }
+        if (scene.decorations.enabled)
+        {
+            MRE_INFO(
+                "Embedded the decorations program '{}'",
+                scene.decorations.programPath.empty()
+                    ? std::string{"<inline>"}
+                    : mukki::PathToUtf8(scene.decorations.programPath));
+        }
+
         if (!mukki::SceneBinary::Write(output, scene, error))
         {
             MRE_ERROR("{}", error);
