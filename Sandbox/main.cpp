@@ -1644,11 +1644,15 @@ private:
         if (enabled)
         {
             ResetPlane();
+            // The fighter template takes place entirely in the sky: hide the renderer's built-in
+            // ground plane while flying and keep the larger shadow cull extent for the airspace.
+            m_renderer->SetGroundVisible(false);
             m_renderer->SetGroundPlaneExtent(9000.0f);
         }
         else
         {
             m_sceneAdapter.DespawnDynamicInstances();
+            m_renderer->SetGroundVisible(!m_scene.terrain.enabled);
             m_renderer->SetGroundPlaneExtent(10.0f);
         }
         ApplyCameraPerspective();
@@ -1720,9 +1724,22 @@ private:
             return;
         }
 
+        // A scene with no terrain and no static world bodies is sky-only: there is no visible
+        // ground to crash into, so give aircraft a far-below play-space floor instead.
+        bool hasWorldCollision = m_scene.terrain.enabled;
+        for (const mukki::SceneObject& object : m_scene.objects)
+        {
+            if (object.physics.body == mukki::ScenePhysicsBody::Static)
+            {
+                hasWorldCollision = true;
+                break;
+            }
+        }
+        const float flightGroundY = hasWorldCollision ? m_floor.topY : -1000000.0f;
+
         mukki::Entity player = mukki::kInvalidEntity;
         if (!mukki::flight::PrepareFlightScene(
-                m_scene, loaded, *world, &m_modelAssetInfo, m_renderer->GetModelScale(), m_floor.topY,
+                m_scene, loaded, *world, &m_modelAssetInfo, m_renderer->GetModelScale(), flightGroundY,
                 player, error))
         {
             MRE_WARN("Flight scene preparation failed: {}", error);
@@ -1761,6 +1778,7 @@ private:
         if (m_renderer != nullptr)
         {
             m_renderer->SetGroundPlaneExtent(10.0f);
+            m_renderer->SetGroundVisible(!m_scene.terrain.enabled);
             m_renderer->SetGameplayDebugLines(mukki::DebugLines{});
         }
         m_flightEnabled = false;

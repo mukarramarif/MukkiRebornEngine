@@ -446,10 +446,11 @@ queries are removed from gameplay; the renderer adapter may still share the meta
 ## 7. Flight demo -> fighter template and migration map
 
 The flight demo becomes the `Games/Flight/` module (`mukki_game_flight`) and is extended into a
-**basic fighter-game template**. It keeps the existing low-poly city, airplane, camera and controls
-as the base flight layer, then adds enemy jets and a small complete game loop. Work happens in two
-steps so flight parity is protected: **7a** port existing flight behaviour to ECS, **7b** add the
-fighter loop.
+**basic sky-only fighter-game template** using the F-16 model from `AssetLibrary/airplanes/scene.gltf`
+for the player and enemy jets. It keeps the camera, controls and arcade flight model as the base
+flight layer, hides the ground plane and drops the city/building collision, then adds enemy jets and
+a small complete game loop. Work happens in two steps so flight parity is protected: **7a** port
+existing flight behaviour to ECS, **7b** add the fighter loop.
 
 ### 7a. Flight parity systems
 
@@ -542,7 +543,7 @@ Template tests to add under `Games/Flight/Tests/`:
 | `DrawFlightWindow` | `DrawGameUi`: compact HUD + game-over/restart line only |
 | `DrawObjectsPhysicsWindow`, scene/probe/light/GI/cloud panels | `Editor/` (reusing existing ImGui code where practical) |
 | `LoadSceneFromJson`, `SaveSceneJson`, `CompileSceneBinary` | `RuntimeHost`/editor scene services using `SceneLoader` and `ComponentRegistry`; save/compile no longer lives in one `SandboxApp` |
-| `Sandbox/Scenes/flight.scene.json` | `Games/Flight/Scenes/flight.scene.json`: city + player jet becomes the fighter-template scene; generic renderer sample scenes stay engine-only samples |
+| `Sandbox/Scenes/flight.scene.json` | `Games/Flight/Scenes/flight.scene.json`: sky-only F-16 player jet becomes the fighter-template scene; generic renderer sample scenes stay engine-only samples |
 | (new gameplay) | `Games/Flight/`: enemy jets, `EnemyAiSystem`, weapons/projectiles, waves, score, game-over/restart, minimal HUD and fighter tests |
 
 No new external assets are required for the template: enemy jets reuse the airplane model, and

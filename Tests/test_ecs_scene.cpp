@@ -350,6 +350,31 @@ TEST(EcsScene, PhysicsSystemCreatesStepsAndSyncsDynamicBodies)
     EXPECT_GE(physicsSystem.GetPhysicsWorld().GetBodyCount(), 2u);
 }
 
+TEST(EcsScene, FlightSceneIsSkyOnlyAndUsesTheF16Model)
+{
+    const std::filesystem::path scenePath =
+        std::filesystem::path{MRE_SOURCE_DIR} / "Sandbox/Scenes/flight.scene.json";
+    ASSERT_TRUE(std::filesystem::exists(scenePath)) << scenePath.string();
+
+    mukki::SceneDescription scene{};
+    std::string error{};
+    ASSERT_TRUE(mukki::SceneJson::Load(scenePath, scene, error)) << error;
+
+    ASSERT_EQ(scene.objects.size(), 1u);
+    const mukki::SceneObject& player = scene.objects[0];
+    EXPECT_EQ(player.name, scene.playerPlane);
+    EXPECT_NE(player.modelPath.find("airplanes/scene.gltf"), std::string::npos);
+    EXPECT_NEAR(player.modelRotation.y, 90.0f, 1.0e-3f); // F-16 +X nose aligned with flight -Z
+    EXPECT_GT(player.position.y, 1000.0f);
+    EXPECT_FALSE(scene.terrain.enabled);
+    EXPECT_EQ(player.physics.body, mukki::ScenePhysicsBody::None);
+    for (const mukki::SceneObject& object : scene.objects)
+    {
+        EXPECT_EQ(object.physics.body, mukki::ScenePhysicsBody::None);
+    }
+    EXPECT_GE(scene.lights.size(), 1u);
+}
+
 TEST(EcsScene, ModelAssetInfoProvidesCpuBounds)
 {
     const std::filesystem::path modelPath =

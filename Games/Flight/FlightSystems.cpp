@@ -639,7 +639,7 @@ void FlightCollisionSystem::Execute(FrameContext& frame)
             }
             else if (glm::length(glm::vec2{position.x, position.z}) > aircraft.airspaceRadius)
             {
-                reason = "left the city airspace";
+                reason = "left the airspace";
             }
             else
             {
