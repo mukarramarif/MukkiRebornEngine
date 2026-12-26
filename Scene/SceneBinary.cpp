@@ -2,6 +2,7 @@
 
 #include <cstring>
 #include <fstream>
+#include <unordered_map>
 #include <utility>
 
 #include "Utilities/PathUtils.h"
@@ -17,6 +18,8 @@ constexpr std::uint32_t kMaxStringLength = 65536;
 constexpr std::uint32_t kMaxObjectCount = 100000;
 constexpr std::uint32_t kMaxLightCount = 65536;
 constexpr std::uint32_t kMaxProbeCount = 65536;
+constexpr std::uint32_t kMaxComponentNameCount = 65536;
+constexpr std::uint32_t kMaxComponentsPerObject = 256;
 
 class Writer
 {
@@ -399,6 +402,67 @@ std::vector<std::byte> SceneBinary::Encode(const SceneDescription& scene)
         writer.U32(water.spectralWavesEnabled ? 1u : 0u);
     }
 
+    // v17: generic typed component section. Names are stored once in a table; each object record
+    // carries (name index, schema version, JSON payload) for its authored components.
+    std::vector<std::string> componentNames{};
+    std::unordered_map<std::string, std::uint32_t> componentNameIndices{};
+    struct PendingRecord
+    {
+        std::uint32_t objectIndex = 0;
+        std::uint32_t nameIndex = 0;
+        std::uint32_t version = 1;
+        const std::string* json = nullptr;
+    };
+    std::vector<PendingRecord> pending{};
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> recordRanges{}; // object index -> [begin, count]
+    for (std::size_t objectIndex = 0; objectIndex < scene.objects.size(); ++objectIndex)
+    {
+        const SceneObject& object = scene.objects[objectIndex];
+        if (object.components.empty())
+        {
+            continue;
+        }
+        const std::uint32_t begin = static_cast<std::uint32_t>(pending.size());
+        for (const SceneComponentData& data : object.components)
+        {
+            auto nameIt = componentNameIndices.find(data.name);
+            std::uint32_t nameIndex = 0;
+            if (nameIt == componentNameIndices.end())
+            {
+                nameIndex = static_cast<std::uint32_t>(componentNames.size());
+                componentNames.push_back(data.name);
+                componentNameIndices.emplace(data.name, nameIndex);
+            }
+            else
+            {
+                nameIndex = nameIt->second;
+            }
+            pending.push_back(PendingRecord{
+                static_cast<std::uint32_t>(objectIndex), nameIndex, data.version, &data.json});
+        }
+        recordRanges.emplace_back(static_cast<std::uint32_t>(objectIndex),
+                                  static_cast<std::uint32_t>(pending.size()) - begin);
+    }
+    writer.U32(static_cast<std::uint32_t>(componentNames.size()));
+    for (const std::string& name : componentNames)
+    {
+        writer.String(name);
+    }
+    writer.U32(static_cast<std::uint32_t>(recordRanges.size()));
+    std::size_t pendingCursor = 0;
+    for (const auto& [objectIndex, count] : recordRanges)
+    {
+        writer.U32(objectIndex);
+        writer.U32(count);
+        for (std::uint32_t component = 0; component < count; ++component)
+        {
+            const PendingRecord& record = pending[pendingCursor++];
+            writer.U32(record.nameIndex);
+            writer.U32(record.version);
+            writer.String(*record.json);
+        }
+    }
+
     return writer.Take();
 }
 
@@ -421,7 +485,7 @@ bool SceneBinary::Decode(std::span<const std::byte> data, SceneDescription& scen
     }
     if (version != kVersion && version != kLegacyVersion && version != 5u && version != 6u &&
         version != 7u && version != 8u && version != 9u && version != 10u && version != 11u &&
-        version != 12u && version != 13u && version != 14u && version != 15u)
+        version != 12u && version != 13u && version != 14u && version != 15u && version != 16u)
     {
         error = "unsupported scene binary version " + std::to_string(version);
         return false;
@@ -438,6 +502,7 @@ bool SceneBinary::Decode(std::span<const std::byte> data, SceneDescription& scen
     const bool hasWater = version >= 14;
     const bool hasWaterVolume = version >= 15;
     const bool hasSpectralWaves = version >= 16;
+    const bool hasComponents = version >= 17;
 
     SceneDescription result{};
 
@@ -842,6 +907,65 @@ bool SceneBinary::Decode(std::span<const std::byte> data, SceneDescription& scen
             {
                 error = "scene binary contains invalid water settings";
                 return false;
+            }
+        }
+    }
+
+    if (hasComponents)
+    {
+        std::uint32_t nameCount = 0;
+        if (!reader.U32(nameCount) || nameCount > kMaxComponentNameCount)
+        {
+            error = "scene binary has an invalid component name count";
+            return false;
+        }
+        std::vector<std::string> names{};
+        names.reserve(nameCount);
+        for (std::uint32_t index = 0; index < nameCount; ++index)
+        {
+            std::string name{};
+            if (!reader.String(name) || name.empty())
+            {
+                error = "scene binary is truncated while reading component names";
+                return false;
+            }
+            names.push_back(std::move(name));
+        }
+
+        std::uint32_t recordCount = 0;
+        if (!reader.U32(recordCount) || recordCount > objectCount)
+        {
+            error = "scene binary has an invalid component record count";
+            return false;
+        }
+        for (std::uint32_t record = 0; record < recordCount; ++record)
+        {
+            std::uint32_t objectIndex = 0;
+            std::uint32_t componentCount = 0;
+            if (!reader.U32(objectIndex) || !reader.U32(componentCount) || objectIndex >= result.objects.size() ||
+                componentCount > kMaxComponentsPerObject)
+            {
+                error = "scene binary has an invalid component record";
+                return false;
+            }
+            std::vector<SceneComponentData>& components = result.objects[objectIndex].components;
+            components.reserve(components.size() + componentCount);
+            for (std::uint32_t component = 0; component < componentCount; ++component)
+            {
+                std::uint32_t nameIndex = 0;
+                std::uint32_t componentVersion = 1;
+                std::string payload{};
+                if (!reader.U32(nameIndex) || !reader.U32(componentVersion) || !reader.String(payload) ||
+                    nameIndex >= names.size())
+                {
+                    error = "scene binary is truncated while reading component records";
+                    return false;
+                }
+                SceneComponentData data{};
+                data.name = names[nameIndex];
+                data.version = componentVersion;
+                data.json = std::move(payload);
+                components.push_back(std::move(data));
             }
         }
     }

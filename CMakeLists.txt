@@ -142,7 +142,6 @@ add_library(mukki_engine STATIC
     Application/Camera.cpp
     Application/Input.cpp
     Application/Keybinds.cpp
-    Application/PlaneController.cpp
     Application/UI/UiStyles.cpp
     Application/Window.cpp
     Assets/AsyncGltfLoader.cpp
@@ -150,6 +149,7 @@ add_library(mukki_engine STATIC
     Assets/GltfLoader.cpp
     Assets/ModelLoader.cpp
     Assets/ModelLod.cpp
+    Assets/ModelAssetInfo.cpp
     Assets/HdrLoader.cpp
     Core/Engine.cpp
     Core/JobSystem.cpp
@@ -161,12 +161,14 @@ add_library(mukki_engine STATIC
     PCG/PcgRewriter.cpp
     PCG/PcgTerrainGraph.cpp
     PCG/PcgValidator.cpp
+    Physics/PhysicsSystem.cpp
     Physics/PhysicsWorld.cpp
     Renderer/BufferManager.cpp
     Renderer/Clouds/CloudNoise.cpp
     Renderer/Debug/DebugLines.cpp
     Renderer/Deferred/DeferredRenderer.cpp
     Renderer/Deferred/Frustum.cpp
+    Renderer/Deferred/RendererSceneAdapter.cpp
     Renderer/Deferred/GBuffer.cpp
     Renderer/GlobalIllumination/GiAtrousSchedule.cpp
     Renderer/Lighting/ClusterGrid.cpp
@@ -179,8 +181,12 @@ add_library(mukki_engine STATIC
     Renderer/Water/OceanSimulation.cpp
     Renderer/Water/WaterSurface.cpp
     Scene/SceneBinary.cpp
+    Scene/SceneComponents.cpp
+    Scene/SceneComponentRegistry.cpp
     Scene/SceneDescription.cpp
     Scene/SceneJson.cpp
+    Scene/SceneLoader.cpp
+    Scene/SceneSystems.cpp
     Terrain/TerrainErosion.cpp
     Terrain/TerrainGenerator.cpp
     Terrain/TerrainMesh.cpp
@@ -248,11 +254,26 @@ if(MRE_ENABLE_TRACY)
     target_link_libraries(mukki_engine PUBLIC Tracy::TracyClient)
 endif()
 
+add_library(mukki_game_flight STATIC
+    Games/Flight/FlightGame.cpp
+    Games/Flight/FlightHud.cpp
+    Games/Flight/FlightSerialization.cpp
+    Games/Flight/FlightSystems.cpp
+)
+add_library(mukki::game_flight ALIAS mukki_game_flight)
+target_link_libraries(mukki_game_flight
+    PUBLIC
+        mukki::ecs
+        mukki::engine
+    PRIVATE
+        nlohmann_json::nlohmann_json
+)
+
 if(MRE_BUILD_SANDBOX)
     add_executable(mukki_sandbox
         Sandbox/main.cpp
     )
-    target_link_libraries(mukki_sandbox PRIVATE mukki::engine)
+    target_link_libraries(mukki_sandbox PRIVATE mukki::engine mukki::game_flight)
     mre_copy_tracy_runtime(mukki_sandbox)
 
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/glTF-Sample-Models/2.0")

@@ -18,8 +18,8 @@ class SceneBinary
 {
 public:
     static constexpr std::uint32_t kMagic = 0x5345524Du; // "MRES"
-    static constexpr std::uint32_t kVersion = 16;        // v16 adds the spectral water toggle
-    static constexpr std::uint32_t kLegacyVersion = 4;   // v4-v15 still decode with defaults
+    static constexpr std::uint32_t kVersion = 17;        // v17 adds the typed component table/records
+    static constexpr std::uint32_t kLegacyVersion = 4;   // v4-v16 still decode with defaults
 
     [[nodiscard]] static std::vector<std::byte> Encode(const SceneDescription& scene);
 

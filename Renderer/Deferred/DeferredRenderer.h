@@ -313,6 +313,18 @@ public:
         glm::vec3& outMin,
         glm::vec3& outMax) const;
 
+    // Migration bridge for Phase 4: spawns a dynamically-loaded model instance at the end of the
+    // scene instance list (model resources are shared through the existing model cache) and hides
+    // an instance by disabling its draw items. Phase 7 replaces this with SyncScene(RenderSnapshot).
+    [[nodiscard]] std::optional<std::size_t> SpawnDynamicModelInstance(
+        const std::filesystem::path& modelPath,
+        const glm::mat4& transform);
+    void HideDynamicModelInstance(std::size_t objectIndex);
+
+    // Gameplay overlay debug lines (projectile tracers) drawn every frame, independent of the
+    // editor/gizmo toggles.
+    void SetGameplayDebugLines(DebugLines lines) { m_gameplayDebugLines = std::move(lines); }
+
     // Extra world space debug lines appended to the gizmo pass after lights and probes (physics
     // colliders). The lines are only drawn while SetPhysicsGizmoView(true) is set.
     void SetPhysicsDebugLines(DebugLines lines) { m_physicsDebugLines = std::move(lines); }
@@ -1341,6 +1353,7 @@ private:
     bool m_showProbeGizmos = true;
     bool m_showPhysicsGizmos = false;
     DebugLines m_physicsDebugLines{};
+    DebugLines m_gameplayDebugLines{};
     bool m_showPcgGizmos = false;
     DebugLines m_pcgDebugLines{};
     // First object instance added by ApplyDecorations (decorations always trail the scene

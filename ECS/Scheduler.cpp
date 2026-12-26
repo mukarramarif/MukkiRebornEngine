@@ -69,6 +69,8 @@ std::string_view PhaseName(SystemPhase phase)
         return "Update";
     case SystemPhase::LateUpdate:
         return "LateUpdate";
+    case SystemPhase::PostUpdate:
+        return "PostUpdate";
     case SystemPhase::RenderExtract:
         return "RenderExtract";
     case SystemPhase::Cleanup:
