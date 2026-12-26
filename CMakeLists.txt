@@ -120,11 +120,19 @@ function(mre_add_slang_shaders target)
 endfunction()
 
 add_library(mukki_ecs STATIC
+    ECS/CommandBuffer.cpp
+    ECS/Component.cpp
     ECS/Entity.cpp
+    ECS/Scheduler.cpp
+    ECS/World.cpp
 )
 add_library(mukki::ecs ALIAS mukki_ecs)
 target_include_directories(mukki_ecs PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(mukki_ecs PUBLIC cxx_std_20)
+if(MRE_ENABLE_TRACY)
+    target_compile_definitions(mukki_ecs PUBLIC MRE_ENABLE_TRACY)
+    target_link_libraries(mukki_ecs PUBLIC Tracy::TracyClient)
+endif()
 
 add_library(mukki_engine STATIC
     Animation/PoseEvaluator.cpp

@@ -15,6 +15,8 @@
 
 #define MRE_PROFILE_ZONE() ZoneScoped
 #define MRE_PROFILE_ZONE_N(name) ZoneScopedN(name)
+// Runtime zone name (must stay alive for the duration of the scope); used for per-system zones.
+#define MRE_PROFILE_ZONE_DYNAMIC(name) ZoneTransientN(___tracy_scoped_zone, (name), true)
 #define MRE_PROFILE_FRAME() FrameMark
 #define MRE_PROFILE_FRAME_N(name) FrameMarkNamed(name)
 #define MRE_PROFILE_SET_THREAD_NAME(name) ::tracy::SetThreadName(name)
@@ -23,6 +25,7 @@
 
 #define MRE_PROFILE_ZONE() (void)0
 #define MRE_PROFILE_ZONE_N(name) (void)0
+#define MRE_PROFILE_ZONE_DYNAMIC(name) ((void)0)
 #define MRE_PROFILE_FRAME() (void)0
 #define MRE_PROFILE_FRAME_N(name) (void)0
 #define MRE_PROFILE_SET_THREAD_NAME(name) (void)0

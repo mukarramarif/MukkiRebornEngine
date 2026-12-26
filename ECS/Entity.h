@@ -6,8 +6,8 @@ namespace mukki
 {
 
 // Opaque 64-bit ECS entity handle: slot index plus generation. Generation zero is reserved for
-// the invalid handle, so a value-initialised Entity is never considered valid. Slot allocation,
-// generation reuse and World::IsAlive arrive with the ECS storage in Phase 1.
+// the invalid handle, so a value-initialised Entity is never considered valid. Slots are allocated
+// and recycled by World; stale handles keep the old generation and fail World::IsAlive.
 struct Entity
 {
     std::uint32_t index = 0;

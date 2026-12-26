@@ -8,6 +8,7 @@ add_executable(mukki_tests
     test_cloud_noise.cpp
     test_cluster_grid.cpp
     test_ecs.cpp
+    test_ecs_scheduler.cpp
     test_engine.cpp
     test_environment.cpp
     test_frustum.cpp
@@ -55,3 +56,7 @@ add_test(
         "-DMRE_SOURCE_DIR=${CMAKE_SOURCE_DIR}"
         -P "${CMAKE_SOURCE_DIR}/Tools/CheckLayerBoundaries.cmake"
 )
+
+add_executable(mukki_ecs_bench bench_ecs.cpp)
+target_link_libraries(mukki_ecs_bench PRIVATE mukki::ecs mukki::engine)
+mre_copy_tracy_runtime(mukki_ecs_bench)
