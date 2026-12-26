@@ -83,11 +83,8 @@ const char* LightTypeLabel(mukki::LightType type)
 
 // Chase camera offset in airplane local space (behind = +Z, above = +Y, in metres). The POV
 // distance slider scales this offset so the camera can sit close behind the plane or far away.
-constexpr float kChaseHeightRatio = 0.7f;
 constexpr float kMinFlightCameraDistance = 0.5f;
-constexpr float kMaxFlightCameraDistance = 120.0f;
-// The gun fires straight along the aircraft's forward axis; project this far ahead for the reticle.
-constexpr float kGunAimDistanceMeters = 1500.0f;
+constexpr float kMaxFlightCameraDistance = 250.0f;
 constexpr float kAimCursorMarginPixels = 28.0f;
 // The chase camera smooths its pose but is capped so it can never trail far behind the plane: at
 // 140 m/s the previous exponential smoothing lagged by tens of metres, which made the plane tiny.
@@ -3244,7 +3241,7 @@ private:
 
         const mukki::LocalTransform& local = m_flightWorld->Get<mukki::LocalTransform>(m_flightPlayer);
         const glm::vec3 aimPoint =
-            local.position + mukki::flight::Forward(local.rotation) * kGunAimDistanceMeters;
+            local.position + mukki::flight::Forward(local.rotation) * mukki::flight::kGunAimDistanceMeters;
         const glm::vec4 clip = m_camera.GetViewProjectionMatrix() * glm::vec4{aimPoint, 1.0f};
         if (clip.w <= 1.0e-4f)
         {
@@ -3274,7 +3271,6 @@ private:
             screenY,
             viewport->Pos.y + kAimCursorMarginPixels,
             viewport->Pos.y + viewport->Size.y - kAimCursorMarginPixels);
-        (void)offscreen;
 
         ImDrawList* drawList = ImGui::GetBackgroundDrawList();
         const ImU32 color = offscreen ? IM_COL32(255, 176, 64, 220) : IM_COL32(255, 238, 190, 235);
@@ -4895,7 +4891,7 @@ private:
     bool m_flightWorldReady = false;
     float m_flightMouseGain = 0.006f;
     float m_flightStickReturn = 2.5f;
-    float m_flightCameraDistance = 45.0f;
+    float m_flightCameraDistance = 160.0f;
 
     // Procedural afterburner plume driven by the flight throttle (DeferredRenderer::SetJetExhaust).
     bool m_jetExhaustEnabled = true;

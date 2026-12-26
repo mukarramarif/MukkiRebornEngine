@@ -42,6 +42,10 @@ inline constexpr glm::vec3 kLocalForward{0.0f, 0.0f, -1.0f};
 inline constexpr glm::vec3 kLocalUp{0.0f, 1.0f, 0.0f};
 inline constexpr glm::vec3 kLocalRight{1.0f, 0.0f, 0.0f};
 
+// Distance along the aircraft's forward axis used as the gun-aim convergence point for both the
+// chase camera's look direction and the projected aiming reticle.
+inline constexpr float kGunAimDistanceMeters = 1500.0f;
+
 [[nodiscard]] inline glm::vec3 Forward(const glm::quat& orientation)
 {
     return orientation * kLocalForward;

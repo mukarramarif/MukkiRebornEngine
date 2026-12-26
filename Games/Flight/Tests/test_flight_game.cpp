@@ -517,6 +517,31 @@ TEST(FlightGameFlow, SpawnsWavesEntersGameOverAndRestartsInPlace)
     EXPECT_FALSE(world.Get<RoundState>(player).gameOver);
 }
 
+TEST(FlightCamera, DefaultChaseCameraLooksAlongTheGunLineFromFarBehind)
+{
+    World world{};
+    RegisterFlightWorldComponents(world);
+    const Entity player = CreatePlayer(world, glm::vec3{0.0f, 500.0f, 0.0f});
+
+    ChaseCameraSystem cameraSystem{};
+    FrameContext frame{world, 1.0f / 60.0f};
+    cameraSystem.Execute(frame);
+
+    const LocalTransform& local = world.Get<LocalTransform>(player);
+    const ChaseCamera& camera = world.Get<ChaseCamera>(player);
+    ASSERT_TRUE(camera.valid);
+    const glm::vec3 planePosition = local.position;
+    const glm::vec3 gunDirection = Forward(local.rotation);
+    EXPECT_GT(glm::length(camera.position - planePosition), 150.0f);
+    EXPECT_GT(glm::dot(camera.forward, gunDirection), 0.995f);
+
+    const glm::vec3 aimPoint = planePosition + gunDirection * kGunAimDistanceMeters;
+    const glm::vec3 toAim = aimPoint - camera.position;
+    const float aimDistance = glm::length(toAim);
+    ASSERT_GT(aimDistance, 1.0e-3f);
+    EXPECT_LT(glm::length(glm::cross(camera.forward, toAim / aimDistance)), 1.0e-4f);
+}
+
 TEST(FlightGameFlow, HudReflectsHealthScoreWaveAndEnemies)
 {
     World world{};

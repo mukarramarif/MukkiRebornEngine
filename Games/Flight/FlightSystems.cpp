@@ -28,7 +28,7 @@ constexpr float kCrashRespawnSeconds = 1.6f;
 constexpr float kAircraftMuzzleOffset = 4.0f;
 constexpr float kTracerLengthMeters = 14.0f;
 constexpr float kChaseMinDistance = 0.5f;
-constexpr float kChaseMaxDistance = 120.0f;
+constexpr float kChaseMaxDistance = 250.0f;
 
 void ResetAircraftToStart(Aircraft& aircraft, LocalTransform& local, WorldTransform& world)
 {
@@ -857,7 +857,10 @@ void ChaseCameraSystem::Execute(FrameContext& frame)
                 }
             }
 
-            const glm::vec3 lookTarget = planePosition + orientation * glm::vec3{0.0f, 1.2f, -10.0f};
+            // Look along the same gun line the aim reticle projects, far ahead of the aircraft. This
+            // keeps the far aim point in view instead of tilting down toward a point just ahead of
+            // the plane, which would push the gun cursor toward the top of the screen.
+            const glm::vec3 lookTarget = planePosition + Forward(orientation) * kGunAimDistanceMeters;
             const glm::vec3 forward = lookTarget - camera.position;
             if (glm::length(forward) > 1.0e-3f)
             {
