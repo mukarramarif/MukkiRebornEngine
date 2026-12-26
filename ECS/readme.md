@@ -1,11 +1,12 @@
 # ECS, game modules, editor and runtime
 
-Status: **Phases 0-2 implemented** — the `mukki_ecs` target, entity/component/archetype storage,
-cached queries, command buffers, deterministic system scheduler and layer include-boundary check are
-in the build with Debug/Release tests and a Release benchmark. Phase 3 (engine components, scenes and
-the extraction bridge) is next. Review decisions are locked in: game modules are loaded dynamically
-as shared libraries, engine libraries are shared, and the flight demo is extended into a fighter-loop
-game template with enemy jets and a minimal HUD.
+Status: **Phases 0-4 implemented** — the ECS core, cached queries, command buffers and deterministic
+scheduler are joined by engine components, MRES v17 typed components, `SceneLoader`, CPU model
+bounds, `PhysicsSystem`, `RenderExtractSystem` + `RendererSceneAdapter`, and the `Games/Flight/`
+fighter-template systems running in the sandbox with a minimal HUD. PlaneController has moved out of
+the engine. Phase 5 (runtime executable and dynamic game-module boundary) is next. Review decisions
+are locked in: game modules are loaded dynamically as shared libraries, engine libraries are shared,
+and the flight demo is extended into a fighter-loop game template with enemy jets and a minimal HUD.
 
 This document proposes an archetype/chunk ECS for gameplay simulation, followed by a split into
 engine, game modules, a generic editor executable and a generic runtime executable. The migration is
@@ -358,15 +359,14 @@ Components declare whether they are persistent and which serializer version they
 serialises only persistent components; runtime-only data is rebuilt on load. Gameplay tuning values
 that the UI exposes (flight rates, throttle, etc.) live in persistent components.
 
-### 5.2 MRES v17 (next available version)
+### 5.2 MRES v17 (implemented)
 
 - Keep JSON as the authoring source and `MRES` as the runtime format.
-- Add MRES **v17** (the next free version after main's v16): version header, scene settings block, a
-  component/name table, and per-entity records containing scene-local ID plus typed component
-  payloads with schema version and byte length. Serialization goes through `ComponentRegistry`, not
-  hard-coded `SceneDescription` fields. All existing fixed scene blocks (terrain, animation,
-  decorations, audio, water, ...) must remain represented; they become engine component/root data in
-  the typed schema rather than being dropped.
+- MRES **v17** is additive: it keeps the existing v16 fixed scene blocks (objects, lights, probes,
+  physics, terrain, animation, decorations, audio, water, ...) and appends a component-name table
+  plus per-object records containing typed component payloads with schema version and JSON payload.
+  Authored components live under an object's `"components"` JSON block and are loaded/saved through
+  `SceneComponentRegistry` codecs; unknown names or schema-version mismatches fail in `SceneLoader`.
 - Keep decoding v4-v16 through the existing `SceneDescription` adapter, which is then lowered
   into engine components (`MeshRenderer`, `Light`, `GiProbe`, `RigidBody`, `LocalTransform`, ...).
   All existing scene tests remain valid; new tests cover v17 round-trips and v4-v16 compatibility.
@@ -446,10 +446,11 @@ queries are removed from gameplay; the renderer adapter may still share the meta
 ## 7. Flight demo -> fighter template and migration map
 
 The flight demo becomes the `Games/Flight/` module (`mukki_game_flight`) and is extended into a
-**basic fighter-game template**. It keeps the existing low-poly city, airplane, camera and controls
-as the base flight layer, then adds enemy jets and a small complete game loop. Work happens in two
-steps so flight parity is protected: **7a** port existing flight behaviour to ECS, **7b** add the
-fighter loop.
+**basic sky-only fighter-game template** using the F-16 model from `AssetLibrary/airplanes/scene.gltf`
+for the player and enemy jets. It keeps the camera, controls and arcade flight model as the base
+flight layer, hides the ground plane and drops the city/building collision, then adds enemy jets and
+a small complete game loop. Work happens in two steps so flight parity is protected: **7a** port
+existing flight behaviour to ECS, **7b** add the fighter loop.
 
 ### 7a. Flight parity systems
 
@@ -542,7 +543,7 @@ Template tests to add under `Games/Flight/Tests/`:
 | `DrawFlightWindow` | `DrawGameUi`: compact HUD + game-over/restart line only |
 | `DrawObjectsPhysicsWindow`, scene/probe/light/GI/cloud panels | `Editor/` (reusing existing ImGui code where practical) |
 | `LoadSceneFromJson`, `SaveSceneJson`, `CompileSceneBinary` | `RuntimeHost`/editor scene services using `SceneLoader` and `ComponentRegistry`; save/compile no longer lives in one `SandboxApp` |
-| `Sandbox/Scenes/flight.scene.json` | `Games/Flight/Scenes/flight.scene.json`: city + player jet becomes the fighter-template scene; generic renderer sample scenes stay engine-only samples |
+| `Sandbox/Scenes/flight.scene.json` | `Games/Flight/Scenes/flight.scene.json`: sky-only F-16 player jet becomes the fighter-template scene; generic renderer sample scenes stay engine-only samples |
 | (new gameplay) | `Games/Flight/`: enemy jets, `EnemyAiSystem`, weapons/projectiles, waves, score, game-over/restart, minimal HUD and fighter tests |
 
 No new external assets are required for the template: enemy jets reuse the airplane model, and
@@ -590,7 +591,7 @@ Deliverables:
 Exit: a world with test systems runs deterministically; changing registrations rebuilds the plan,
 steady-state frames do not; conflicts fail fast in tests/debug.
 
-### Phase 3 — Engine components, scenes and extraction bridge
+### Phase 3 - Engine components, scenes and extraction bridge (implemented)
 
 Deliverables:
 
@@ -606,7 +607,7 @@ Exit: existing demo/sss/bistro/sponza scenes load through the ECS path and rende
 adapter; existing physics tests and scene binary tests pass; `mukki_scene_compiler` still writes
 readable MRES.
 
-### Phase 4 — Move flight gameplay and build the fighter template on ECS (still in Sandbox host)
+### Phase 4 - Move flight gameplay and build the fighter template on ECS (still in Sandbox host) (implemented)
 
 Deliverables:
 
@@ -717,6 +718,34 @@ hard performance guarantees.
 - **Boundary checks:** CI grep/include and link-dependency checks that `mukki_engine`/`mukki_core`
   do not include game headers, game modules do not include renderer-backend or editor headers, and
   `mukki_editor`/`mukki_runtime`/`mukki_scene_compiler` do not link any game module.
+
+### Implemented scope notes (Phases 3-4)
+
+- **Engine components & scenes:** `Scene/SceneComponents` (`Name`, `LocalTransform`, `WorldTransform`,
+  `MeshRenderer`, `Light`, `GiProbe`, `RigidBody`, `Collider`, `RenderObjectId`, `TracerLine`),
+  `SceneComponentRegistry` JSON codecs, `SceneLoader`, and MRES v17 encode/decode with v4-v16 read
+  compatibility. `SceneJson` parses/serialises object `"components"` blocks.
+- **Bridge & physics:** `Assets/ModelAssetInfoCache` (CPU `ScaleToFit` bounds shared with collider
+  fitting/collision), `PhysicsSystem` (owns `PhysicsWorld`, creates/fits bodies, steps once and syncs
+  dynamic poses), `TransformPropagationSystem`, `RenderExtractSystem`, and `RendererSceneAdapter`.
+  The adapter updates only explicitly controlled scene instances and spawns/hides dynamic instances
+  through `DeferredRenderer::SpawnDynamicModelInstance`/`HideDynamicModelInstance`; gameplay overlay
+  tracers use `SetGameplayDebugLines`. Rich scene blocks and lights/probes keep their existing
+  renderer-owned paths until Phase 7's `SyncScene(RenderSnapshot)`.
+- **Fighter template:** `Games/Flight/` static library (`mukki_game_flight`) with flight/fighter
+  components, `FlightInputSystem`, `EnemyAiSystem`, `FlightControlSystem`, `WeaponSystem`,
+  `ProjectileSystem`, `FlightCollisionSystem`, `FlightRespawnSystem`, `ChaseCameraSystem`,
+  `GameFlowSystem`, `FlightHud`, `FighterSettings` serialization, and 16 game tests. The systems run
+  in the scheduler phases Input -> FixedUpdate (AI) -> Update (flight) -> LateUpdate (weapons/
+  projectiles/collision/transform propagation) -> PostUpdate (respawn) -> RenderExtract (camera/
+  snapshot) -> Cleanup (game flow/waves/restart). `PostUpdate` was added to `SystemPhase` for the
+  respawn-before-extraction ordering. Sandbox creates the ECS world from the scene, runs the systems
+  in flight mode, mirrors the chase camera/HUD/audio/exhaust, and draws a minimal HUD overlay (health,
+  score, wave, enemies, game-over/restart prompt). `Application/PlaneController.*` and its old test
+  were removed from the engine; flight parity tests live in `Games/Flight/Tests/`.
+- **Sandbox host still keeps** its existing terrain/PCG/audio/editor UI paths and generic `PhysicsWorld`
+  for scene bodies/terrain; the ECS `PhysicsSystem` is covered by engine tests and will be the world
+  physics driver once the runtime host owns the whole simulation (Phase 5/6).
 
 ## 10. Decisions and review status
 

@@ -106,6 +106,14 @@ public:
         return Query<Access...>(*this);
     }
 
+    // Low-level type-erased slot for scene serialization: moves the entity to the archetype that
+    // includes `component` and returns uninitialized storage for that component. The caller must
+    // construct the component (or move one in) before any other access. Prefer Emplace<T>().
+    [[nodiscard]] void* EmplaceUninitialized(Entity entity, ComponentId component)
+    {
+        return EmplaceComponentUninitialized(entity, component);
+    }
+
     [[nodiscard]] std::uint64_t GetStructuralVersion() const noexcept;
     [[nodiscard]] std::uint64_t GetArchetypeRevision() const noexcept;
     [[nodiscard]] bool IsStructureMutable() const noexcept;

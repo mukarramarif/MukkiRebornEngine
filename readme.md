@@ -433,12 +433,12 @@ hidden and the default floor body is disabled so the terrain is the ground.
   landscape on load.
 - `Sandbox/Scenes/terrain.scene.json` drops seven dynamic crates onto the default landscape.
 
-### Airplane demo
+### F-16 sky fighter demo
 
-`Sandbox/Scenes/flight.scene.json` is a playable demo: a low-poly glass skyscraper city under the
-`lakeside_sunrise_2k.hdr` environment, a volumetric cloud layer you can climb into (0.9-2.8 km) and
-a controllable airplane. The scene sets its own environment, clouds and `playerPlane`, so flight
-mode enables automatically when it loads:
+`Sandbox/Scenes/flight.scene.json` is a sky-only playable fighter template: an F-16 Fighting Falcon
+loaded from `AssetLibrary/airplanes/scene.gltf` under the `lakeside_sunrise_2k.hdr` environment,
+with a volumetric cloud layer (0.9-2.8 km) and no city or ground geometry. The scene sets its own
+environment, clouds and `playerPlane`, so flight mode enables automatically when it loads:
 
 ```powershell
 .\build\windows-debug\Debug\mukki_sandbox.exe --scene Sandbox\Scenes\flight.scene.json
@@ -451,24 +451,25 @@ Controls while flying:
 | Mouse | pitch / roll (the cursor is captured; `Tab` frees it for the UI) |
 | `W` / `S` | throttle up / down |
 | `A` / `D` | rudder left / right |
-| `R` | reset the plane to its spawn pose |
+| `Space` / left mouse | fire at enemy jets |
+| `R` | reset the plane; on Game Over, restart the round |
 | `F` | toggle flight mode / free camera |
 
-The `Flight` tab shows speed, altitude, throttle, bank and the crash counter, and exposes the
-handling sliders (max speed, pitch/roll/yaw rates, auto-level, mouse stick gain, stick return).
+The fighter loop is ECS-driven (`Games/Flight/`): enemy F-16 jets spawn in waves, pursue and fire
+at the player, and clearing a wave advances to the next; player health, score, wave and enemy count
+are shown in a minimal HUD, and reaching zero health ends the round until `R` restarts it in place.
+An aiming reticle is projected from the aircraft's forward gun line into the camera view (clamped
+to the screen edge when aiming off-screen); the chase camera sits further behind the F-16 by default
+with a larger adjustable POV distance range. The `Flight` tab also exposes speed, altitude, throttle,
+bank, handling and afterburner controls.
 
-Crashing into a building, the ground or the 12 km boundary freezes the plane and respawns it after
-a short delay; the crash counter tracks the attempts. Collision uses the fitted building bounds, so
-the estimate is slightly conservative. The demo ground is the renderer's built-in plane scaled to
-9 km (`DeferredRenderer::SetGroundPlaneExtent`), and dynamic bodies keep simulating under Box3D.
+In flight mode the renderer's built-in ground plane is hidden and the sky-only scene has no ground
+or building collision; leaving the 12 km airspace still triggers a crash/respawn. The F-16 asset is
+"F-16 Fighting Falcon - Fighter Jet - Free" by bohmerang (Sketchfab), licensed CC-BY-NC-SA-4.0; see
+`AssetLibrary/airplanes/license.txt` for the attribution text.
 
-Both demo assets come from Sketchfab under CC-BY-4.0 and live under `AssetLibrary/`:
-
-- "Aviation, Aircraft, Airplane model" by Pixel (https://sketchfab.com/stefan.lengyel1)
-- "Skyscraper with interior with animation video" (see `AssetLibrary/skyscraper_with_interior_with_animation_video/license.txt`)
-
-The volumetric clouds are composited on sky pixels only, so a cloud in front of a building does not
-veil it; flying through clouds against the sky works as expected. There is no audio.
+The volumetric clouds are composited on sky pixels only, so clouds never veil the jets; flying
+through clouds against the sky works as expected.
 
 ### Shadows
 
@@ -677,7 +678,7 @@ in-memory edits to `<exe>\scenes\<name>.mres`, and `Save JSON` dumps them back t
 ## Proposed architecture
 
 The proposed ECS, engine/game separation, editor and runtime executables are described in
-[ECS/readme.md](ECS/readme.md). Phases 0-2 are implemented: the `mukki_ecs` target, entity/component
-archetype storage, cached queries, command buffers, deterministic system scheduler, tests, benchmark
-and layer include-boundary check are in the build; scene integration and the executable split are
-still planned.
+[ECS/readme.md](ECS/readme.md). Phases 0-4 are implemented: ECS core/cached queries/scheduler, engine
+components + MRES v17, `SceneLoader`, CPU model bounds, `PhysicsSystem`, render extraction and the
+sandbox fighter template in `Games/Flight/`; the runtime/editor executable split and dynamic game
+modules are still planned.

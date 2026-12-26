@@ -21,6 +21,7 @@ enum class SystemPhase : std::uint8_t
     FixedUpdate,
     Update,
     LateUpdate,
+    PostUpdate,
     RenderExtract,
     Cleanup,
     Count,

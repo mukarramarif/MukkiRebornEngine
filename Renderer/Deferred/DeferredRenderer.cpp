@@ -2413,6 +2413,46 @@ void DeferredRenderer::AddModelInstance(
     ++m_geometryRevision;
 }
 
+std::optional<std::size_t> DeferredRenderer::SpawnDynamicModelInstance(
+    const std::filesystem::path& modelPath,
+    const glm::mat4& transform)
+{
+    if (!m_initialized || m_device == nullptr)
+    {
+        return std::nullopt;
+    }
+    const std::optional<std::size_t> modelIndex = LoadModelResources(modelPath);
+    if (!modelIndex.has_value())
+    {
+        return std::nullopt;
+    }
+    m_device->WaitIdle();
+    AddModelInstance(*modelIndex, transform);
+    return m_objectInstances.size() - 1;
+}
+
+void DeferredRenderer::HideDynamicModelInstance(std::size_t objectIndex)
+{
+    if (objectIndex >= m_objectInstances.size())
+    {
+        return;
+    }
+    SceneObjectInstance& instance = m_objectInstances[objectIndex];
+    if (instance.firstDrawItem + instance.drawItemCount > m_modelDrawItems.size())
+    {
+        return;
+    }
+    for (std::size_t i = 0; i < instance.drawItemCount; ++i)
+    {
+        DrawItem& item = m_modelDrawItems[instance.firstDrawItem + i];
+        item.visible = false;
+        item.castShadows = false;
+        item.gi = false;
+    }
+    instance.bounds.radius = 0.0f;
+    ++m_geometryRevision;
+}
+
 void DeferredRenderer::UpdateSceneObjectTransform(std::size_t objectIndex, const glm::mat4& transform)
 {
     MRE_ASSERT(objectIndex < m_objectInstances.size(), "Scene object index out of range");
@@ -5778,7 +5818,8 @@ void DeferredRenderer::Render(rhi::CommandList& commandList, const FrameView& vi
 void DeferredRenderer::RecordDebugLines(rhi::CommandList& commandList, const FrameView& view)
 {
     if (m_debugLinePipeline == nullptr ||
-        (!m_showLightGizmos && !m_showProbeGizmos && !m_showPhysicsGizmos && !m_showPcgGizmos))
+        (!m_showLightGizmos && !m_showProbeGizmos && !m_showPhysicsGizmos && !m_showPcgGizmos &&
+         m_gameplayDebugLines.Empty()))
     {
         return;
     }
@@ -5872,6 +5913,8 @@ void DeferredRenderer::RecordDebugLines(rhi::CommandList& commandList, const Fra
     {
         lines.Append(m_pcgDebugLines);
     }
+
+    lines.Append(m_gameplayDebugLines);
 
     if (lines.Empty())
     {
