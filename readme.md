@@ -677,6 +677,7 @@ in-memory edits to `<exe>\scenes\<name>.mres`, and `Save JSON` dumps them back t
 ## Proposed architecture
 
 The proposed ECS, engine/game separation, editor and runtime executables are described in
-[ECS/readme.md](ECS/readme.md). Phase 0 is implemented: the `mukki_ecs` target skeleton, ECS test
-wiring and the layer include-boundary check are in the build; the ECS core and executable split are
+[ECS/readme.md](ECS/readme.md). Phases 0-2 are implemented: the `mukki_ecs` target, entity/component
+archetype storage, cached queries, command buffers, deterministic system scheduler, tests, benchmark
+and layer include-boundary check are in the build; scene integration and the executable split are
 still planned.

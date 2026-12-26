@@ -1,10 +1,11 @@
 # ECS, game modules, editor and runtime
 
-Status: **Phase 0 implemented** — the `mukki_ecs` target skeleton, ECS test wiring and the layer
-include-boundary check are in the build; Phase 1 (ECS core and cached queries) is next. Review
-decisions are locked in: game modules are loaded dynamically as shared libraries, engine libraries
-are shared, and the flight demo is extended into a fighter-loop game template with enemy jets and a
-minimal HUD.
+Status: **Phases 0-2 implemented** — the `mukki_ecs` target, entity/component/archetype storage,
+cached queries, command buffers, deterministic system scheduler and layer include-boundary check are
+in the build with Debug/Release tests and a Release benchmark. Phase 3 (engine components, scenes and
+the extraction bridge) is next. Review decisions are locked in: game modules are loaded dynamically
+as shared libraries, engine libraries are shared, and the flight demo is extended into a fighter-loop
+game template with enemy jets and a minimal HUD.
 
 This document proposes an archetype/chunk ECS for gameplay simulation, followed by a split into
 engine, game modules, a generic editor executable and a generic runtime executable. The migration is
@@ -560,7 +561,7 @@ green while adapters exist.
 - Add the `ECS/` target skeleton, test target wiring and the include-boundary check.
 - Exit: plan accepted; build/test commands unchanged.
 
-### Phase 1 — ECS core and cached queries
+### Phase 1 — ECS core and cached queries (implemented)
 
 Deliverables:
 
@@ -576,7 +577,7 @@ Deliverables:
 Exit: ECS tests pass Debug and Release; benchmark shows bulk iteration runs over contiguous spans
 and query match lists are not rebuilt on ordinary spawns/destroys; sandbox is untouched.
 
-### Phase 2 — Scheduler and world loop
+### Phase 2 — Scheduler and world loop (implemented)
 
 Deliverables:
 
@@ -693,6 +694,26 @@ performance work is justified by profiles, not added speculatively.
   in this readme after Phase 1 and Phase 7.
 - **No regressions:** every phase runs the existing CMake presets and GoogleTest suite; shader
   compilation and existing renderer tests are unaffected.
+
+### Phase 1 benchmark results (implemented)
+
+The `mukki_ecs_bench` target runs 100,000 entities; the Release build was measured on Windows x64
+with MSVC 14.51.36231 from the `windows-release` preset (one run, `mukki_ecs_bench.exe`):
+
+| Benchmark | Total | Per entity / per iteration |
+| --- | --- | --- |
+| Create empty entity | 4.419 ms | 44.2 ns |
+| Destroy empty entity | 1.693 ms | 16.9 ns |
+| Spawn entity with Position + Velocity + Health | 36.675 ms | 366.7 ns |
+| Add Velocity to an existing Position + Health archetype | 14.625 ms | 146.3 ns |
+| Remove Velocity from all entities | 11.831 ms | 118.3 ns |
+| Cold query: first `Read<Velocity>, Write<Position>` iteration (builds plan + chunk cache) | 0.176 ms | 1.765 ns |
+| Warm query: 100 cached iterations | 6.894 ms total | 0.689 ns per entity (0.0689 ms/iteration) |
+
+Cold and warm query runs both reported `chunk_cache_builds=1` and `match_list_builds=1`, confirming
+that the 99 warm iterations reused the cached match list and flat chunk-access vector without
+rebuilding either. These are single-machine measurements for comparison during development, not
+hard performance guarantees.
 - **Boundary checks:** CI grep/include and link-dependency checks that `mukki_engine`/`mukki_core`
   do not include game headers, game modules do not include renderer-backend or editor headers, and
   `mukki_editor`/`mukki_runtime`/`mukki_scene_compiler` do not link any game module.
@@ -719,7 +740,7 @@ performance work is justified by profiles, not added speculatively.
 The previously open questions (dynamic generic binaries, shared-library conversion, runtime game UI
 and keeping the runtime free of editor ImGui panels) are resolved by the confirmed rows above. The
 remaining implementation defaults were accepted as part of Phase 0 and now form the starting point
-for Phase 1; they can still be revised in follow-up reviews.
+for Phases 1-2; they can still be revised in follow-up reviews.
 
 ## 11. Explicit non-goals for the first pass
 
