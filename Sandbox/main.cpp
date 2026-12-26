@@ -60,6 +60,7 @@
 #include <glm/trigonometric.hpp>
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
+#include <glm/vec4.hpp>
 #include <imgui.h>
 #include <imgui_internal.h> // DockBuilder API for the default dock layout
 
@@ -84,7 +85,10 @@ const char* LightTypeLabel(mukki::LightType type)
 // distance slider scales this offset so the camera can sit close behind the plane or far away.
 constexpr float kChaseHeightRatio = 0.7f;
 constexpr float kMinFlightCameraDistance = 0.5f;
-constexpr float kMaxFlightCameraDistance = 30.0f;
+constexpr float kMaxFlightCameraDistance = 120.0f;
+// The gun fires straight along the aircraft's forward axis; project this far ahead for the reticle.
+constexpr float kGunAimDistanceMeters = 1500.0f;
+constexpr float kAimCursorMarginPixels = 28.0f;
 // The chase camera smooths its pose but is capped so it can never trail far behind the plane: at
 // 140 m/s the previous exponential smoothing lagged by tens of metres, which made the plane tiny.
 constexpr float kChaseFollowRate = 25.0f;      // 1/s
@@ -486,6 +490,7 @@ protected:
                 DrawFlightWindow();
             }
             DrawFlightHudOverlay();
+            DrawFlightAimCursor();
             if (m_showGBuffer)
             {
                 DrawGBufferWindow();
@@ -3220,6 +3225,68 @@ private:
         ImGui::End();
     }
 
+    // Projects the aircraft's gun line (position + forward * range) into the current camera view and
+    // draws a reticle there. The reticle clamps to the viewport edge when the aim line is off-screen.
+    void DrawFlightAimCursor()
+    {
+        if (!m_flightEnabled || hudIsEmpty())
+        {
+            return;
+        }
+        const mukki::flight::RoundState& round =
+            m_flightWorld->Get<mukki::flight::RoundState>(m_flightPlayer);
+        const mukki::flight::CrashState& crash =
+            m_flightWorld->Get<mukki::flight::CrashState>(m_flightPlayer);
+        if (round.gameOver || crash.crashed)
+        {
+            return;
+        }
+
+        const mukki::LocalTransform& local = m_flightWorld->Get<mukki::LocalTransform>(m_flightPlayer);
+        const glm::vec3 aimPoint =
+            local.position + mukki::flight::Forward(local.rotation) * kGunAimDistanceMeters;
+        const glm::vec4 clip = m_camera.GetViewProjectionMatrix() * glm::vec4{aimPoint, 1.0f};
+        if (clip.w <= 1.0e-4f)
+        {
+            return;
+        }
+        const glm::vec3 ndc{clip.x / clip.w, clip.y / clip.w, clip.z / clip.w};
+        if (ndc.z < 0.0f || ndc.z > 1.0f)
+        {
+            return;
+        }
+
+        const ImGuiViewport* viewport = ImGui::GetMainViewport();
+        const float screenX =
+            viewport->Pos.x + (ndc.x * 0.5f + 0.5f) * viewport->Size.x;
+        const float screenY =
+            viewport->Pos.y + (1.0f - (ndc.y * 0.5f + 0.5f)) * viewport->Size.y;
+        const bool offscreen =
+            screenX < viewport->Pos.x + kAimCursorMarginPixels ||
+            screenX > viewport->Pos.x + viewport->Size.x - kAimCursorMarginPixels ||
+            screenY < viewport->Pos.y + kAimCursorMarginPixels ||
+            screenY > viewport->Pos.y + viewport->Size.y - kAimCursorMarginPixels;
+        const float x = std::clamp(
+            screenX,
+            viewport->Pos.x + kAimCursorMarginPixels,
+            viewport->Pos.x + viewport->Size.x - kAimCursorMarginPixels);
+        const float y = std::clamp(
+            screenY,
+            viewport->Pos.y + kAimCursorMarginPixels,
+            viewport->Pos.y + viewport->Size.y - kAimCursorMarginPixels);
+        (void)offscreen;
+
+        ImDrawList* drawList = ImGui::GetBackgroundDrawList();
+        const ImU32 color = offscreen ? IM_COL32(255, 176, 64, 220) : IM_COL32(255, 238, 190, 235);
+        const ImVec2 center{x, y};
+        drawList->AddCircle(center, 12.0f, color, 32, 2.0f);
+        drawList->AddCircle(center, 2.5f, color, 12, 1.5f);
+        drawList->AddLine(ImVec2{x - 22.0f, y}, ImVec2{x - 8.0f, y}, color, 2.0f);
+        drawList->AddLine(ImVec2{x + 8.0f, y}, ImVec2{x + 22.0f, y}, color, 2.0f);
+        drawList->AddLine(ImVec2{x, y - 22.0f}, ImVec2{x, y - 8.0f}, color, 2.0f);
+        drawList->AddLine(ImVec2{x, y + 8.0f}, ImVec2{x, y + 22.0f}, color, 2.0f);
+    }
+
     bool hudIsEmpty() const
     {
         return !m_flightWorldReady || m_flightWorld == nullptr || !mukki::IsValid(m_flightPlayer);
@@ -4828,7 +4895,7 @@ private:
     bool m_flightWorldReady = false;
     float m_flightMouseGain = 0.006f;
     float m_flightStickReturn = 2.5f;
-    float m_flightCameraDistance = 1.25f;
+    float m_flightCameraDistance = 45.0f;
 
     // Procedural afterburner plume driven by the flight throttle (DeferredRenderer::SetJetExhaust).
     bool m_jetExhaustEnabled = true;

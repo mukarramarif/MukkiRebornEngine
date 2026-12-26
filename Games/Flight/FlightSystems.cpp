@@ -28,7 +28,7 @@ constexpr float kCrashRespawnSeconds = 1.6f;
 constexpr float kAircraftMuzzleOffset = 4.0f;
 constexpr float kTracerLengthMeters = 14.0f;
 constexpr float kChaseMinDistance = 0.5f;
-constexpr float kChaseMaxDistance = 30.0f;
+constexpr float kChaseMaxDistance = 120.0f;
 
 void ResetAircraftToStart(Aircraft& aircraft, LocalTransform& local, WorldTransform& world)
 {

@@ -79,7 +79,7 @@ struct CrashState
 
 struct ChaseCamera
 {
-    float cameraDistance = 1.25f;
+    float cameraDistance = 45.0f;
     float heightRatio = 0.7f;
     float boundsMargin = 0.75f;
     float followRate = 25.0f;
