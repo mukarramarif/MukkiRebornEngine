@@ -16,6 +16,8 @@ namespace
 constexpr float kGravity = 9.81f;
 constexpr float kTwoPi = 6.28318530718f;
 constexpr float kFoldThreshold = 0.2f;
+// Blend between the displacement Jacobian determinant (0) and its minor eigenvalue (1).
+constexpr float kMinorEigenvalueWeight = 0.5f;
 
 // Deterministic SplitMix64 stream used for the spectrum phases (same pattern as the PCG terrain).
 class SplitMix64
@@ -425,14 +427,26 @@ void OceanSimulation::Update(float timeSeconds, OceanFrameData& outData)
     outData.foam.resize(count);
     for (std::size_t index = 0; index < count; ++index)
     {
-        const float dxx = displacementXx[index];
-        const float dzz = displacementZz[index];
-        const float dxz = displacementXz[index];
-        const float jacobian = (1.0f + dxx) * (1.0f + dzz) - dxz * dxz;
-        const float coverage =
-            std::clamp((kFoldThreshold - jacobian) / kFoldThreshold, 0.0f, 1.0f);
-        outData.foam[index] = coverage * coverage * (3.0f - 2.0f * coverage);
+        outData.foam[index] = EvaluateOceanFoamCoverage(
+            displacementXx[index],
+            displacementZz[index],
+            displacementXz[index]);
     }
+}
+
+float EvaluateOceanFoamCoverage(float displacementXx, float displacementZz, float displacementXz)
+{
+    const float a = 1.0f + displacementXx;
+    const float d = 1.0f + displacementZz;
+    const float b = displacementXz;
+    const float jacobian = a * d - b * b;
+    // Minor eigenvalue of the 2x2 horizontal displacement Jacobian: drops when the surface
+    // compresses along one axis even while the determinant stays near one.
+    const float spread = std::sqrt((a - d) * (a - d) + 4.0f * b * b);
+    const float minorEigenvalue = 0.5f * (a + d - spread);
+    const float foldMetric = std::lerp(jacobian, minorEigenvalue, kMinorEigenvalueWeight);
+    const float coverage = std::clamp((kFoldThreshold - foldMetric) / kFoldThreshold, 0.0f, 1.0f);
+    return coverage * coverage * (3.0f - 2.0f * coverage);
 }
 
 } // namespace mukki
