@@ -998,6 +998,34 @@ void DeferredRenderer::ApplyDecorations(PcgDecorationModels& models)
     landmarkRequest.ratios = {0.45f, 0.18f, 0.08f};
     landmarkRequest.distancesMeters = {180.0f, 600.0f, 1400.0f};
 
+    // Groundcover: one static world-space model with one primitive per merged batch. The model
+    // is passed by reference (UploadModel only reads it); copying the ~100 MB of merged vertices
+    // would double the transient memory footprint. Added before the props so the grass keeps its
+    // draw item budget even when a dense grammar overflows the prop budget.
+    if (models.groundcover.has_value())
+    {
+        const std::optional<std::size_t> modelIndex = UploadModel(
+            std::filesystem::path{"pcg_groundcover"},
+            *models.groundcover,
+            ModelFitMode::None);
+        if (modelIndex.has_value())
+        {
+            const std::size_t drawItems = m_models[*modelIndex]->drawItems.size();
+            if (m_sceneDrawItems.size() + m_modelDrawItems.size() + drawItems < kMaxObjectData)
+            {
+                AddModelInstance(
+                    *modelIndex,
+                    glm::mat4{1.0f},
+                    models.groundcoverCastShadows,
+                    models.groundcoverGi);
+            }
+            else
+            {
+                MRE_WARN("Groundcover batches do not fit the draw item budget");
+            }
+        }
+    }
+
     // Props: one instance per prop; the model cache shares geometry and BLASes per asset.
     for (const PcgPropInstance& prop : models.props)
     {
@@ -1025,33 +1053,6 @@ void DeferredRenderer::ApplyDecorations(PcgDecorationModels& models)
             break;
         }
         AddModelInstance(*modelIndex, prop.transform, prop.castShadows, prop.gi);
-    }
-
-    // Groundcover: one static world-space model with one primitive per merged batch. The model
-    // is passed by reference (UploadModel only reads it); copying the ~100 MB of merged vertices
-    // would double the transient memory footprint.
-    if (models.groundcover.has_value())
-    {
-        const std::optional<std::size_t> modelIndex = UploadModel(
-            std::filesystem::path{"pcg_groundcover"},
-            *models.groundcover,
-            ModelFitMode::None);
-        if (modelIndex.has_value())
-        {
-            const std::size_t drawItems = m_models[*modelIndex]->drawItems.size();
-            if (m_sceneDrawItems.size() + m_modelDrawItems.size() + drawItems < kMaxObjectData)
-            {
-                AddModelInstance(
-                    *modelIndex,
-                    glm::mat4{1.0f},
-                    models.groundcoverCastShadows,
-                    models.groundcoverGi);
-            }
-            else
-            {
-                MRE_WARN("Groundcover batches do not fit the draw item budget");
-            }
-        }
     }
 
     m_firstDecorationInstance = firstDecoration;
@@ -2639,24 +2640,44 @@ void DeferredRenderer::UploadMorphData(std::uint32_t frameIndex)
         return;
     }
 
-    const std::size_t itemCount = m_sceneDrawItems.size() + m_modelDrawItems.size();
-    if (itemCount > kMaxObjectData)
+    const std::size_t itemCount = m_activeDrawItemCount;
+    if (itemCount == 0 || itemCount > kMaxObjectData)
     {
         return;
     }
 
-    std::vector<GpuMorphData> morphData(itemCount);
-    std::vector<float> weights(2ull * itemCount * kMaxMorphTargets, 0.0f);
+    // Scene draw items (the ground plane) never morph; model draw items use the active (visible
+    // raster) object-data indices assigned by UpdateObjectData.
+    const auto activeMorph = [](const DrawItem& draw) {
+        return draw.visible && draw.raster && draw.morphTargetCount > 0;
+    };
+    const auto anyMorph = std::find_if(
+        m_modelDrawItems.begin(), m_modelDrawItems.end(), activeMorph);
+    if (anyMorph == m_modelDrawItems.end())
+    {
+        return; // nothing reads the morph buffers this frame
+    }
 
-    // Scene draw items (the ground plane) never morph; model draw items start after them.
-    std::size_t index = m_sceneDrawItems.size();
-    for (std::size_t item = 0; item < m_modelDrawItems.size(); ++item, ++index)
+    if (m_morphDataScratch.size() < itemCount)
+    {
+        m_morphDataScratch.resize(itemCount);
+    }
+    const std::size_t weightCount = 2ull * itemCount * kMaxMorphTargets;
+    if (m_morphWeightScratch.size() < weightCount)
+    {
+        m_morphWeightScratch.resize(weightCount);
+    }
+    std::vector<GpuMorphData>& morphData = m_morphDataScratch;
+    std::vector<float>& weights = m_morphWeightScratch;
+
+    for (std::size_t item = 0; item < m_modelDrawItems.size(); ++item)
     {
         const DrawItem& draw = m_modelDrawItems[item];
-        if (draw.morphTargetCount == 0)
+        if (!activeMorph(draw))
         {
             continue;
         }
+        const std::size_t index = draw.pushConstants.drawIndex;
         morphData[index].data = glm::uvec4{
             draw.morphBufferIndex,
             draw.morphTargetCount,
@@ -2667,6 +2688,12 @@ void DeferredRenderer::UploadMorphData(std::uint32_t frameIndex)
             static_cast<std::uint32_t>((itemCount + index) * kMaxMorphTargets),
             0u,
             0u};
+        const std::size_t currentOffset = morphData[index].offsets.x;
+        const std::size_t previousOffset = morphData[index].offsets.y;
+        std::fill_n(weights.begin() + static_cast<std::ptrdiff_t>(currentOffset),
+                    draw.morphTargetCount, 0.0f);
+        std::fill_n(weights.begin() + static_cast<std::ptrdiff_t>(previousOffset),
+                    draw.morphTargetCount, 0.0f);
 
         // The owning instance drives the weights (defaults or the evaluated clip).
         const SceneObjectInstance* owner = nullptr;
@@ -2686,7 +2713,7 @@ void DeferredRenderer::UploadMorphData(std::uint32_t frameIndex)
 
         const PoseData& pose = owner->animation->pose;
         const PoseData& previousPose = owner->animation->previousPose;
-        const auto writeWeights = [&](const PoseData& source, std::size_t weightOffset) {
+        const auto writeWeights = [&draw, &weights](const PoseData& source, std::size_t weightOffset) {
             if (draw.nodeIndex < 0 || draw.nodeIndex >= static_cast<int>(source.nodeWeights.size()))
             {
                 return;
@@ -2700,14 +2727,14 @@ void DeferredRenderer::UploadMorphData(std::uint32_t frameIndex)
                 weights[weightOffset + target] = nodeWeights[target];
             }
         };
-        writeWeights(pose, morphData[index].offsets.x);
-        writeWeights(previousPose, morphData[index].offsets.y);
+        writeWeights(pose, currentOffset);
+        writeWeights(previousPose, previousOffset);
     }
 
     m_morphDataBuffers[frameIndex]->Write(
         morphData.data(),
-        morphData.size() * sizeof(GpuMorphData));
-    m_morphWeightBuffers[frameIndex]->Write(weights.data(), weights.size() * sizeof(float));
+        itemCount * sizeof(GpuMorphData));
+    m_morphWeightBuffers[frameIndex]->Write(weights.data(), weightCount * sizeof(float));
 }
 
 void DeferredRenderer::UpdateAnimatedDrawTransforms()
@@ -3579,9 +3606,9 @@ void DeferredRenderer::UpdateObjectData(std::uint32_t frameIndex)
     MRE_ASSERT(frameIndex < m_objectDataBuffers.size(), "Frame index out of range");
     MRE_ASSERT(m_objectDataBuffers[frameIndex] != nullptr, "Object data buffer is missing");
 
-    const std::size_t itemCount = m_sceneDrawItems.size() + m_modelDrawItems.size();
-    MRE_ASSERT(itemCount <= kMaxObjectData, "Too many draw items for the object data buffer");
-    if (itemCount > kMaxObjectData)
+    const std::size_t totalItemCount = m_sceneDrawItems.size() + m_modelDrawItems.size();
+    MRE_ASSERT(totalItemCount <= kMaxObjectData, "Too many draw items for the object data buffer");
+    if (totalItemCount > kMaxObjectData)
     {
         return;
     }
@@ -3592,11 +3619,11 @@ void DeferredRenderer::UpdateObjectData(std::uint32_t frameIndex)
     }
     std::vector<glm::mat4>& historyModels = m_historyModels[frameIndex];
 
-    if (historyModels.size() != itemCount)
+    if (historyModels.size() != totalItemCount)
     {
         // Draw items were added or removed: assume no motion for one frame.
         historyModels.clear();
-        historyModels.reserve(itemCount);
+        historyModels.reserve(totalItemCount);
         for (const DrawItem& item : m_sceneDrawItems)
         {
             historyModels.push_back(item.pushConstants.model);
@@ -3607,53 +3634,72 @@ void DeferredRenderer::UpdateObjectData(std::uint32_t frameIndex)
         }
     }
 
-    std::vector<GpuObjectData> objectData{};
-    objectData.resize(itemCount);
-    std::vector<GpuMeshDraw> meshDraws{};
-    meshDraws.resize(itemCount);
-    // Hidden LOD copies and ray tracing proxies must not reserve meshlet compaction capacity.
-    std::vector<bool> meshIncluded(itemCount, false);
+    // Reuse the scratch vectors across frames; resizing a value-initialized vector of ~70k
+    // 432-byte object records every frame cost more than filling the visible ones.
+    if (m_objectDataScratch.size() < totalItemCount + 1u)
+    {
+        m_objectDataScratch.resize(totalItemCount + 1u);
+    }
+    if (m_meshDrawScratch.size() < totalItemCount)
+    {
+        m_meshDrawScratch.resize(totalItemCount);
+    }
+    std::vector<GpuObjectData>& objectData = m_objectDataScratch;
+    std::vector<GpuMeshDraw>& meshDraws = m_meshDrawScratch;
 
-    std::size_t index = 0;
-    const auto updateItem = [&objectData, &meshDraws, &meshIncluded, &historyModels, &index](DrawItem& item) {
-        objectData[index].previousModel = historyModels[index];
-        objectData[index].specular = item.specular;
-        objectData[index].specularTextureIndices = item.specularTextureIndices;
-        objectData[index].specularSamplerIndices = item.specularSamplerIndices;
-        objectData[index].volume = item.volume;
-        objectData[index].attenuation = item.attenuation;
-        objectData[index].volumeTextureIndices = item.volumeTextureIndices;
-        objectData[index].volumeSamplerIndices = item.volumeSamplerIndices;
-        objectData[index].alpha = item.alpha;
-        objectData[index].sheen = item.sheen;
-        objectData[index].sheenTextureIndices = item.sheenTextureIndices;
-        objectData[index].sheenSamplerIndices = item.sheenSamplerIndices;
-        objectData[index].clearcoat = item.clearcoat;
-        objectData[index].clearcoatTextureIndices = item.clearcoatTextureIndices;
-        objectData[index].clearcoatSamplerIndices = item.clearcoatSamplerIndices;
-        objectData[index].emissive = item.emissive;
-        objectData[index].emissiveTextureIndices = item.emissiveTextureIndices;
-        objectData[index].emissiveSamplerIndices = item.emissiveSamplerIndices;
-        objectData[index].subsurface = item.subsurface;
-        objectData[index].subsurfaceTextureIndices = item.subsurfaceTextureIndices;
-        objectData[index].subsurfaceSamplerIndices = item.subsurfaceSamplerIndices;
-        objectData[index].uvTransform = item.uvTransform;
-        objectData[index].skinning = glm::uvec4{
+    // Only visible raster items get GPU object-data/mesh-draw slots. Hidden static-LOD copies and
+    // the ray tracing terrain proxy would otherwise dominate the per-frame upload (the dense
+    // terrain scene has ~68k items but only ~8k active ones). History transforms are still tracked
+    // for every item so a LOD copy that becomes visible keeps correct motion vectors.
+    std::size_t historyIndex = 0;
+    std::size_t activeCount = 0;
+    const auto updateItem = [&](DrawItem& item) {
+        const glm::mat4 previousModel = historyModels[historyIndex];
+        historyModels[historyIndex] = item.pushConstants.model;
+        ++historyIndex;
+        if (!item.visible || !item.raster)
+        {
+            item.compactedOffset = kMeshletCullDisabled;
+            return;
+        }
+        const std::size_t index = activeCount++;
+        GpuObjectData& data = objectData[index];
+        data.previousModel = previousModel;
+        data.specular = item.specular;
+        data.specularTextureIndices = item.specularTextureIndices;
+        data.specularSamplerIndices = item.specularSamplerIndices;
+        data.volume = item.volume;
+        data.attenuation = item.attenuation;
+        data.volumeTextureIndices = item.volumeTextureIndices;
+        data.volumeSamplerIndices = item.volumeSamplerIndices;
+        data.alpha = item.alpha;
+        data.sheen = item.sheen;
+        data.sheenTextureIndices = item.sheenTextureIndices;
+        data.sheenSamplerIndices = item.sheenSamplerIndices;
+        data.clearcoat = item.clearcoat;
+        data.clearcoatTextureIndices = item.clearcoatTextureIndices;
+        data.clearcoatSamplerIndices = item.clearcoatSamplerIndices;
+        data.emissive = item.emissive;
+        data.emissiveTextureIndices = item.emissiveTextureIndices;
+        data.emissiveSamplerIndices = item.emissiveSamplerIndices;
+        data.subsurface = item.subsurface;
+        data.subsurfaceTextureIndices = item.subsurfaceTextureIndices;
+        data.subsurfaceSamplerIndices = item.subsurfaceSamplerIndices;
+        data.uvTransform = item.uvTransform;
+        data.skinning = glm::uvec4{
             item.jointOffset,
             item.previousJointOffset,
             item.jointCount,
             item.jointCount > 0 ? 1u : 0u};
         item.pushConstants.drawIndex = static_cast<std::uint32_t>(index);
-        meshDraws[index].meshletOffset = item.meshletOffset;
-        meshDraws[index].meshletCount = item.meshletCount;
-        meshDraws[index].vertexIndexBase = item.meshletVertexIndexBase;
-        meshDraws[index].triangleBase = item.meshletTriangleBase;
-        meshDraws[index].vertexBufferIndex = item.vertexBufferIndex;
-        meshDraws[index].meshletBufferIndex = item.meshletBufferIndex;
-        meshDraws[index].compactedOffset = item.compactedOffset;
-        meshIncluded[index] = item.visible && item.raster;
-        historyModels[index] = item.pushConstants.model;
-        ++index;
+        GpuMeshDraw& meshDraw = meshDraws[index];
+        meshDraw.meshletOffset = item.meshletOffset;
+        meshDraw.meshletCount = item.meshletCount;
+        meshDraw.vertexIndexBase = item.meshletVertexIndexBase;
+        meshDraw.triangleBase = item.meshletTriangleBase;
+        meshDraw.vertexBufferIndex = item.vertexBufferIndex;
+        meshDraw.meshletBufferIndex = item.meshletBufferIndex;
+        meshDraw.compactedOffset = kMeshletCullDisabled;
     };
 
     for (DrawItem& item : m_sceneDrawItems)
@@ -3664,18 +3710,21 @@ void DeferredRenderer::UpdateObjectData(std::uint32_t frameIndex)
     {
         updateItem(item);
     }
+    m_activeDrawItemCount = activeCount;
 
     // One extra object data slot backs the procedural grass. The grass fragment writes this index
     // into the G-buffer position.w so the lighting pass fetches valid (neutral) material data and
     // its texture fetches read the white default instead of unbound descriptors.
     m_grassObjectIndex = 0u;
-    if (m_grassActive && objectData.size() < kMaxObjectData)
+    std::size_t objectDataCount = activeCount;
+    if (m_grassActive && activeCount < kMaxObjectData)
     {
         const std::uint32_t whiteIndex = m_whiteTexture->GetBindlessIndex();
         const std::uint32_t samplerIndex =
             GetSamplerIndex(rhi::AddressMode::Repeat, rhi::AddressMode::Repeat);
 
-        GpuObjectData grass{};
+        GpuObjectData& grass = objectData[activeCount];
+        grass = GpuObjectData{};
         grass.specular = glm::vec4{1.0f, 1.0f, 1.0f, 1.0f};
         grass.specularTextureIndices = glm::uvec4{whiteIndex, whiteIndex, 0u, 0u};
         grass.specularSamplerIndices = glm::uvec4{samplerIndex, samplerIndex, 0u, 0u};
@@ -3693,8 +3742,8 @@ void DeferredRenderer::UpdateObjectData(std::uint32_t frameIndex)
         grass.subsurfaceTextureIndices = glm::uvec4{whiteIndex, whiteIndex, 0u, 0u};
         grass.subsurfaceSamplerIndices = glm::uvec4{samplerIndex, samplerIndex, 0u, 0u};
         grass.uvTransform = glm::uvec4{0xFFFFFFFFu, 0u, 0u, 0u};
-        m_grassObjectIndex = static_cast<std::uint32_t>(objectData.size());
-        objectData.push_back(grass);
+        m_grassObjectIndex = static_cast<std::uint32_t>(activeCount);
+        objectDataCount = activeCount + 1u;
     }
 
     // Assign the per-frame compacted meshlet slices and rearm the indirect mesh-task commands. The
@@ -3709,10 +3758,10 @@ void DeferredRenderer::UpdateObjectData(std::uint32_t frameIndex)
     std::uint32_t compactedOffset = 0;
     if (m_meshletCompactionActive)
     {
-        for (std::size_t drawIndex = 0; drawIndex < meshDraws.size(); ++drawIndex)
+        for (std::size_t drawIndex = 0; drawIndex < activeCount; ++drawIndex)
         {
             GpuMeshDraw& draw = meshDraws[drawIndex];
-            if (draw.meshletCount == 0 || !meshIncluded[drawIndex])
+            if (draw.meshletCount == 0)
             {
                 draw.compactedOffset = kMeshletCullDisabled;
                 continue;
@@ -3721,53 +3770,75 @@ void DeferredRenderer::UpdateObjectData(std::uint32_t frameIndex)
             compactedOffset += draw.meshletCount;
             if (compactedOffset > kMeshletCompactionCapacity)
             {
+                MRE_WARN(
+                    "Meshlet compaction capacity exceeded ({} > {} meshlets), falling back to "
+                    "direct dispatch",
+                    compactedOffset,
+                    kMeshletCompactionCapacity);
                 m_meshletCompactionActive = false;
                 break;
             }
         }
     }
 
-    if (m_meshletCompactionActive && !meshDraws.empty())
+    if (m_meshletCompactionActive && activeCount > 0)
     {
         // groupCountY/Z stay 1; only groupCountX is accumulated by the cull dispatch.
-        std::vector<std::uint32_t> commands(meshDraws.size() * 3u, 1u);
-        for (std::size_t draw = 0; draw < meshDraws.size(); ++draw)
+        if (m_meshCommandScratch.size() < activeCount * 3u)
         {
-            commands[draw * 3u] = 0u;
+            m_meshCommandScratch.resize(activeCount * 3u);
+        }
+        for (std::size_t draw = 0; draw < activeCount; ++draw)
+        {
+            m_meshCommandScratch[draw * 3u] = 0u;
+            m_meshCommandScratch[draw * 3u + 1u] = 1u;
+            m_meshCommandScratch[draw * 3u + 2u] = 1u;
         }
         m_meshletCommandBuffers[frameIndex]->Write(
-            commands.data(),
-            commands.size() * sizeof(std::uint32_t));
+            m_meshCommandScratch.data(),
+            activeCount * 3u * sizeof(std::uint32_t));
     }
     else
     {
-        for (GpuMeshDraw& draw : meshDraws)
+        for (std::size_t draw = 0; draw < activeCount; ++draw)
         {
-            draw.compactedOffset = kMeshletCullDisabled;
+            meshDraws[draw].compactedOffset = kMeshletCullDisabled;
         }
     }
 
-    index = 0;
+    std::size_t activeIndex = 0;
+    const auto copyCompactedOffset = [&activeIndex, &meshDraws](DrawItem& item) {
+        if (item.visible && item.raster)
+        {
+            item.compactedOffset = meshDraws[activeIndex++].compactedOffset;
+        }
+        else
+        {
+            item.compactedOffset = kMeshletCullDisabled;
+        }
+    };
     for (DrawItem& item : m_sceneDrawItems)
     {
-        item.compactedOffset = meshDraws[index].compactedOffset;
-        ++index;
+        copyCompactedOffset(item);
     }
     for (DrawItem& item : m_modelDrawItems)
     {
-        item.compactedOffset = meshDraws[index].compactedOffset;
-        ++index;
+        copyCompactedOffset(item);
     }
 
-    if (!objectData.empty())
+    if (objectDataCount > 0)
     {
-        m_objectDataBuffers[frameIndex]->Write(objectData.data(), objectData.size() * sizeof(GpuObjectData));
+        m_objectDataBuffers[frameIndex]->Write(
+            objectData.data(),
+            objectDataCount * sizeof(GpuObjectData));
     }
 
-    if (!meshDraws.empty() && frameIndex < m_meshDrawBuffers.size() &&
+    if (activeCount > 0 && frameIndex < m_meshDrawBuffers.size() &&
         m_meshDrawBuffers[frameIndex] != nullptr)
     {
-        m_meshDrawBuffers[frameIndex]->Write(meshDraws.data(), meshDraws.size() * sizeof(GpuMeshDraw));
+        m_meshDrawBuffers[frameIndex]->Write(
+            meshDraws.data(),
+            activeCount * sizeof(GpuMeshDraw));
     }
 
     UploadJointPalettes(frameIndex);
@@ -6350,6 +6421,16 @@ void DeferredRenderer::BuildShadowMeshletCull(std::uint32_t frameIndex)
     const bool fits = commandCount <= kMaxShadowViews * kMaxObjectData &&
                       meshletCount <= kShadowMeshletCompactionCapacity;
     m_shadowMeshletCompactionActive = resourcesAvailable && fits;
+    if (resourcesAvailable && !fits)
+    {
+        MRE_WARN(
+            "Shadow meshlet compaction capacity exceeded ({} > {} commands, {} > {} meshlets), "
+            "falling back to direct dispatch",
+            commandCount,
+            kMaxShadowViews * kMaxObjectData,
+            meshletCount,
+            kShadowMeshletCompactionCapacity);
+    }
     if (!m_shadowMeshletCompactionActive)
     {
         for (ShadowView& view : m_shadowViews)

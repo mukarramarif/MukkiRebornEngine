@@ -1,6 +1,81 @@
 {
   "assets": [
     {
+      "alphaMode": "mask",
+      "biomes": [
+        "forest"
+      ],
+      "bounds": {
+        "max": [
+          9.801860809326172,
+          17.405908584594727,
+          6.1308417320251465
+        ],
+        "min": [
+          -5.787525177001953,
+          0.0,
+          -7.3355817794799805
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "atlas_cedar",
+      "lodDistances": [],
+      "name": "Atlas Cedar",
+      "role": "landmark",
+      "source": "atlas-cedar-332.gltf",
+      "variants": [
+        {
+          "id": "default",
+          "lodNodes": [
+            "Atlas Cedar"
+          ],
+          "nodeFilter": [
+            "Atlas Cedar"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "mask",
+      "biomes": [
+        "grassland",
+        "rock"
+      ],
+      "bounds": {
+        "max": [
+          0.9654923677444458,
+          1.5870195627212524,
+          1.0101077556610107
+        ],
+        "min": [
+          -1.0539040565490723,
+          -0.0017346853855997324,
+          -1.0411107540130615
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "big_sagebrush",
+      "lodDistances": [],
+      "name": "Big Sagebrush",
+      "role": "landmark",
+      "source": "big-sagebrush-32820.gltf",
+      "variants": [
+        {
+          "id": "default",
+          "lodNodes": [
+            "Big Sagebrush"
+          ],
+          "nodeFilter": [
+            "Big Sagebrush"
+          ]
+        }
+      ]
+    },
+    {
       "alphaMode": "opaque",
       "biomes": [
         "grassland",
@@ -35,6 +110,43 @@
           ],
           "nodeFilter": [
             "boulder_01"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "mask",
+      "biomes": [
+        "forest"
+      ],
+      "bounds": {
+        "max": [
+          6.872186183929443,
+          32.09475326538086,
+          5.542391777038574
+        ],
+        "min": [
+          -4.257051467895508,
+          0.0,
+          -5.269786834716797
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "coast_redwood",
+      "lodDistances": [],
+      "name": "Coast Redwood",
+      "role": "landmark",
+      "source": "coast-redwood-2091.gltf",
+      "variants": [
+        {
+          "id": "default",
+          "lodNodes": [
+            "Coast Redwood"
+          ],
+          "nodeFilter": [
+            "Coast Redwood"
           ]
         }
       ]
@@ -149,6 +261,43 @@
           ],
           "nodeFilter": [
             "dead_tree_trunk_02"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "mask",
+      "biomes": [
+        "forest"
+      ],
+      "bounds": {
+        "max": [
+          10.561671257019043,
+          24.584766387939453,
+          8.757574081420898
+        ],
+        "min": [
+          -5.273308277130127,
+          0.0,
+          -9.220926284790039
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "deodar_cedar",
+      "lodDistances": [],
+      "name": "Deodar Cedar",
+      "role": "landmark",
+      "source": "deodar-cedar-2558.gltf",
+      "variants": [
+        {
+          "id": "default",
+          "lodNodes": [
+            "Deodar Cedar"
+          ],
+          "nodeFilter": [
+            "Deodar Cedar"
           ]
         }
       ]
@@ -438,6 +587,80 @@
           ],
           "nodeFilter": [
             "drone_rock_02_LOD0"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "mask",
+      "biomes": [
+        "forest"
+      ],
+      "bounds": {
+        "max": [
+          9.755244255065918,
+          26.501583099365234,
+          9.200600624084473
+        ],
+        "min": [
+          -8.332357406616211,
+          0.0,
+          -9.177796363830566
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "norfolk_island_pine",
+      "lodDistances": [],
+      "name": "Norfolk Island Pine",
+      "role": "landmark",
+      "source": "norfolk-island-pine-5183.gltf",
+      "variants": [
+        {
+          "id": "default",
+          "lodNodes": [
+            "Norfolk Island Pine"
+          ],
+          "nodeFilter": [
+            "Norfolk Island Pine"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "mask",
+      "biomes": [
+        "forest"
+      ],
+      "bounds": {
+        "max": [
+          11.418387413024902,
+          32.52993392944336,
+          10.799657821655273
+        ],
+        "min": [
+          -8.739103317260742,
+          0.0,
+          -10.284684181213379
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "norway_spruce",
+      "lodDistances": [],
+      "name": "Norway Spruce",
+      "role": "landmark",
+      "source": "norway-spruce-2203.gltf",
+      "variants": [
+        {
+          "id": "default",
+          "lodNodes": [
+            "Norway Spruce"
+          ],
+          "nodeFilter": [
+            "Norway Spruce"
           ]
         }
       ]
@@ -973,6 +1196,44 @@
           ],
           "nodeFilter": [
             "rock_moss_set_02_rock07"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "mask",
+      "biomes": [
+        "grassland",
+        "rock"
+      ],
+      "bounds": {
+        "max": [
+          0.830014169216156,
+          1.7748216390609741,
+          0.8142293691635132
+        ],
+        "min": [
+          -0.8511311411857605,
+          -0.002876199083402753,
+          -0.7816144227981567
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "rosemary",
+      "lodDistances": [],
+      "name": "Rosemary",
+      "role": "landmark",
+      "source": "rosemary-32641.gltf",
+      "variants": [
+        {
+          "id": "default",
+          "lodNodes": [
+            "Rosemary"
+          ],
+          "nodeFilter": [
+            "Rosemary"
           ]
         }
       ]
@@ -1517,6 +1778,43 @@
           ],
           "nodeFilter": [
             "vdspdazqa_LOD0_TIER2_000"
+          ]
+        }
+      ]
+    },
+    {
+      "alphaMode": "mask",
+      "biomes": [
+        "forest"
+      ],
+      "bounds": {
+        "max": [
+          10.057637214660645,
+          27.738210678100586,
+          9.83407211303711
+        ],
+        "min": [
+          -10.286035537719727,
+          -0.834631085395813,
+          -8.378620147705078
+        ]
+      },
+      "castShadows": true,
+      "collision": true,
+      "gi": true,
+      "id": "western_redcedar",
+      "lodDistances": [],
+      "name": "Western Redcedar",
+      "role": "landmark",
+      "source": "western-redcedar-921004.gltf",
+      "variants": [
+        {
+          "id": "default",
+          "lodNodes": [
+            "Western Redcedar"
+          ],
+          "nodeFilter": [
+            "Western Redcedar"
           ]
         }
       ]

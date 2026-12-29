@@ -129,8 +129,9 @@ TEST(PcgCatalog, ImportsTheAssetLibrary)
     std::string error{};
     ASSERT_TRUE(ImportPcgCatalog(assetRoot, catalog, error)) << error;
     // 31 metadata-driven Poly Haven/Quixel assets (the original 11, the tree pack, the added
-    // trees/rocks and the two snow items) plus the two plain scene.gltf exports (tree, tree2).
-    ASSERT_EQ(catalog.assets.size(), 33u);
+    // trees/rocks and the two snow items), the two plain scene.gltf exports (tree, tree2) and
+    // the eight loose top-level tree glTFs.
+    ASSERT_EQ(catalog.assets.size(), 41u);
 
     const PcgAsset* treeRibbon = FindPcgAsset(catalog, "tree");
     ASSERT_NE(treeRibbon, nullptr);
@@ -239,6 +240,35 @@ TEST(PcgCatalog, ImportsTheAssetLibrary)
     ASSERT_NE(snowBank, nullptr);
     EXPECT_EQ(snowBank->role, "prop");
     ASSERT_EQ(snowBank->variants.size(), 1u);
+
+    // Loose world-scale tree glTFs exported at the catalog root: one default variant filtered to
+    // the species root node (keeping bark and leaf), cutout-foliage alpha mode and the landmark
+    // role so the authored metre scale is preserved.
+    const char* const looseTreeIds[] = {
+        "atlas_cedar",
+        "big_sagebrush",
+        "coast_redwood",
+        "deodar_cedar",
+        "norfolk_island_pine",
+        "norway_spruce",
+        "rosemary",
+        "western_redcedar",
+    };
+    for (const char* id : looseTreeIds)
+    {
+        const PcgAsset* tree = FindPcgAsset(catalog, id);
+        ASSERT_NE(tree, nullptr) << id;
+        EXPECT_EQ(tree->role, "landmark") << id;
+        EXPECT_EQ(tree->alphaMode, "mask") << id;
+        ASSERT_EQ(tree->variants.size(), 1u) << id;
+        EXPECT_EQ(tree->variants[0].id, "default") << id;
+        ASSERT_EQ(tree->variants[0].nodeFilter.size(), 1u) << id;
+        EXPECT_FALSE(tree->variants[0].nodeFilter[0].empty()) << id;
+    }
+    const PcgAsset* redwood = FindPcgAsset(catalog, "coast_redwood");
+    ASSERT_NE(redwood, nullptr);
+    EXPECT_GT(redwood->Size().y, 20.0f);
+    EXPECT_EQ(redwood->variants[0].nodeFilter[0], "Coast Redwood");
 
     for (const PcgAsset& asset : catalog.assets)
     {
