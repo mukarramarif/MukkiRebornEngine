@@ -20,6 +20,22 @@ std::filesystem::path TempCatalogPath()
     return path;
 }
 
+bool IsGitLfsPointer(const std::filesystem::path& path)
+{
+    std::ifstream stream{path, std::ios::binary};
+    if (!stream)
+    {
+        return false;
+    }
+    std::string firstLine{};
+    std::getline(stream, firstLine);
+    if (!firstLine.empty() && firstLine.back() == '\r')
+    {
+        firstLine.pop_back();
+    }
+    return firstLine.rfind("version https://git-lfs.github.com/spec/v1", 0) == 0;
+}
+
 PcgCatalog MakeCatalog()
 {
     PcgCatalog catalog{};
@@ -123,6 +139,11 @@ TEST(PcgCatalog, ImportsTheAssetLibrary)
     if (!std::filesystem::exists(assetRoot / "Grass_Clumps-d22b2fc3"))
     {
         GTEST_SKIP() << "AssetLibrary/PCG is not checked out";
+    }
+    if (IsGitLfsPointer(
+            assetRoot / "Grass_Clumps-d22b2fc3/gltf/high/grass_clumps_rbdoo_ue_hi_extracted/rbdoo_tier_1.gltf"))
+    {
+        GTEST_SKIP() << "AssetLibrary/PCG model contents are not checked out (Git LFS pointers)";
     }
 
     PcgCatalog catalog{};

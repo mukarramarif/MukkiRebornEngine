@@ -131,7 +131,7 @@ constexpr float kRadiansPerDegree = 0.017453292519943295f;
 
 std::filesystem::path TestBaseDirectory()
 {
-    return std::filesystem::path{"C:/scenes"};
+    return std::filesystem::temp_directory_path() / "mukki_scene_json_tests";
 }
 
 TEST(SceneJson, ParsesObjectsAndLights)

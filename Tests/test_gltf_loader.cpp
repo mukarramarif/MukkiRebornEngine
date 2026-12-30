@@ -25,6 +25,24 @@ std::filesystem::path AssetLibraryRoot()
     return std::filesystem::path{MRE_SOURCE_DIR} / "AssetLibrary";
 }
 
+// Clean CI checkouts without Git LFS objects contain the small LFS pointer text instead of the
+// model; skip asset-dependent tests rather than attempting to parse the pointer as glTF/JSON.
+bool IsGitLfsPointer(const std::filesystem::path& path)
+{
+    std::ifstream stream{path, std::ios::binary};
+    if (!stream)
+    {
+        return false;
+    }
+    std::string firstLine{};
+    std::getline(stream, firstLine);
+    if (!firstLine.empty() && firstLine.back() == '\r')
+    {
+        firstLine.pop_back();
+    }
+    return firstLine.rfind("version https://git-lfs.github.com/spec/v1", 0) == 0;
+}
+
 TEST(GltfLoader, ParsesDiffuseTransmissionMaterials)
 {
     const std::filesystem::path modelPath =
@@ -92,9 +110,9 @@ TEST(GltfLoader, LoadsFlightDemoAirplane)
 {
     const std::filesystem::path modelPath =
         AssetLibraryRoot() / "aviation_aircraft_airplane_model/scene.gltf";
-    if (!std::filesystem::exists(modelPath))
+    if (!std::filesystem::exists(modelPath) || IsGitLfsPointer(modelPath))
     {
-        GTEST_SKIP() << "flight demo airplane asset is not present";
+        GTEST_SKIP() << "flight demo airplane asset is not checked out (Git LFS)";
     }
 
     mukki::GltfModel model{};
@@ -122,9 +140,9 @@ TEST(GltfLoader, LoadsFlightDemoSkyscraper)
 {
     const std::filesystem::path modelPath =
         AssetLibraryRoot() / "skyscraper_with_interior_with_animation_video/scene.gltf";
-    if (!std::filesystem::exists(modelPath))
+    if (!std::filesystem::exists(modelPath) || IsGitLfsPointer(modelPath))
     {
-        GTEST_SKIP() << "flight demo skyscraper asset is not present";
+        GTEST_SKIP() << "flight demo skyscraper asset is not checked out (Git LFS)";
     }
 
     mukki::GltfModel model{};
