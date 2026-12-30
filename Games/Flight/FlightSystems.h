@@ -32,9 +32,11 @@ public:
     void Execute(FrameContext& frame) override;
 
 private:
-    Query<Read<PlayerControlled>, Read<LocalTransform>> m_playerQuery{};
+    Query<Read<PlayerControlled>, Read<LocalTransform>, Read<Aircraft>, Write<EngagementState>> m_playerQuery{};
     Query<Read<RoundState>> m_roundQuery{};
-    Query<Read<EnemyJet>, Read<LocalTransform>, Read<Aircraft>, Write<EnemyAi>, Write<FlightInputState>> m_enemyQuery{};
+    Query<Read<EnemyJet>, Read<LocalTransform>, Read<Aircraft>, Read<Health>, Read<Weapon>, Write<EnemyAi>,
+          Write<FlightInputState>>
+        m_enemyQuery{};
 };
 
 class FlightControlSystem final : public ISystem

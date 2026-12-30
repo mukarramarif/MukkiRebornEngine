@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
@@ -29,6 +30,18 @@ constexpr float kAircraftMuzzleOffset = 4.0f;
 constexpr float kTracerLengthMeters = 14.0f;
 constexpr float kChaseMinDistance = 0.5f;
 constexpr float kChaseMaxDistance = 250.0f;
+
+// Encounter pacing (arcade dogfight director): one engaged bandit at a time, standby wingmen
+// orbiting around the player, and readable attack/evade/extend windows for the pursuer.
+constexpr float kEvadeDurationSeconds = 2.4f;
+constexpr float kEvadeCooldownSeconds = 5.5f;
+constexpr float kRetargetDelaySeconds = 1.2f;
+constexpr float kStandOffRadiusMeters = 1350.0f;
+constexpr float kStandOffHeightMeters = 90.0f;
+constexpr float kStandOffOrbitRate = 0.12f;
+constexpr float kAttackLeadFraction = 0.25f;
+constexpr float kPlayerOnTailDistanceMeters = 1600.0f;
+constexpr float kPlayerOnTailDot = -0.15f;
 
 void ResetAircraftToStart(Aircraft& aircraft, LocalTransform& local, WorldTransform& world)
 {
@@ -64,6 +77,20 @@ bool IsRoundOver(Query<Read<RoundState>>& query, World& world)
         }
     }
     return gameOver;
+}
+
+FlightInput SteeringToward(const LocalTransform& local, const glm::vec3& desiredDirection, float gain)
+{
+    const glm::vec3 direction =
+        glm::length(desiredDirection) > 1.0e-4f ? glm::normalize(desiredDirection) : Forward(local.rotation);
+    const glm::vec3 localDirection = glm::inverse(local.rotation) * direction;
+    const float bank = BankRadians(local.rotation);
+    FlightInput input{};
+    input.pitch = std::clamp(localDirection.y * gain, -1.0f, 1.0f);
+    input.yaw = std::clamp(localDirection.x * gain, -1.0f, 1.0f);
+    input.roll = std::clamp(localDirection.x * gain * 0.85f - bank * 0.55f, -1.0f, 1.0f);
+    input.boost = false;
+    return input;
 }
 
 glm::quat LookRotationToward(const glm::vec3& position, const glm::vec3& target)
@@ -127,6 +154,10 @@ void SpawnEnemyWave(
         ai.minRange = settings.enemyMinRangeMeters;
         ai.fireConeCos = settings.enemyFireConeCos;
         ai.steeringGain = settings.enemySteeringGain;
+        ai.standOffPhase = angle;
+        ai.standOffRadius = kStandOffRadiusMeters + static_cast<float>(i % 2) * 220.0f;
+        ai.standOffHeight = kStandOffHeightMeters;
+        ai.orbitDirection = (i % 2 == 0) ? 1.0f : -1.0f;
 
         Weapon weapon{};
         weapon.fireInterval = settings.enemyFireInterval;
@@ -221,8 +252,11 @@ void EnemyAiSystem::Describe(SystemDesc& desc)
     desc.Reads<EnemyJet>();
     desc.Reads<LocalTransform>();
     desc.Reads<Aircraft>();
+    desc.Reads<Health>();
+    desc.Reads<Weapon>();
     desc.Writes<EnemyAi>();
     desc.Writes<FlightInputState>();
+    desc.Writes<EngagementState>();
 }
 
 void EnemyAiSystem::OnRegister(World& world)
@@ -248,60 +282,209 @@ void EnemyAiSystem::Execute(FrameContext& frame)
         return;
     }
 
-    glm::vec3 targetPosition{0.0f};
-    bool haveTarget = false;
+    Entity player = kInvalidEntity;
+    glm::vec3 playerPosition{0.0f};
+    glm::vec3 playerForward{0.0f, 0.0f, -1.0f};
+    float playerSpeed = 0.0f;
     for (auto chunk : m_playerQuery.Each(frame.world))
     {
         const auto locals = chunk.Read<LocalTransform>();
+        const auto aircrafts = chunk.Read<Aircraft>();
         if (chunk.Count() > 0)
         {
-            targetPosition = locals[0].position;
-            haveTarget = true;
+            player = chunk.Entities()[0];
+            playerPosition = locals[0].position;
+            playerForward = Forward(locals[0].rotation);
+            playerSpeed = aircrafts[0].speed;
             break;
         }
     }
-    if (!haveTarget)
+    if (!IsValid(player))
     {
         return;
     }
 
+    // Encounter director: keep one bandit engaged; standby wingmen orbit the player and hold fire.
+    EngagementState engagement = frame.world.Get<EngagementState>(player);
+    const bool hadActive = IsValid(engagement.activeEnemy) && frame.world.IsAlive(engagement.activeEnemy);
+    if (IsValid(engagement.activeEnemy) && !hadActive)
+    {
+        engagement.activeEnemy = kInvalidEntity;
+        engagement.retargetDelay = kRetargetDelaySeconds;
+    }
+
+    Entity damagedCandidate = kInvalidEntity;
+    float damagedDistanceSq = std::numeric_limits<float>::max();
+    Entity nearestCandidate = kInvalidEntity;
+    float nearestDistanceSq = std::numeric_limits<float>::max();
     for (auto chunk : m_enemyQuery.Each(frame.world))
     {
         const auto locals = chunk.Read<LocalTransform>();
+        const auto healths = chunk.Read<Health>();
+        const auto entities = chunk.Entities();
+        for (std::size_t i = 0; i < chunk.Count(); ++i)
+        {
+            if (healths[i].current <= 0.0f)
+            {
+                continue;
+            }
+            const glm::vec3 offset = locals[i].position - playerPosition;
+            const float distanceSq = glm::dot(offset, offset);
+            if (distanceSq < nearestDistanceSq)
+            {
+                nearestDistanceSq = distanceSq;
+                nearestCandidate = entities[i];
+            }
+            if (healths[i].current < healths[i].maximum && distanceSq < damagedDistanceSq)
+            {
+                damagedDistanceSq = distanceSq;
+                damagedCandidate = entities[i];
+            }
+        }
+    }
+
+    if (hadActive)
+    {
+        // The player chose a different target by hitting it: switch the focus to that wingman.
+        if (IsValid(damagedCandidate) && damagedCandidate != engagement.activeEnemy)
+        {
+            engagement.activeEnemy = damagedCandidate;
+        }
+    }
+    else
+    {
+        if (engagement.retargetDelay > 0.0f)
+        {
+            engagement.retargetDelay = std::max(0.0f, engagement.retargetDelay - frame.deltaTime);
+        }
+        if (engagement.retargetDelay <= 0.0f)
+        {
+            engagement.activeEnemy = IsValid(damagedCandidate) ? damagedCandidate : nearestCandidate;
+        }
+    }
+    frame.world.Get<EngagementState>(player) = engagement;
+    const bool hasActive = IsValid(engagement.activeEnemy) && frame.world.IsAlive(engagement.activeEnemy);
+
+    for (auto chunk : m_enemyQuery.Each(frame.world))
+    {
+        const auto locals = chunk.Read<LocalTransform>();
+        const auto weapons = chunk.Read<Weapon>();
         auto ais = chunk.Write<EnemyAi>();
         auto inputs = chunk.Write<FlightInputState>();
+        const auto entities = chunk.Entities();
+        const float dt = std::max(frame.deltaTime, 0.0f);
+
         for (std::size_t i = 0; i < chunk.Count(); ++i)
         {
             const LocalTransform& local = locals[i];
             EnemyAi& ai = ais[i];
             FlightInputState& state = inputs[i];
+            const Entity enemy = entities[i];
 
-            const glm::vec3 toTarget = targetPosition - local.position;
-            const float distance = glm::length(toTarget);
-            const glm::vec3 direction =
-                distance > 1.0e-4f ? toTarget / distance : Forward(local.rotation);
-            const glm::quat inverseOrientation = glm::inverse(local.rotation);
-            const glm::vec3 localDirection = inverseOrientation * direction;
-
-            const float gain = std::clamp(ai.steeringGain, 0.25f, 4.0f);
-            const float bank = BankRadians(local.rotation);
-            FlightInput input{};
-            input.pitch = std::clamp(localDirection.y * gain, -1.0f, 1.0f);
-            input.yaw = std::clamp(localDirection.x * gain, -1.0f, 1.0f);
-            input.roll = std::clamp(localDirection.x * gain * 0.85f - bank * 0.55f, -1.0f, 1.0f);
-            if (distance > ai.preferredRange + 80.0f)
+            ai.evadeCooldown = std::max(0.0f, ai.evadeCooldown - dt);
+            if (ai.mode == EnemyAiMode::Evade)
             {
+                ai.stateTimer -= dt;
+                if (ai.stateTimer <= 0.0f)
+                {
+                    ai.mode = EnemyAiMode::Attack;
+                    ai.stateTimer = 0.0f;
+                }
+            }
+
+            const bool isActive = hasActive && enemy == engagement.activeEnemy;
+            const glm::quat orientation = glm::normalize(local.rotation);
+            const glm::vec3 enemyForward = Forward(orientation);
+            const glm::vec3 toPlayer = playerPosition - local.position;
+            const float distance = glm::length(toPlayer);
+            const glm::vec3 directionToPlayer = distance > 1.0e-4f ? toPlayer / distance : enemyForward;
+            const float facingDot = glm::dot(enemyForward, directionToPlayer);
+            const bool playerOnTail = distance < kPlayerOnTailDistanceMeters && facingDot < kPlayerOnTailDot;
+
+            if (!isActive)
+            {
+                if (ai.mode != EnemyAiMode::Standby)
+                {
+                    ai.mode = EnemyAiMode::Standby;
+                    ai.stateTimer = 0.0f;
+                }
+                state.fire = false;
+                ai.standOffPhase += dt * kStandOffOrbitRate * ai.orbitDirection;
+                const float layer = static_cast<float>(static_cast<int>(enemy.index % 3u) - 1);
+                const float radius = ai.standOffRadius > 100.0f ? ai.standOffRadius : kStandOffRadiusMeters;
+                const glm::vec3 orbitTarget =
+                    playerPosition + glm::vec3{std::cos(ai.standOffPhase) * radius, layer * ai.standOffHeight,
+                                               std::sin(ai.standOffPhase) * radius};
+                const glm::vec3 desiredDirection = orbitTarget - local.position;
+                FlightInput input = SteeringToward(local, desiredDirection, 1.0f);
+                input.throttle = glm::length(desiredDirection) > 250.0f ? 0.6f : 0.15f;
+                state.input = input;
+                continue;
+            }
+
+            if (ai.mode == EnemyAiMode::Standby)
+            {
+                // Newly promoted by the encounter director.
+                ai.mode = EnemyAiMode::Attack;
+            }
+            if (playerOnTail && ai.mode == EnemyAiMode::Attack && ai.evadeCooldown <= 0.0f)
+            {
+                ai.mode = EnemyAiMode::Evade;
+                ai.stateTimer = kEvadeDurationSeconds;
+                ai.evadeCooldown = kEvadeCooldownSeconds;
+            }
+
+            if (ai.mode == EnemyAiMode::Evade)
+            {
+                state.fire = false;
+                const glm::vec3 breakDirection = enemyForward * 0.35f +
+                                                 Right(orientation) * ai.orbitDirection * 0.9f +
+                                                 Up(orientation) * 0.25f;
+                FlightInput input = SteeringToward(local, breakDirection, 1.2f);
                 input.throttle = 1.0f;
+                state.input = input;
+                continue;
+            }
+
+            if (playerOnTail)
+            {
+                // Evade is cooling down: extend away instead of reversing into the player. This
+                // keeps the bandit in front of a pursuing player and gives a readable firing window.
+                state.fire = false;
+                const glm::vec3 extendDirection = enemyForward + Up(orientation) * 0.06f;
+                FlightInput input = SteeringToward(local, extendDirection, 1.0f);
+                input.throttle = 0.85f;
+                state.input = input;
+                continue;
+            }
+
+            // Attack run: modest lead pursuit on the player's velocity, with throttle management
+            // to avoid constant nose-to-nose merges.
+            const float projectileSpeed = std::max(weapons[i].projectileSpeed, 1.0f);
+            const float leadTime =
+                std::min(distance / projectileSpeed, 1.5f) * kAttackLeadFraction;
+            const glm::vec3 leadPoint = playerPosition + playerForward * playerSpeed * leadTime;
+            glm::vec3 desiredDirection = leadPoint - local.position;
+            if (glm::length(desiredDirection) < 1.0e-4f)
+            {
+                desiredDirection = directionToPlayer;
+            }
+            FlightInput input =
+                SteeringToward(local, desiredDirection, std::clamp(ai.steeringGain, 0.5f, 2.2f));
+            if (distance > ai.preferredRange + 120.0f)
+            {
+                input.throttle = 0.8f;
             }
             else if (distance < ai.minRange)
             {
-                input.throttle = -1.0f;
+                input.throttle = -0.6f;
             }
-            input.boost = false;
-
+            else
+            {
+                input.throttle = 0.2f;
+            }
             state.input = input;
-            state.fire = distance <= ai.fireRange &&
-                         glm::dot(Forward(local.rotation), direction) >= ai.fireConeCos;
+            state.fire = distance <= ai.fireRange && facingDot >= ai.fireConeCos && distance > 80.0f;
         }
     }
 }
@@ -891,6 +1074,7 @@ void GameFlowSystem::Describe(SystemDesc& desc)
     desc.Writes<Weapon>();
     desc.Writes<LocalTransform>();
     desc.Writes<WorldTransform>();
+    desc.Writes<EngagementState>();
     desc.WritesStructure();
 }
 
@@ -934,6 +1118,7 @@ void GameFlowSystem::Execute(FrameContext& frame)
     LocalTransform& local = world.Get<LocalTransform>(player);
     WorldTransform& worldTransform = world.Get<WorldTransform>(player);
     Weapon& weapon = world.Get<Weapon>(player);
+    EngagementState& engagement = world.Get<EngagementState>(player);
 
     round.enemiesRemaining = enemyCount;
     round.attempts = crash.attempts;
@@ -971,6 +1156,7 @@ void GameFlowSystem::Execute(FrameContext& frame)
             state.input = FlightInput{};
             state.fire = false;
             state.resetRequested = false;
+            engagement = EngagementState{};
             round = RoundState{};
             round.wave = 1;
             round.wavePending = true;

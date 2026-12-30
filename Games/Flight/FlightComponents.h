@@ -132,6 +132,13 @@ struct Weapon
     float muzzleOffset = 4.0f;
 };
 
+enum class EnemyAiMode : std::uint8_t
+{
+    Standby = 0, // not the engaged bandit: orbit away from the player and hold fire
+    Attack = 1,  // engaged: pursue and fire when the player is in the gun cone
+    Evade = 2,   // timed break turn when the player gets on its tail
+};
+
 struct EnemyAi
 {
     float fireRange = 900.0f;
@@ -139,6 +146,24 @@ struct EnemyAi
     float minRange = 250.0f;
     float fireConeCos = 0.965f;
     float steeringGain = 1.8f;
+
+    // Runtime behaviour state (initialised by SpawnEnemyWave, not serialised).
+    EnemyAiMode mode = EnemyAiMode::Standby;
+    float stateTimer = 0.0f;     // remaining evade time
+    float evadeCooldown = 0.0f;  // delay before another break turn is allowed
+    float standOffPhase = 0.0f;  // orbit angle around the player while on standby
+    float standOffRadius = 1350.0f;
+    float standOffHeight = 90.0f;
+    float orbitDirection = 1.0f; // +1/-1: orbit and break-turn side, alternated per wingman
+};
+
+// Lives on the player entity. The enemy AI acts as a lightweight encounter director: only
+// activeEnemy is allowed to engage at full aggression/fire; the other wingmen hold an orbit. A
+// short retargetDelay gives the player breathing room after a kill before the next jet engages.
+struct EngagementState
+{
+    Entity activeEnemy = kInvalidEntity;
+    float retargetDelay = 0.0f;
 };
 
 struct Projectile
@@ -197,6 +222,7 @@ MRE_FLIGHT_COMPONENT_TRAITS(mukki::flight::FighterSettings, "Flight.FighterSetti
 MRE_FLIGHT_COMPONENT_TRAITS(mukki::flight::Health, "Flight.Health")
 MRE_FLIGHT_COMPONENT_TRAITS(mukki::flight::Weapon, "Flight.Weapon")
 MRE_FLIGHT_COMPONENT_TRAITS(mukki::flight::EnemyAi, "Flight.EnemyAi")
+MRE_FLIGHT_COMPONENT_TRAITS(mukki::flight::EngagementState, "Flight.EngagementState")
 MRE_FLIGHT_COMPONENT_TRAITS(mukki::flight::Projectile, "Flight.Projectile")
 MRE_FLIGHT_COMPONENT_TRAITS(mukki::flight::RoundState, "Flight.RoundState")
 MRE_FLIGHT_COMPONENT_TRAITS(mukki::flight::StaticObstacle, "Flight.StaticObstacle")

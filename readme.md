@@ -455,9 +455,13 @@ Controls while flying:
 | `R` | reset the plane; on Game Over, restart the round |
 | `F` | toggle flight mode / free camera |
 
-The fighter loop is ECS-driven (`Games/Flight/`): enemy F-16 jets spawn in waves, pursue and fire
-at the player, and clearing a wave advances to the next; player health, score, wave and enemy count
-are shown in a minimal HUD, and reaching zero health ends the round until `R` restarts it in place.
+The fighter loop is ECS-driven (`Games/Flight/`): enemy F-16 jets spawn in waves, and an encounter
+director keeps one bandit engaged at a time - that jet pursues and fires in a readable attack run,
+breaks when the player gets on its tail, then extends during a cooldown window, while the other
+wingmen orbit at standoff distance and hold fire. Damaging a wingman transfers the focus to it and
+killing the engaged jet starts a short retarget delay before the next one attacks; clearing a wave
+advances to the next. Player health, score, wave and enemy count are shown in a minimal HUD, and
+reaching zero health ends the round until `R` restarts it in place.
 An aiming reticle is projected from the aircraft's forward gun line into the camera view (clamped
 to the screen edge when aiming off-screen); the chase camera sits further behind the F-16 by default
 with a larger adjustable POV distance range. The `Flight` tab also exposes speed, altitude, throttle,

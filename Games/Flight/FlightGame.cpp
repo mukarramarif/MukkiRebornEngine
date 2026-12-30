@@ -54,6 +54,7 @@ void RegisterFlightWorldComponents(World& world)
     world.RegisterComponent<Health>();
     world.RegisterComponent<Weapon>();
     world.RegisterComponent<EnemyAi>();
+    world.RegisterComponent<EngagementState>();
     world.RegisterComponent<Projectile>();
     world.RegisterComponent<RoundState>();
     world.RegisterComponent<StaticObstacle>();
@@ -189,6 +190,10 @@ bool PrepareFlightScene(
     if (!world.Has<RoundState>(player))
     {
         world.Emplace<RoundState>(player, RoundState{});
+    }
+    if (!world.Has<EngagementState>(player))
+    {
+        world.Emplace<EngagementState>(player, EngagementState{});
     }
 
     // Static obstacle AABBs come from CPU model metadata, never from the renderer.

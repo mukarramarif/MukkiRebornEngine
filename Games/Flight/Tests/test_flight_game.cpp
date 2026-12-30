@@ -48,6 +48,7 @@ Entity CreatePlayer(
     world.Emplace<RenderObjectId>(entity, RenderObjectId{1});
     world.Emplace<PlayerControlled>(entity, PlayerControlled{});
     world.Emplace<Faction>(entity, Faction{Faction::Value::Player});
+    world.Emplace<EngagementState>(entity, EngagementState{});
     world.Emplace<FlightInputState>(entity, FlightInputState{});
     world.Emplace<CrashState>(entity, CrashState{});
     world.Emplace<ChaseCamera>(entity, ChaseCamera{});
@@ -393,6 +394,65 @@ TEST(FlightAi, EnemyAimsAtPlayerAndFiresInsideCone)
     EXPECT_FALSE(world.Get<FlightInputState>(enemy).fire);
 }
 
+TEST(FlightAi, EncounterDirectorEngagesOneBanditAndRetargetsOnDamage)
+{
+    World world{};
+    RegisterFlightWorldComponents(world);
+    const Entity player = CreatePlayer(world, glm::vec3{0.0f});
+    const glm::quat facingPlayer = glm::angleAxis(glm::pi<float>(), glm::vec3{0.0f, 1.0f, 0.0f});
+    const Entity nearEnemy = CreateEnemy(world, glm::vec3{0.0f, 0.0f, -500.0f}, facingPlayer);
+    const Entity farEnemy = CreateEnemy(world, glm::vec3{0.0f, 0.0f, -800.0f}, facingPlayer);
+
+    EnemyAiSystem ai{};
+    ai.OnRegister(world);
+    FrameContext frame{world, 0.016f};
+    ai.Execute(frame);
+
+    ASSERT_EQ(world.Get<EngagementState>(player).activeEnemy, nearEnemy);
+    EXPECT_TRUE(world.Get<FlightInputState>(nearEnemy).fire);
+    EXPECT_FALSE(world.Get<FlightInputState>(farEnemy).fire);
+    EXPECT_EQ(world.Get<EnemyAi>(nearEnemy).mode, EnemyAiMode::Attack);
+    EXPECT_EQ(world.Get<EnemyAi>(farEnemy).mode, EnemyAiMode::Standby);
+
+    // Damaging a standby wingman hands the engagement over to it instead of splitting fire.
+    world.Get<Health>(farEnemy).current = 20.0f;
+    ai.Execute(frame);
+    EXPECT_EQ(world.Get<EngagementState>(player).activeEnemy, farEnemy);
+    EXPECT_TRUE(world.Get<FlightInputState>(farEnemy).fire);
+    EXPECT_FALSE(world.Get<FlightInputState>(nearEnemy).fire);
+    EXPECT_EQ(world.Get<EnemyAi>(nearEnemy).mode, EnemyAiMode::Standby);
+
+    // Losing the engaged bandit starts a short retarget delay before the next one attacks.
+    world.Destroy(farEnemy);
+    ai.Execute(frame);
+    EXPECT_FALSE(world.Get<FlightInputState>(nearEnemy).fire);
+    for (int i = 0; i < 120; ++i)
+    {
+        ai.Execute(frame);
+    }
+    EXPECT_EQ(world.Get<EngagementState>(player).activeEnemy, nearEnemy);
+    EXPECT_TRUE(world.Get<FlightInputState>(nearEnemy).fire);
+}
+
+TEST(FlightAi, EngagedBanditBreaksWhenPlayerGetsOnItsTailThenExtends)
+{
+    World world{};
+    RegisterFlightWorldComponents(world);
+    // Player is at -Z of the enemy and the enemy flies away toward -Z: the player is on its tail.
+    const Entity player = CreatePlayer(world, glm::vec3{0.0f, 0.0f, -400.0f});
+    const Entity enemy = CreateEnemy(
+        world, glm::vec3{0.0f, 0.0f, -900.0f}, glm::quat{1.0f, 0.0f, 0.0f, 0.0f});
+
+    EnemyAiSystem ai{};
+    ai.OnRegister(world);
+    FrameContext frame{world, 0.016f};
+    ai.Execute(frame);
+
+    ASSERT_EQ(world.Get<EngagementState>(player).activeEnemy, enemy);
+    EXPECT_EQ(world.Get<EnemyAi>(enemy).mode, EnemyAiMode::Evade);
+    EXPECT_FALSE(world.Get<FlightInputState>(enemy).fire);
+}
+
 TEST(FlightWeapon, FiresProjectilesRespectingCooldown)
 {
     World world{};
@@ -487,12 +547,13 @@ TEST(FlightGameFlow, SpawnsWavesEntersGameOverAndRestartsInPlace)
     EXPECT_EQ(world.Get<RoundState>(player).enemiesRemaining, 3);
     EXPECT_TRUE(world.Get<ChaseCamera>(player).valid);
 
-    // Let AI/weapons/projectiles run for a few frames.
+    // Let AI/weapons/projectiles run for a few frames: the engaged bandit opens fire while the
+    // standby wingmen hold their orbit.
     for (int i = 0; i < 4; ++i)
     {
         ASSERT_TRUE(scheduler.Execute(frame));
     }
-    EXPECT_EQ(world.GetEntityCount() > 5u, true);
+    EXPECT_GT(countProjectiles(), 0u);
 
     // Killing the player enters GameOver and stops combat.
     world.Get<Health>(player).current = 0.0f;
