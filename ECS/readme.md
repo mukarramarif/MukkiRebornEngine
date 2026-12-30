@@ -1,12 +1,15 @@
 # ECS, game modules, editor and runtime
 
-Status: **Phases 0-4 implemented** — the ECS core, cached queries, command buffers and deterministic
+Status: **Phases 0-5 implemented** — the ECS core, cached queries, command buffers and deterministic
 scheduler are joined by engine components, MRES v17 typed components, `SceneLoader`, CPU model
 bounds, `PhysicsSystem`, `RenderExtractSystem` + `RendererSceneAdapter`, and the `Games/Flight/`
-fighter-template systems running in the sandbox with a minimal HUD. PlaneController has moved out of
-the engine. Phase 5 (runtime executable and dynamic game-module boundary) is next. Review decisions
-are locked in: game modules are loaded dynamically as shared libraries, engine libraries are shared,
-and the flight demo is extended into a fighter-loop game template with enemy jets and a minimal HUD.
+fighter-template systems. `mukki_core` and `mukki_engine` are shared libraries; `mukki_game_flight`
+is a loadable shared module (`MreCreateGameModule` / `IGameModule`), and the generic `mukki_runtime`
+and `mukki_editor` hosts load it dynamically through `RuntimeHost` without linking game code.
+`mukki_scene_compiler --game/--project` validates game components through the same registry.
+Phase 6 (full editor/PIE parity and sandbox retirement) is next. Review decisions are locked in:
+game modules are loaded dynamically as shared libraries, engine libraries are shared, and the
+flight demo is extended into a fighter-loop game template with enemy jets and a minimal HUD.
 
 This document proposes an archetype/chunk ECS for gameplay simulation, followed by a split into
 engine, game modules, a generic editor executable and a generic runtime executable. The migration is
@@ -625,7 +628,7 @@ Exit: the 7a flight parity checklist and 7b fighter-template checklist in sectio
 sandbox; `--frames` smoke test passes; no flight/fighter simulation state remains outside
 components/systems; `PlaneController` is no longer in the engine sources.
 
-### Phase 5 — Runtime executable and dynamic game-module boundary
+### Phase 5 — Runtime executable and dynamic game-module boundary (implemented)
 
 Deliverables:
 
@@ -746,6 +749,25 @@ hard performance guarantees.
 - **Sandbox host still keeps** its existing terrain/PCG/audio/editor UI paths and generic `PhysicsWorld`
   for scene bodies/terrain; the ECS `PhysicsSystem` is covered by engine tests and will be the world
   physics driver once the runtime host owns the whole simulation (Phase 5/6).
+- **Phase 5 boundary implemented:** `mukki_core` (shared: ECS, scenes/MRES, CPU assets/metadata,
+  physics, utilities, game ABI) and `mukki_engine` (shared: application/audio/renderer/ImGui) have
+  explicit export macros and DLL/so deployment helpers. `Core/Game/GameModule.h` defines
+  `IGameModule`, `GameRegistry` (component serializers, system factories, portable input bindings),
+  presentation DTOs (camera, exhaust, audio loop, `GameUiFrame`) and `MreCreateGameModule` with ABI
+  versioning; `Utilities/DynamicLibrary` wraps `LoadLibrary`/`dlopen`.
+  `Runtime/RuntimeHost` owns the World/Scheduler/module/adapter session, maps host input into the
+  generic snapshot, runs the game schedule plus engine transform/extraction systems, applies
+  presenter requests to the renderer, and exposes `GameUiFrame` to the host's ImGui overlay.
+  `mukki_runtime` is a thin `Application` host (`--project`, `--scene`, `--game`, `--frames`,
+  `--hide-ui`, `--audio-off`); `mukki_editor` is the generic editor shell (scene browser/inspectors/
+  save/compile/Play toggle) and keeps a compatibility `mukki_sandbox.exe` copy. Neither links any
+  game module; `mukki_scene_compiler --game <module>`/`--project <manifest>` loads the module
+  registry dynamically and validates authored components. `Games/Flight/FlightModule.cpp` implements
+  the flight/fighter module (systems, flight input mapping, camera/exhaust/audio presentation, HUD
+  text and gun-line reticle), with `Games/Flight/flight.project.json` and
+  `Games/Flight/Scenes/flight.scene.json` as the project entry points. New tests cover missing/
+  invalid modules, project manifest resolution and loading/reloading the flight module through the
+  dynamic boundary.
 
 ## 10. Decisions and review status
 

@@ -55,6 +55,12 @@ public:
     [[nodiscard]] const Entry* FindByName(std::string_view name) const;
     [[nodiscard]] std::size_t GetCount() const noexcept { return m_entries.size(); }
 
+    void Clear() noexcept
+    {
+        m_entries.clear();
+        m_idsByName.clear();
+    }
+
     void RegisterAllInWorld(World& world) const;
 
 private:

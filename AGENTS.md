@@ -140,27 +140,26 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   `Sandbox/Scenes/sss.scene.json` uses `ThirdParty/glTF-Sample-Assets` (shallow + sparse:
   `Models/DiffuseTransmissionPlant`); `Tests/test_subsurface.cpp` and the loader test cover the LUT
   and the extension parsing.
-- Flight demo: `Sandbox/Scenes/flight.scene.json` spawns a glass skyscraper city with a low-poly
-  airplane as the `playerPlane` object (flight mode auto-enables on load), a 0.9-2.8 km cloud layer
-  and the sunrise HDR environment.
-  `Application/PlaneController` is the arcade flight model (body-local rates scaled by airspeed,
-  bank->turn coupling, auto-level, throttle -> target speed) with tests; the sandbox syncs the
-  plane object through `DeferredRenderer::UpdateSceneObjectTransform` and drives a banked chase
-  camera via `Camera::SetView(position, forward, up)`. The chase camera smooths its pose but is hard
-  capped to the POV offset distance, so the plane stays close at any airspeed (default offset 1.25 m
-  behind / 0.7x above; the `Flight` window's `POV distance` slider spans 0.5-30 m). The offset is
-  also pushed outside the airplane's `GetSceneObjectFittedBounds` box (slab exit + 0.75 m
-  clearance) because the flight-scene plane is instanced at scale 35, where a metre-scale offset
-  would sit inside the fuselage and clip against the near plane. Crash detection
-  tests the plane sphere against cached building AABBs (`GetSceneObjectFittedBounds`), the floor top
-  and a 12 km boundary; a crash freezes the plane, respawns after ~1.6 s and counts attempts (`R`
-  resets). Flight near plane is 0.25 m / 25 km at 70 degrees FOV so the model is not clipped when the
-  camera sits close. `DeferredRenderer::SetGroundPlaneExtent`/`SetGroundVisible`
-  scale the built-in ground plane (also updates its shadow cull radius); flight mode uses a 9 km
-  extent. Sandbox shutdown calls `Device::WaitIdle` before the UI/renderer release resources.
-- Sandbox UI: ImGui docking is enabled in `Renderer/Vulkan/UiLayer`; `Sandbox/main.cpp` builds a
-  default dock layout with the `imgui_internal.h` DockBuilder API — `Stats`/`Scenes`/`G-buffer`
-  tabbed in the left group and `GI & Lights`/`Objects & Physics`/`Volumetrics`/`Terrain`/`Flight`
+- Game modules & runtime (Phase 5): `mukki_core` (ECS/scenes/assets/physics/game ABI/utilities)
+  and `mukki_engine` (application/audio/renderer/ImGui) are shared libraries with export macros;
+  `mukki_game_flight` is a loadable shared module implementing `IGameModule`
+  (`Games/Flight/FlightModule.cpp`, `MreCreateGameModule`). `mukki_editor` (generic editor shell
+  with a Game window and Play toggle), `mukki_runtime` (thin `RuntimeHost` host with minimal HUD)
+  and `mukki_scene_compiler --game/--project` load game modules dynamically and never link
+  `mukki_game_*`; `mukki_sandbox.exe` is kept as a compatibility copy of `mukki_editor`. Scenes and
+  project manifests live under `Games/Flight/` (`Scenes/flight.scene.json`,
+  `flight.project.json`). `RuntimeHost` owns the game `World`/schedule/adapter, maps generic input
+  bindings, and turns module presentation DTOs (camera, exhaust plume, audio loop, HUD text and
+  aiming reticle) into host renderer/audio/UI calls. ImGui static globals are shared between the
+  engine DLL and hosts by pointing each executable's ImGui copy at `UiLayer::GetContext()`.
+- Flight/fighter game: the sky-only F-16 scene and `Games/Flight/` systems form the fighter
+  template (encounter director, attack/evade AI, weapons/tracers, waves, score, game-over/restart,
+  chase camera, gun reticle, afterburner boost and procedural exhaust/audio). `DeferredRenderer`
+  ground helper: `SetGroundPlaneExtent`/`SetGroundVisible`; flight gameplay uses a 9 km extent and
+  hides built-in ground. Shutdown calls `Device::WaitIdle` before UI/renderer release.
+- Editor UI: ImGui docking is enabled in `Renderer/Vulkan/UiLayer`; `Sandbox/main.cpp` builds a
+  default dock layout with the `imgui_internal.h` DockBuilder API - `Stats`/`Scenes`/`G-buffer`
+  tabbed in the left group and `GI & Lights`/`Objects & Physics`/`Volumetrics`/`Terrain`/`Game`
   tabbed in the main group. The layout persists in `imgui.ini` next to the executable
   (`io.IniFilename`); the `Stats` `View` menu toggles windows and has `Reset layout`; layouts that
   predate the marker windows are rebuilt automatically.

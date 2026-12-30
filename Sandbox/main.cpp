@@ -7,14 +7,13 @@
 #include "Audio/AudioEngine.h"
 #include "Core/JobSystem.h"
 #include "ECS/Ecs.h"
-#include "Games/Flight/FlightComponents.h"
-#include "Games/Flight/FlightGame.h"
-#include "Games/Flight/FlightHud.h"
-#include "Games/Flight/FlightSerialization.h"
-#include "Games/Flight/FlightSystems.h"
 #include "PCG/PcgParser.h"
 #include "PCG/PcgValidator.h"
 #include "Physics/PhysicsWorld.h"
+#include "Runtime/GameAudioHost.h"
+#include "Runtime/GameUiOverlay.h"
+#include "Core/Game/ProjectManifest.h"
+#include "Runtime/RuntimeHost.h"
 #include "Renderer/Debug/DebugLines.h"
 #include "Renderer/Deferred/DeferredRenderer.h"
 #include "Renderer/Deferred/RendererSceneAdapter.h"
@@ -81,49 +80,6 @@ const char* LightTypeLabel(mukki::LightType type)
     return "point";
 }
 
-// Chase camera offset in airplane local space (behind = +Z, above = +Y, in metres). The POV
-// distance slider scales this offset so the camera can sit close behind the plane or far away.
-constexpr float kMinFlightCameraDistance = 0.5f;
-constexpr float kMaxFlightCameraDistance = 250.0f;
-constexpr float kAimCursorMarginPixels = 28.0f;
-// The chase camera smooths its pose but is capped so it can never trail far behind the plane: at
-// 140 m/s the previous exponential smoothing lagged by tens of metres, which made the plane tiny.
-constexpr float kChaseFollowRate = 25.0f;      // 1/s
-constexpr float kChaseMaxDistanceScale = 1.15f;
-// Clearance kept between the camera and the airplane's bounds so the camera never sits inside the
-// model regardless of the instance scale (the flight scene plane is authored 35x).
-constexpr float kChaseBoundsMargin = 0.75f;
-// Flight near plane. The chase camera sits ~1.5 m from the plane, so a metre-scale near plane
-// would clip the model when the POV distance is at its minimum.
-constexpr float kFlightNearPlane = 0.25f;
-constexpr float kFlightFarPlane = 25000.0f;
-
-// Fallback jet loop (filtered brown noise + rumble) used when the authored clip is missing, so the
-// flight demo still has engine audio out of the box. Deterministic, one second, stereo 48 kHz.
-std::vector<float> BuildProceduralJetLoop(std::uint32_t sampleRate, std::uint32_t channels)
-{
-    std::vector<float> samples(static_cast<std::size_t>(sampleRate) * channels);
-    std::uint32_t state = 0x12345678u;
-    float brown = 0.0f;
-    for (std::uint32_t frame = 0; frame < sampleRate; ++frame)
-    {
-        state = state * 1664525u + 1013904223u;
-        const float white = (static_cast<float>(state & 0xFFFFFFu) / 8388608.0f) - 1.0f;
-        brown = std::clamp(brown * 0.992f + white * 0.045f, -1.0f, 1.0f);
-
-        const float phase = static_cast<float>(frame) / static_cast<float>(sampleRate);
-        const float turbine = 0.35f * std::sin(phase * 6.2831853f * 55.0f) +
-                              0.20f * std::sin(phase * 6.2831853f * 108.0f);
-        const float value = brown * 0.6f + turbine * 0.4f;
-        for (std::uint32_t channel = 0; channel < channels; ++channel)
-        {
-            samples[static_cast<std::size_t>(frame) * channels + channel] = value * 0.5f;
-        }
-    }
-    return samples;
-}
-
-
 void DrawTexturePreview(const char* label, ImTextureID textureId, float width, float aspect)
 {
     if (textureId == 0)
@@ -144,6 +100,8 @@ public:
         std::filesystem::path requestedModel,
         std::filesystem::path requestedScene,
         std::filesystem::path requestedEnvironment,
+        std::filesystem::path requestedProject,
+        std::string requestedGameModule,
         bool terrainDemo,
         bool shadowMaskView,
         bool staticCamera,
@@ -154,6 +112,8 @@ public:
         , m_requestedModel(std::move(requestedModel))
         , m_requestedScene(std::move(requestedScene))
         , m_requestedEnvironment(std::move(requestedEnvironment))
+        , m_requestedProject(std::move(requestedProject))
+        , m_requestedGameModule(std::move(requestedGameModule))
         , m_terrainDemo(terrainDemo)
         , m_shadowMaskView(shadowMaskView)
         , m_staticCamera(staticCamera)
@@ -177,17 +137,7 @@ protected:
         keybinds.Bind("camera.toggleCursor", mukki::Binding::Key(GLFW_KEY_TAB));
         keybinds.Bind("app.quit", mukki::Binding::Key(GLFW_KEY_ESCAPE));
 
-        // Flight demo controls (active while flight mode is enabled).
-        keybinds.Bind("flight.throttleUp", mukki::Binding::Key(GLFW_KEY_W));
-        keybinds.Bind("flight.throttleDown", mukki::Binding::Key(GLFW_KEY_S));
-        keybinds.Bind("flight.yawLeft", mukki::Binding::Key(GLFW_KEY_A));
-        keybinds.Bind("flight.yawRight", mukki::Binding::Key(GLFW_KEY_D));
-        keybinds.Bind("flight.reset", mukki::Binding::Key(GLFW_KEY_R));
-        keybinds.Bind("flight.toggle", mukki::Binding::Key(GLFW_KEY_F));
-        keybinds.Bind("flight.fire", mukki::Binding::Key(GLFW_KEY_SPACE));
-        keybinds.Bind("flight.fire", mukki::Binding::Mouse(GLFW_MOUSE_BUTTON_LEFT));
-        keybinds.Bind("flight.boost", mukki::Binding::Key(GLFW_KEY_LEFT_SHIFT));
-        keybinds.Bind("flight.boost", mukki::Binding::Key(GLFW_KEY_RIGHT_SHIFT));
+        keybinds.Bind("game.toggle", mukki::Binding::Key(GLFW_KEY_F));
 
         m_camera.SetPerspective(1.0471975512f, GetWindow().GetAspectRatio(), 0.1f, 1000.0f);
         m_camera.SetPosition(glm::vec3{4.0f, 2.5f, 5.0f});
@@ -230,6 +180,8 @@ protected:
             RequestExit();
             return;
         }
+        // Point this executable's ImGui copy at the context created inside the shared engine DLL.
+        ImGui::SetCurrentContext(m_ui.GetContext());
 
         // Keep the dock layout next to the executable so it survives working directory changes.
         // A layout saved by an older window set is stale; rebuild the default layout when the
@@ -243,7 +195,7 @@ protected:
             iniContents = buffer.str();
         }
         m_hasSavedLayout = iniContents.find("[Window][GI & Lights]") != std::string::npos &&
-                           iniContents.find("[Window][Flight]") != std::string::npos &&
+                           iniContents.find("[Window][Game]") != std::string::npos &&
                            iniContents.find("[Window][Terrain]") != std::string::npos &&
                            iniContents.find("[Window][Water]") != std::string::npos &&
                            iniContents.find("[Window][PCG]") != std::string::npos;
@@ -265,6 +217,72 @@ protected:
             m_renderer->SetEnvironmentSettings(environment);
         }
 
+        // Load a project manifest (if any) and the game module through the generic host boundary;
+        // game code is never linked into this executable. Explicit --game overrides the manifest.
+        {
+            const std::filesystem::path executableDirectory = m_shaderDirectory.parent_path();
+            mukki::ProjectManifest manifest{};
+            if (!m_requestedProject.empty())
+            {
+                std::string manifestError{};
+                if (mukki::ProjectManifest::Load(m_requestedProject, manifest, manifestError))
+                {
+                    m_projectDefaultScene = manifest.ResolveDefaultScenePath();
+                    if (m_projectDefaultScene.extension() == ".mres")
+                    {
+                        std::filesystem::path jsonPath = m_projectDefaultScene;
+                        jsonPath.replace_extension(".json");
+                        std::error_code jsonError{};
+                        if (std::filesystem::exists(jsonPath, jsonError))
+                        {
+                            m_projectDefaultScene = jsonPath;
+                        }
+                    }
+                    MRE_INFO("Editor project: {}", manifest.name.empty() ? m_requestedProject.string() : manifest.name);
+                }
+                else
+                {
+                    MRE_WARN("{}", manifestError);
+                }
+            }
+
+            std::vector<std::filesystem::path> searchDirectories{executableDirectory, std::filesystem::current_path()};
+            if (!manifest.projectDirectory.empty())
+            {
+                searchDirectories.insert(searchDirectories.begin(), manifest.projectDirectory);
+            }
+            std::filesystem::path modulePath{};
+            if (!m_requestedGameModule.empty())
+            {
+                modulePath = mukki::ResolveGameModulePath(m_requestedGameModule, searchDirectories);
+            }
+            else if (!manifest.gameModule.empty())
+            {
+                modulePath = manifest.ResolveModulePath(executableDirectory);
+            }
+            else
+            {
+                modulePath = mukki::ResolveGameModulePath("mukki_game_flight", searchDirectories);
+            }
+            std::error_code modulePathError{};
+            if (!modulePath.empty() && std::filesystem::exists(modulePath, modulePathError))
+            {
+                std::string moduleError{};
+                if (m_runtimeHost.LoadModule(modulePath, moduleError))
+                {
+                    m_runtimeHost.BindInputActions(GetKeybinds());
+                }
+                else
+                {
+                    MRE_WARN("Failed to load game module '{}': {}", mukki::PathToUtf8(modulePath), moduleError);
+                }
+            }
+            else if (!m_requestedGameModule.empty())
+            {
+                MRE_WARN("Game module '{}' not found", m_requestedGameModule);
+            }
+        }
+
         ScanSceneFiles();
         ScanEnvironmentMaps();
 
@@ -281,7 +299,9 @@ protected:
         else
         {
             const std::filesystem::path scenePath =
-                m_requestedScene.empty() ? DefaultSceneJsonPath() : m_requestedScene;
+                !m_requestedScene.empty()
+                    ? m_requestedScene
+                    : (!m_projectDefaultScene.empty() ? m_projectDefaultScene : DefaultSceneJsonPath());
             if (!scenePath.empty())
             {
                 LoadSceneFromJson(scenePath);
@@ -325,14 +345,14 @@ protected:
             GetInput().SetCursorCaptured(lookEnabled);
         }
 
-        if (keybinds.IsActionPressed("flight.toggle"))
+        if (keybinds.IsActionPressed("game.toggle"))
         {
-            SetFlightEnabled(!m_flightEnabled);
+            SetGameEnabled(!m_gameActive);
         }
 
-        if (m_flightEnabled)
+        if (m_gameActive)
         {
-            UpdateFlight(deltaTime, input, keybinds, lookEnabled);
+            UpdateGame(deltaTime, input, keybinds, lookEnabled);
         }
         else
         {
@@ -349,7 +369,6 @@ protected:
                 m_controller.Update(m_camera, cameraInput, deltaTime);
             }
         }
-        UpdateJetExhaust();
         m_frameTimeMs = deltaTime * 1000.0f;
 
         m_physics.Step(deltaTime);
@@ -484,12 +503,21 @@ protected:
             {
                 DrawPcgWindow();
             }
-            if (m_showFlightWindow)
+            if (m_showGameWindow)
             {
-                DrawFlightWindow();
+                DrawGameWindow();
             }
-            DrawFlightHudOverlay();
-            DrawFlightAimCursor();
+            if (m_gameActive && m_runtimeHost.HasSession() && m_runtimeHost.GetWorld() != nullptr)
+            {
+                const ImGuiViewport* viewport = ImGui::GetMainViewport();
+                mukki::GameUiFrame gameUiFrame{};
+                m_runtimeHost.BuildGameUi(
+                    gameUiFrame,
+                    *m_runtimeHost.GetWorld(),
+                    m_camera.GetViewProjectionMatrix(),
+                    glm::vec4{viewport->Pos.x, viewport->Pos.y, viewport->Size.x, viewport->Size.y});
+                mukki::DrawGameUiOverlay(gameUiFrame);
+            }
             if (m_showGBuffer)
             {
                 DrawGBufferWindow();
@@ -550,6 +578,11 @@ protected:
         {
             m_device->WaitIdle();
         }
+        if (m_audio.IsInitialized())
+        {
+            m_audioHost.Shutdown(m_audio);
+        }
+        m_runtimeHost.UnloadModule();
         ReleaseDebugTextures();
         ReleaseProbeTextures();
         ReleaseTerrainTextures();
@@ -698,7 +731,7 @@ private:
                 ImGui::MenuItem("Terrain", nullptr, &m_showTerrainWindow);
                 ImGui::MenuItem("Water", nullptr, &m_showWaterWindow);
                 ImGui::MenuItem("PCG", nullptr, &m_showPcgWindow);
-                ImGui::MenuItem("Flight", nullptr, &m_showFlightWindow);
+                ImGui::MenuItem("Game", nullptr, &m_showGameWindow);
                 ImGui::MenuItem("G-buffer", nullptr, &m_showGBuffer);
                 ImGui::MenuItem("ImGui demo", nullptr, &m_showDemoWindow);
                 ImGui::Separator();
@@ -785,7 +818,7 @@ private:
             ImGui::SameLine();
             if (ImGui::Button("Unload scene"))
             {
-                ClearFlight();
+                ClearGameSession();
                 m_renderer->ClearScene();
                 m_renderer->SetGroundVisible(true);
                 m_terrainActive = false;
@@ -935,6 +968,7 @@ private:
             return false;
         }
 
+        ClearGameSession();
         m_scene = std::move(loaded);
         m_selectedLight = 0;
         m_selectedObject = 0;
@@ -999,10 +1033,10 @@ private:
         ApplySceneEnvironment();
         ResetFloorFromSceneBounds();
         RebuildPhysics();
-        PrepareFlight();
+        PrepareGameSession();
         ApplySceneAudio();
         ApplyCameraPerspective();
-        if (m_scene.terrain.enabled && !m_flightEnabled)
+        if (m_scene.terrain.enabled && !m_gameActive)
         {
             FrameTerrain();
         }
@@ -1390,15 +1424,11 @@ private:
     void ApplyCameraPerspective()
     {
         const float aspect = GetWindow().GetAspectRatio();
-        if (m_flightEnabled)
+        if (m_gameActive && m_runtimeHost.ApplyGameCamera(m_camera, aspect))
         {
-            m_camera.SetPerspective(
-                glm::radians(70.0f),
-                aspect,
-                kFlightNearPlane,
-                kFlightFarPlane);
+            return;
         }
-        else if (m_terrainActive && !m_terrain.Empty())
+        if (m_terrainActive && !m_terrain.Empty())
         {
             const float modelScale = m_renderer != nullptr ? m_renderer->GetModelScale() : 1.0f;
             const float farPlane =
@@ -1440,7 +1470,6 @@ private:
         m_audio.StopAll(0.0f);
         m_audio.ReleaseClip(m_musicClip);
         m_audio.ReleaseClip(m_ambienceClip);
-        m_audio.ReleaseClip(m_jetClip);
         for (const mukki::AudioClipHandle clip : m_sceneAudioClips)
         {
             m_audio.ReleaseClip(clip);
@@ -1448,12 +1477,6 @@ private:
         m_sceneAudioClips.clear();
         m_musicClip = mukki::kInvalidAudioClip;
         m_ambienceClip = mukki::kInvalidAudioClip;
-        m_jetClip = mukki::kInvalidAudioClip;
-        m_jetVoice = mukki::kInvalidAudioVoice;
-        m_jetAudioPrepared = false;
-        m_jetLoop = true;
-        m_jetEngineRunning = false;
-        m_jetVolumeDb = 0.0f;
 
         if (!m_audio.IsInitialized() || !m_scene.hasAudio || !m_scene.audio.enabled)
         {
@@ -1515,38 +1538,12 @@ private:
             desc.stream = audio.loop;
             desc.loop = audio.loop;
             desc.group = mukki::AudioGroup::Sfx;
-
-            const bool isPlane = static_cast<int>(index) == m_flightPlayerObjectIndex;
-            bool loop = audio.loop;
-            mukki::AudioClipHandle clip = mukki::kInvalidAudioClip;
-            if (!isPlane || std::filesystem::exists(desc.path))
-            {
-                clip = m_audio.LoadClip(desc);
-            }
-            if (clip == mukki::kInvalidAudioClip && isPlane)
-            {
-                // No authored jet asset: synthesize a loop so the demo still has engine audio.
-                const mukki::AudioSettings settings = m_audio.GetSettings();
-                const std::vector<float> samples =
-                    BuildProceduralJetLoop(settings.sampleRate, settings.channels);
-                desc.path.clear();
-                clip = m_audio.CreateClip(desc, samples, settings.channels, settings.sampleRate);
-                loop = true;
-            }
+            const mukki::AudioClipHandle clip = m_audio.LoadClip(desc);
             if (clip == mukki::kInvalidAudioClip)
             {
                 continue;
             }
             m_sceneAudioClips.push_back(clip);
-
-            if (isPlane)
-            {
-                m_jetClip = clip;
-                m_jetLoop = loop;
-                m_jetVolumeDb = audio.volumeDb;
-                m_jetAudioPrepared = true;
-                continue;
-            }
 
             if (audio.autoplay)
             {
@@ -1584,153 +1581,43 @@ private:
         listener.velocity = velocity;
         m_audio.SetListener(listener);
 
-        UpdateJetAudio();
+        mukki::GameAudioLoop gameLoop{};
+        if (m_gameActive && m_runtimeHost.HasSession())
+        {
+            gameLoop = m_runtimeHost.GetFrameOutput().engineAudio;
+        }
+        m_audioHost.Update(m_audio, gameLoop);
         m_audio.Update(deltaTime);
     }
 
-    // ---- ECS flight/fighter session -------------------------------------------------------
-    void ClearFlightWorld()
+    // ---- Generic ECS game session (dynamic game module) ---------------------------------
+    void ClearGameSession()
     {
-        m_flightEnabled = false;
-        m_flightWorldReady = false;
-        m_flightPlayer = mukki::kInvalidEntity;
-        m_flightPlayerObjectIndex = -1;
-        m_flightSystems = mukki::flight::FlightSystemSet{};
-        m_flightScheduler.reset();
-        m_flightWorld.reset();
-        m_jetExhaustPrepared = false;
-    }
-
-    mukki::flight::FlightHudData FlightHud() const
-    {
-        if (!m_flightWorldReady || m_flightWorld == nullptr)
+        m_gameActive = false;
+        if (m_runtimeHost.HasSession())
         {
-            return {};
+            m_runtimeHost.DestroySession();
         }
-        return mukki::flight::ReadFlightHud(*m_flightWorld, m_flightPlayer);
-    }
-
-    // Requests an ECS-side reset. FlightRespawn handles crash/respawn while playing; GameFlow handles
-    // a full in-place round restart when the round is over (or when forced here).
-    void ResetPlane()
-    {
-        if (!m_flightWorldReady || m_flightWorld == nullptr)
+        if (m_renderer != nullptr)
         {
-            return;
-        }
-        m_flightWorld->Get<mukki::flight::RoundState>(m_flightPlayer).gameOver = true;
-        auto& state = m_flightWorld->Get<mukki::flight::FlightInputState>(m_flightPlayer);
-        state.resetRequested = true;
-        state.boostHeld = false;
-        state.stickX = 0.0f;
-        state.stickY = 0.0f;
-
-        mukki::FrameContext frame{*m_flightWorld, 0.0f};
-        if (m_flightScheduler != nullptr && m_flightScheduler->Execute(frame) &&
-            m_flightSystems.renderExtract != nullptr)
-        {
-            ApplyFlightSnapshot(m_flightSystems.renderExtract->GetSnapshot());
-        }
-        if (m_flightWorldReady && m_flightWorld->Has<mukki::flight::ChaseCamera>(m_flightPlayer))
-        {
-            m_flightWorld->Get<mukki::flight::ChaseCamera>(m_flightPlayer).valid = false;
-        }
-    }
-
-    void SetFlightEnabled(bool enabled)
-    {
-        if (enabled && (!m_flightWorldReady || m_flightWorld == nullptr))
-        {
-            m_sceneStatus = "flight mode needs a 'playerPlane' object in the scene";
-            return;
-        }
-
-        m_flightEnabled = enabled;
-        if (enabled)
-        {
-            ResetPlane();
-            // The fighter template takes place entirely in the sky: hide the renderer's built-in
-            // ground plane while flying and keep the larger shadow cull extent for the airspace.
-            m_renderer->SetGroundVisible(false);
-            m_renderer->SetGroundPlaneExtent(9000.0f);
-        }
-        else
-        {
-            m_sceneAdapter.DespawnDynamicInstances();
-            m_renderer->SetGroundVisible(!m_scene.terrain.enabled);
             m_renderer->SetGroundPlaneExtent(10.0f);
+            m_renderer->SetGroundVisible(!m_scene.terrain.enabled);
+            m_renderer->SetGameplayDebugLines(mukki::DebugLines{});
+            m_renderer->SetJetExhaust(mukki::JetExhaustSettings{});
         }
         ApplyCameraPerspective();
     }
 
-    void ApplyFlightSnapshot(const mukki::RenderSnapshot& snapshot)
+    void PrepareGameSession()
     {
-        m_sceneAdapter.Sync(snapshot);
-        mukki::DebugLines lines{};
-        for (const mukki::RenderLine& line : snapshot.lines)
-        {
-            lines.AddLine(line.from, line.to, line.color);
-        }
-        m_renderer->SetGameplayDebugLines(std::move(lines));
-    }
-
-    void PrepareFlightExhaust()
-    {
-        m_jetExhaustPrepared = false;
-        if (m_flightPlayerObjectIndex < 0 || m_renderer == nullptr)
-        {
-            return;
-        }
-
-        // Exhaust frame: local +Z points along the model's tail (-X end, which the scene's
-        // modelRotation aligns with the controller's backward direction).
-        glm::mat4 basis{1.0f};
-        basis[0] = glm::vec4{0.0f, 0.0f, 1.0f, 0.0f};
-        basis[1] = glm::vec4{0.0f, 1.0f, 0.0f, 0.0f};
-        basis[2] = glm::vec4{-1.0f, 0.0f, 0.0f, 0.0f};
-        m_jetExhaustBasis = basis;
-
-        glm::vec3 localMin{0.0f};
-        glm::vec3 localMax{0.0f};
-        if (m_renderer->GetSceneObjectLocalBounds(
-                static_cast<std::size_t>(m_flightPlayerObjectIndex), localMin, localMax))
-        {
-            m_jetExhaustNozzle = glm::vec3{
-                (localMin.z + localMax.z) * 0.5f,
-                (localMin.y + localMax.y) * 0.5f,
-                -localMin.x};
-        }
-        m_jetExhaustPrepared = true;
-    }
-
-    void PrepareFlight()
-    {
-        ClearFlightWorld();
-        if (m_renderer == nullptr || m_scene.playerPlane.empty())
-        {
-            return;
-        }
-
-        mukki::SceneComponentRegistry registry{};
-        mukki::RegisterEngineSceneComponents(registry);
-        mukki::flight::RegisterFlightSceneComponents(registry);
-
-        auto world = std::make_unique<mukki::World>();
-        mukki::SceneLoadResult loaded{};
-        std::string error{};
-        if (!mukki::SceneLoader::Load(m_scene, *world, registry, loaded, error))
-        {
-            MRE_WARN("Flight ECS scene load failed: {}", error);
-            m_sceneStatus = "flight ECS: " + error;
-            return;
-        }
-        if (!mukki::IsValid(loaded.playerEntity))
+        ClearGameSession();
+        if (m_renderer == nullptr || m_scene.playerPlane.empty() || !m_runtimeHost.HasModule())
         {
             return;
         }
 
         // A scene with no terrain and no static world bodies is sky-only: there is no visible
-        // ground to crash into, so give aircraft a far-below play-space floor instead.
+        // ground to crash into, so give gameplay a far-below play-space floor instead.
         bool hasWorldCollision = m_scene.terrain.enabled;
         for (const mukki::SceneObject& object : m_scene.objects)
         {
@@ -1740,208 +1627,72 @@ private:
                 break;
             }
         }
-        const float flightGroundY = hasWorldCollision ? m_floor.topY : -1000000.0f;
+        const float groundY = hasWorldCollision ? m_floor.topY : -1000000.0f;
 
-        mukki::Entity player = mukki::kInvalidEntity;
-        if (!mukki::flight::PrepareFlightScene(
-                m_scene, loaded, *world, &m_modelAssetInfo, m_renderer->GetModelScale(), flightGroundY,
-                player, error))
+        std::string error{};
+        if (!m_runtimeHost.CreateSession(m_scene, *m_renderer, groundY, error))
         {
-            MRE_WARN("Flight scene preparation failed: {}", error);
-            m_sceneStatus = "flight ECS: " + error;
+            MRE_WARN("Game session creation failed: {}", error);
+            m_sceneStatus = "game: " + error;
             return;
         }
-
-        auto scheduler = std::make_unique<mukki::Scheduler>(*world);
-        const mukki::flight::FlightSystemSet systems = mukki::flight::AddFlightSystems(
-            *scheduler, &m_modelAssetInfo, m_renderer->GetModelScale());
-        if (!scheduler->Build())
-        {
-            MRE_ERROR("Flight scheduler build failed: {}", scheduler->GetLastBuildError());
-            m_sceneStatus = "flight ECS: " + scheduler->GetLastBuildError();
-            return;
-        }
-
-        m_flightWorld = std::move(world);
-        m_flightScheduler = std::move(scheduler);
-        m_flightSystems = systems;
-        m_flightPlayer = player;
-        m_flightWorldReady = true;
-        m_flightPlayerObjectIndex = static_cast<int>(loaded.playerObjectIndex);
-        m_sceneAdapter.Reset(*m_renderer, m_renderer->GetSceneObjectCount());
-        m_sceneAdapter.SetSceneObjectControlled(
-            static_cast<std::uint64_t>(loaded.playerObjectIndex) + 1u, true);
-        PrepareFlightExhaust();
-        SetFlightEnabled(true);
-        MRE_INFO("Flight ECS world prepared for '{}'", m_scene.playerPlane);
-    }
-
-    void ClearFlight()
-    {
-        m_sceneAdapter.DespawnDynamicInstances();
-        ClearFlightWorld();
-        if (m_renderer != nullptr)
-        {
-            m_renderer->SetGroundPlaneExtent(10.0f);
-            m_renderer->SetGroundVisible(!m_scene.terrain.enabled);
-            m_renderer->SetGameplayDebugLines(mukki::DebugLines{});
-        }
-        m_flightEnabled = false;
+        m_gameActive = true;
         ApplyCameraPerspective();
+        MRE_INFO("Game session prepared for '{}'", m_scene.playerPlane);
     }
 
-    // Temporary UI adapter: keep the ECS player start pose aligned with editor object edits.
-    void SyncSceneObjectToFlightEcs(std::size_t objectIndex, const mukki::SceneObject& object)
+    void SetGameEnabled(bool enabled)
     {
-        if (!m_flightWorldReady || m_flightWorld == nullptr ||
-            static_cast<int>(objectIndex) != m_flightPlayerObjectIndex)
+        if (enabled && !m_runtimeHost.HasSession())
         {
+            m_sceneStatus = "game mode needs a loaded game scene";
             return;
         }
-        mukki::LocalTransform& local = m_flightWorld->Get<mukki::LocalTransform>(m_flightPlayer);
-        local.position = object.position;
-        local.rotation = mukki::BuildObjectRotation(object);
-        local.scale = object.scale;
-        local.modelRotation = mukki::BuildRotation(object.modelRotation);
-        m_flightWorld->Get<mukki::WorldTransform>(m_flightPlayer).matrix = local.ToMatrix();
-        auto& aircraft = m_flightWorld->Get<mukki::flight::Aircraft>(m_flightPlayer);
-        aircraft.startPosition = local.position;
-        aircraft.startOrientation = glm::normalize(local.rotation);
-    }
-
-    void UpdateJetExhaust()
-    {
-        mukki::JetExhaustSettings exhaust{};
-        if (m_flightEnabled && m_jetExhaustEnabled && m_jetExhaustPrepared && m_flightWorldReady)
+        m_gameActive = enabled;
+        if (m_gameActive)
         {
-            const auto& local = m_flightWorld->Get<mukki::LocalTransform>(m_flightPlayer);
-            const auto& aircraft = m_flightWorld->Get<mukki::flight::Aircraft>(m_flightPlayer);
-            const auto& crash = m_flightWorld->Get<mukki::flight::CrashState>(m_flightPlayer);
-            const auto& round = m_flightWorld->Get<mukki::flight::RoundState>(m_flightPlayer);
-            if (!crash.crashed && !round.gameOver)
+            m_runtimeHost.Update(0.0f, GetInput().GetState(), GetKeybinds(), true);
+            if (!m_runtimeHost.ApplyGameCamera(m_camera, GetWindow().GetAspectRatio()))
             {
-                exhaust.enabled = true;
-                exhaust.transform =
-                    glm::translate(glm::mat4{1.0f}, local.position) *
-                    glm::mat4_cast(local.rotation) *
-                    glm::mat4_cast(local.modelRotation) *
-                    m_jetExhaustBasis;
-                exhaust.nozzleOffset = m_jetExhaustNozzle + m_jetExhaustOffset;
-                const bool boosting = aircraft.boosting;
-                exhaust.throttle = std::clamp(aircraft.throttle + (boosting ? 0.35f : 0.0f), 0.0f, 1.0f);
-                exhaust.lengthMeters = m_jetExhaustLength * (boosting ? 1.6f : 1.0f);
-                exhaust.radiusMeters = m_jetExhaustRadius * (boosting ? 1.2f : 1.0f);
-                exhaust.intensity = m_jetExhaustIntensity * (boosting ? 1.5f : 1.0f);
-                exhaust.coreColor = m_jetExhaustColor;
-                exhaust.outerColorScale = 0.25f;
+                ApplyCameraPerspective();
             }
         }
-        if (m_renderer != nullptr)
+        else if (m_renderer != nullptr)
         {
-            m_renderer->SetJetExhaust(exhaust);
+            m_renderer->SetGroundVisible(!m_scene.terrain.enabled);
+            m_renderer->SetGroundPlaneExtent(10.0f);
+            m_renderer->SetJetExhaust(mukki::JetExhaustSettings{});
         }
     }
 
-    void UpdateJetAudio()
-    {
-        if (!m_jetAudioPrepared || m_jetClip == mukki::kInvalidAudioClip)
-        {
-            return;
-        }
-
-        bool shouldRun = false;
-        glm::vec3 planePosition{0.0f};
-        glm::vec3 planeVelocity{0.0f};
-        float throttle = 0.0f;
-        if (m_flightWorldReady && m_flightWorld != nullptr)
-        {
-            const auto& local = m_flightWorld->Get<mukki::LocalTransform>(m_flightPlayer);
-            const auto& aircraft = m_flightWorld->Get<mukki::flight::Aircraft>(m_flightPlayer);
-            const auto& crash = m_flightWorld->Get<mukki::flight::CrashState>(m_flightPlayer);
-            const auto& round = m_flightWorld->Get<mukki::flight::RoundState>(m_flightPlayer);
-            planePosition = local.position;
-            planeVelocity = mukki::flight::Forward(local.rotation) * aircraft.speed;
-            throttle = std::clamp(aircraft.throttle + (aircraft.boosting ? 0.35f : 0.0f), 0.0f, 1.0f);
-            shouldRun = m_flightEnabled && !crash.crashed && !round.gameOver;
-        }
-
-        if (shouldRun && !m_jetEngineRunning)
-        {
-            mukki::AudioVoiceDesc desc{};
-            desc.clip = m_jetClip;
-            desc.group = mukki::AudioGroup::Sfx;
-            desc.spatialized = true;
-            desc.loop = m_jetLoop;
-            desc.volumeDb = m_jetLoop ? -26.0f : m_jetVolumeDb;
-            desc.pitch = m_jetLoop ? 0.6f : 1.0f;
-            desc.minDistanceMeters = 5.0f;
-            desc.maxDistanceMeters = 400.0f;
-            desc.position = planePosition;
-            m_jetVoice = m_audio.Play(desc);
-            m_jetEngineRunning = true;
-        }
-        else if (!shouldRun)
-        {
-            if (m_jetVoice != mukki::kInvalidAudioVoice)
-            {
-                m_audio.Stop(m_jetVoice, 0.25f);
-                m_jetVoice = mukki::kInvalidAudioVoice;
-            }
-            m_jetEngineRunning = false;
-        }
-
-        if (m_jetVoice != mukki::kInvalidAudioVoice)
-        {
-            m_audio.SetVoiceTransform(m_jetVoice, planePosition, planeVelocity);
-            if (m_jetLoop)
-            {
-                m_audio.SetVoiceVolumeDb(m_jetVoice, -26.0f + throttle * 26.0f);
-                m_audio.SetVoicePitch(m_jetVoice, 0.6f + throttle * 0.9f);
-            }
-        }
-    }
-
-    void UpdateFlight(
+    void UpdateGame(
         float deltaTime,
         const mukki::Input& input,
         const mukki::Keybinds& keybinds,
         bool lookEnabled)
     {
-        if (!m_flightWorldReady || m_flightWorld == nullptr)
+        if (!m_runtimeHost.HasSession())
         {
             return;
         }
-
-        mukki::flight::FlightInputState& state =
-            m_flightWorld->Get<mukki::flight::FlightInputState>(m_flightPlayer);
-        state.mouseDelta = input.GetState().mouseDelta;
-        state.lookEnabled = lookEnabled;
-        state.yawAxis = keybinds.GetAxis("flight.yawLeft", "flight.yawRight");
-        state.throttleAxis = keybinds.GetAxis("flight.throttleDown", "flight.throttleUp");
-        state.fireHeld = keybinds.IsActionDown("flight.fire");
-        state.boostHeld = keybinds.IsActionDown("flight.boost");
-        state.resetRequested = keybinds.IsActionPressed("flight.reset");
-        state.mouseGain = m_flightMouseGain;
-        state.stickReturn = m_flightStickReturn;
-
-        m_flightWorld->Get<mukki::flight::ChaseCamera>(m_flightPlayer).cameraDistance =
-            m_flightCameraDistance;
-
-        mukki::FrameContext frame{*m_flightWorld, deltaTime};
-        if (!m_flightScheduler->Execute(frame))
+        m_runtimeHost.Update(deltaTime, input.GetState(), keybinds, lookEnabled);
+        if (!m_runtimeHost.ApplyGameCamera(m_camera, GetWindow().GetAspectRatio()))
         {
-            MRE_ERROR("Flight scheduler execute failed: {}", m_flightScheduler->GetLastBuildError());
+            ApplyCameraPerspective();
+        }
+    }
+
+    // Temporary editor adapter: keep gameplay components aligned with object edits.
+    void SyncSceneObjectToGame(std::size_t objectIndex, const mukki::SceneObject& object)
+    {
+        if (!m_runtimeHost.HasSession())
+        {
             return;
         }
-        if (m_flightSystems.renderExtract != nullptr)
+        const mukki::SceneLoadResult& loaded = m_runtimeHost.GetSceneLoadResult();
+        if (objectIndex < loaded.objects.size())
         {
-            ApplyFlightSnapshot(m_flightSystems.renderExtract->GetSnapshot());
-        }
-
-        const auto& chase = m_flightWorld->Get<mukki::flight::ChaseCamera>(m_flightPlayer);
-        if (chase.valid)
-        {
-            m_camera.SetView(chase.position, chase.forward, chase.up);
+            m_runtimeHost.SyncSceneObject(loaded.objects[objectIndex], object);
         }
     }
 
@@ -2000,7 +1751,7 @@ private:
         ImGui::DockBuilderDockWindow("Terrain", mainNode);
         ImGui::DockBuilderDockWindow("Water", mainNode);
         ImGui::DockBuilderDockWindow("PCG", mainNode);
-        ImGui::DockBuilderDockWindow("Flight", mainNode);
+        ImGui::DockBuilderDockWindow("Game", mainNode);
         ImGui::DockBuilderFinish(dockspaceId);
         return true;
     }
@@ -2239,7 +1990,7 @@ private:
 
         // The terrain replaces the scene geometry; keep the lights but drop the stale objects so
         // the editors and physics do not address objects that no longer exist.
-        ClearFlight();
+        ClearGameSession();
         m_scene.objects.clear();
         m_scene.playerPlane.clear();
         m_scene.probes.clear();
@@ -3187,199 +2938,34 @@ private:
         ImGui::End();
     }
 
-    void DrawFlightHudOverlay()
+    void DrawGameWindow()
     {
-        if (!m_flightEnabled || hudIsEmpty())
+        ImGui::Begin("Game", &m_showGameWindow);
+        if (m_runtimeHost.HasModule())
         {
-            return;
+            const mukki::GameModuleInfo& info = m_runtimeHost.GetModuleInfo();
+            ImGui::Text("Module: %s (%s)", info.name.c_str(), info.version.c_str());
         }
-        const mukki::flight::FlightHudData hud = FlightHud();
-        if (!hud.hasPlayer)
+        else
         {
-            return;
+            ImGui::TextUnformatted("Module: (none loaded)");
         }
-        const ImGuiViewport* viewport = ImGui::GetMainViewport();
-        ImGui::SetNextWindowPos(
-            ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f, viewport->WorkPos.y + 16.0f),
-            ImGuiCond_Always,
-            ImVec2(0.5f, 0.0f));
-        ImGui::SetNextWindowBgAlpha(0.35f);
-        const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-                                       ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize |
-                                       ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
-                                       ImGuiWindowFlags_NoInputs;
-        ImGui::Begin("##FighterHud", nullptr, flags);
-        ImGui::Text(
-            "HP %.0f / %.0f   Score %d   Wave %d   Enemies %d",
-            static_cast<double>(hud.health),
-            static_cast<double>(hud.maxHealth),
-            hud.score,
-            hud.wave,
-            hud.enemiesRemaining);
-        if (hud.gameOver)
+        ImGui::Text("Session: %s", m_runtimeHost.HasSession() ? "ready" : "none");
+        bool active = m_gameActive;
+        if (!m_runtimeHost.HasSession())
         {
-            ImGui::Text("GAME OVER - Score %d - Press R to restart", hud.score);
+            ImGui::BeginDisabled();
         }
-        else if (hud.crashed)
+        if (ImGui::Checkbox("Game mode (F)", &active))
         {
-            ImGui::TextUnformatted(hud.status.c_str());
+            SetGameEnabled(active);
         }
-        ImGui::End();
-    }
-
-    // Projects the aircraft's gun line (position + forward * range) into the current camera view and
-    // draws a reticle there. The reticle clamps to the viewport edge when the aim line is off-screen.
-    void DrawFlightAimCursor()
-    {
-        if (!m_flightEnabled || hudIsEmpty())
+        if (!m_runtimeHost.HasSession())
         {
-            return;
+            ImGui::EndDisabled();
         }
-        const mukki::flight::RoundState& round =
-            m_flightWorld->Get<mukki::flight::RoundState>(m_flightPlayer);
-        const mukki::flight::CrashState& crash =
-            m_flightWorld->Get<mukki::flight::CrashState>(m_flightPlayer);
-        if (round.gameOver || crash.crashed)
-        {
-            return;
-        }
-
-        const mukki::LocalTransform& local = m_flightWorld->Get<mukki::LocalTransform>(m_flightPlayer);
-        const glm::vec3 aimPoint =
-            local.position + mukki::flight::Forward(local.rotation) * mukki::flight::kGunAimDistanceMeters;
-        const glm::vec4 clip = m_camera.GetViewProjectionMatrix() * glm::vec4{aimPoint, 1.0f};
-        if (clip.w <= 1.0e-4f)
-        {
-            return;
-        }
-        const glm::vec3 ndc{clip.x / clip.w, clip.y / clip.w, clip.z / clip.w};
-        if (ndc.z < 0.0f || ndc.z > 1.0f)
-        {
-            return;
-        }
-
-        const ImGuiViewport* viewport = ImGui::GetMainViewport();
-        const float screenX =
-            viewport->Pos.x + (ndc.x * 0.5f + 0.5f) * viewport->Size.x;
-        const float screenY =
-            viewport->Pos.y + (1.0f - (ndc.y * 0.5f + 0.5f)) * viewport->Size.y;
-        const bool offscreen =
-            screenX < viewport->Pos.x + kAimCursorMarginPixels ||
-            screenX > viewport->Pos.x + viewport->Size.x - kAimCursorMarginPixels ||
-            screenY < viewport->Pos.y + kAimCursorMarginPixels ||
-            screenY > viewport->Pos.y + viewport->Size.y - kAimCursorMarginPixels;
-        const float x = std::clamp(
-            screenX,
-            viewport->Pos.x + kAimCursorMarginPixels,
-            viewport->Pos.x + viewport->Size.x - kAimCursorMarginPixels);
-        const float y = std::clamp(
-            screenY,
-            viewport->Pos.y + kAimCursorMarginPixels,
-            viewport->Pos.y + viewport->Size.y - kAimCursorMarginPixels);
-
-        ImDrawList* drawList = ImGui::GetBackgroundDrawList();
-        const ImU32 color = offscreen ? IM_COL32(255, 176, 64, 220) : IM_COL32(255, 238, 190, 235);
-        const ImVec2 center{x, y};
-        drawList->AddCircle(center, 12.0f, color, 32, 2.0f);
-        drawList->AddCircle(center, 2.5f, color, 12, 1.5f);
-        drawList->AddLine(ImVec2{x - 22.0f, y}, ImVec2{x - 8.0f, y}, color, 2.0f);
-        drawList->AddLine(ImVec2{x + 8.0f, y}, ImVec2{x + 22.0f, y}, color, 2.0f);
-        drawList->AddLine(ImVec2{x, y - 22.0f}, ImVec2{x, y - 8.0f}, color, 2.0f);
-        drawList->AddLine(ImVec2{x, y + 8.0f}, ImVec2{x, y + 22.0f}, color, 2.0f);
-    }
-
-    bool hudIsEmpty() const
-    {
-        return !m_flightWorldReady || m_flightWorld == nullptr || !mukki::IsValid(m_flightPlayer);
-    }
-
-    void DrawFlightWindow()
-    {
-        ImGui::Begin("Flight", &m_showFlightWindow);
-
-        const bool hasPlane = !hudIsEmpty();
-        bool enabled = m_flightEnabled;
-        if (ImGui::Checkbox("Flight mode (F)", &enabled))
-        {
-            SetFlightEnabled(enabled);
-        }
-        if (!hasPlane)
-        {
-            ImGui::SameLine();
-            ImGui::TextDisabled("(author \"playerPlane\" in the scene)");
-        }
-
-        const mukki::flight::FlightHudData hud = FlightHud();
-        ImGui::Text("Status: %s", hud.status.empty() ? "-" : hud.status.c_str());
-        ImGui::Text(
-            "Speed: %.0f m/s (%.0f km/h)",
-            static_cast<double>(hud.speed),
-            static_cast<double>(hud.speed * 3.6f));
-        ImGui::Text("Altitude: %.0f m", static_cast<double>(hud.altitude));
-        ImGui::Text("Throttle: %.0f %%", static_cast<double>(hud.throttle * 100.0f));
-        ImGui::TextUnformatted(hud.boosting ? "Afterburner: ON" : "Afterburner: off");
-        ImGui::Text("Bank: %.0f deg", static_cast<double>(glm::degrees(hud.bankRadians)));
-        ImGui::Text(
-            "Health: %.0f / %.0f  Score: %d  Wave: %d  Enemies: %d  Crashes: %d",
-            static_cast<double>(hud.health),
-            static_cast<double>(hud.maxHealth),
-            hud.score,
-            hud.wave,
-            hud.enemiesRemaining,
-            hud.attempts);
-
-        if (ImGui::Button("Reset / restart round (R)"))
-        {
-            ResetPlane();
-        }
-        ImGui::SetItemTooltip("Respawns at the authored start pose; on Game Over restarts the round.");
-
-        ImGui::SeparatorText("Handling");
-        if (!hudIsEmpty())
-        {
-            mukki::flight::Aircraft& aircraft =
-                m_flightWorld->Get<mukki::flight::Aircraft>(m_flightPlayer);
-            mukki::flight::FlightSettings settings = aircraft.settings;
-            bool changed = ImGui::SliderFloat("Max speed (m/s)", &settings.maxSpeed, 120.0f, 500.0f, "%.0f");
-            changed |= ImGui::SliderFloat("Pitch rate", &settings.pitchRate, 0.4f, 3.0f, "%.2f");
-            changed |= ImGui::SliderFloat("Roll rate", &settings.rollRate, 0.8f, 5.0f, "%.2f");
-            changed |= ImGui::SliderFloat("Yaw rate", &settings.yawRate, 0.2f, 2.0f, "%.2f");
-            changed |= ImGui::SliderFloat("Auto level", &settings.autoLevelGain, 0.0f, 2.0f, "%.2f");
-            changed |= ImGui::SliderFloat("Mouse stick gain", &m_flightMouseGain, 0.001f, 0.02f, "%.3f");
-            changed |= ImGui::SliderFloat("Stick return", &m_flightStickReturn, 0.5f, 8.0f, "%.1f");
-            if (changed)
-            {
-                aircraft.settings = settings;
-            }
-        }
-
-        ImGui::SeparatorText("Camera");
-        ImGui::SliderFloat(
-            "POV distance (m)",
-            &m_flightCameraDistance,
-            kMinFlightCameraDistance,
-            kMaxFlightCameraDistance,
-            "%.1f");
-        ImGui::SetItemTooltip(
-            "Desired chase distance; the camera is pushed outside the airplane's bounds automatically.");
-
-        ImGui::SeparatorText("Afterburner");
-        ImGui::Checkbox("Engine exhaust", &m_jetExhaustEnabled);
-        ImGui::SliderFloat("Plume length (m)", &m_jetExhaustLength, 0.2f, 12.0f, "%.1f");
-        ImGui::SliderFloat("Plume radius (m)", &m_jetExhaustRadius, 0.02f, 2.0f, "%.2f");
-        ImGui::SliderFloat("Plume intensity", &m_jetExhaustIntensity, 0.0f, 5.0f, "%.2f");
-        ImGui::ColorEdit3(
-            "Plume color",
-            &m_jetExhaustColor.x,
-            ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float);
-        ImGui::DragFloat3("Nozzle nudge", &m_jetExhaustOffset.x, 0.02f, -3.0f, 3.0f);
-        ImGui::TextDisabled("Throttle drives the plume; hold Shift for the brighter afterburner plume.");
-
-        ImGui::SeparatorText("Controls");
-        ImGui::TextUnformatted("Mouse: pitch / roll (captured cursor)");
-        ImGui::TextUnformatted("W/S: throttle, A/D: rudder, Space/LMB: fire, Shift: afterburner");
-        ImGui::TextUnformatted("F: toggle flight mode, R: reset / restart, Tab: free cursor");
-        ImGui::TextUnformatted("Clear the wave to advance; Game Over restarts with R.");
+        ImGui::TextUnformatted("F: toggle game / free camera, Tab: free cursor");
+        ImGui::TextUnformatted("Load a scene with a game player entity to start a session.");
         ImGui::End();
     }
 
@@ -4367,9 +3953,9 @@ private:
                             mukki::BuildObjectRotation(object));
                     }
                 }
-                if (m_flightEnabled)
+                if (m_gameActive)
                 {
-                    SyncSceneObjectToFlightEcs(index, object);
+                    SyncSceneObjectToGame(index, object);
                 }
                 m_sceneStatus = "object '" + object.name + "' updated";
             }
@@ -4873,42 +4459,18 @@ private:
     mukki::PhysicsWorld m_physics{};
     mukki::SceneDescription m_scene{};
     mukki::AudioEngine m_audio{};
+    mukki::GameAudioHost m_audioHost{};
     bool m_audioOff = false;
     mukki::AudioClipHandle m_musicClip = mukki::kInvalidAudioClip;
     mukki::AudioClipHandle m_ambienceClip = mukki::kInvalidAudioClip;
-    mukki::AudioClipHandle m_jetClip = mukki::kInvalidAudioClip;
-    mukki::AudioVoiceHandle m_jetVoice = mukki::kInvalidAudioVoice;
-    bool m_jetAudioPrepared = false;
-    bool m_jetLoop = true;
-    bool m_jetEngineRunning = false;
-    float m_jetVolumeDb = 0.0f;
     std::vector<mukki::AudioClipHandle> m_sceneAudioClips{};
     glm::vec3 m_previousListenerPosition{0.0f};
     FloorSettings m_floor{};
     std::uint32_t m_groundBody = 0;
-    // ECS flight/fighter session and renderer migration adapter.
+    // Generic ECS game session host (loads game modules dynamically; no game code linked here).
     mukki::ModelAssetInfoCache m_modelAssetInfo{};
-    mukki::RendererSceneAdapter m_sceneAdapter{};
-    std::unique_ptr<mukki::World> m_flightWorld{};
-    std::unique_ptr<mukki::Scheduler> m_flightScheduler{};
-    mukki::flight::FlightSystemSet m_flightSystems{};
-    mukki::Entity m_flightPlayer = mukki::kInvalidEntity;
-    int m_flightPlayerObjectIndex = -1;
-    bool m_flightWorldReady = false;
-    float m_flightMouseGain = 0.006f;
-    float m_flightStickReturn = 2.5f;
-    float m_flightCameraDistance = 160.0f;
-
-    // Procedural afterburner plume driven by the flight throttle (DeferredRenderer::SetJetExhaust).
-    bool m_jetExhaustEnabled = true;
-    float m_jetExhaustLength = 1.4f;
-    float m_jetExhaustRadius = 0.22f;
-    float m_jetExhaustIntensity = 1.2f;
-    glm::vec3 m_jetExhaustColor{4.0f, 2.6f, 1.2f};
-    glm::vec3 m_jetExhaustOffset{0.0f};
-    glm::mat4 m_jetExhaustBasis{1.0f};
-    glm::vec3 m_jetExhaustNozzle{0.0f, 0.78f, 1.2f};
-    bool m_jetExhaustPrepared = false;
+    mukki::RuntimeHost m_runtimeHost{};
+    std::string m_requestedGameModule{};
     std::uint32_t m_renderExtentWidth = 0;
     std::uint32_t m_renderExtentHeight = 0;
     std::vector<mukki::GpuGiProbe> m_probeReadback{};
@@ -4940,6 +4502,8 @@ private:
     std::filesystem::path m_requestedModel{};
     std::filesystem::path m_requestedScene{};
     std::filesystem::path m_requestedEnvironment{};
+    std::filesystem::path m_requestedProject{};
+    std::filesystem::path m_projectDefaultScene{};
     std::filesystem::path m_assetLibraryRoot{};
     std::vector<std::filesystem::path> m_environmentMaps{};
     std::string m_sceneStatus{};
@@ -4977,7 +4541,7 @@ private:
     bool m_showTerrainWindow = true;
     bool m_showWaterWindow = true;
     bool m_showPcgWindow = true;
-    bool m_showFlightWindow = true;
+    bool m_showGameWindow = true;
 
     // PCG decoration pipeline state (the PCG window).
     std::string m_pcgProgramText{};
@@ -4996,7 +4560,7 @@ private:
     bool m_layoutInitialized = false;
     bool m_hasSavedLayout = false;
     bool m_resetLayoutRequested = false;
-    bool m_flightEnabled = false;
+    bool m_gameActive = false;
     bool m_probeLive = true;
     bool m_probePrunePending = false;
 };
@@ -5009,6 +4573,8 @@ int main(int argc, char** argv)
     std::filesystem::path requestedModel{};
     std::filesystem::path requestedScene{};
     std::filesystem::path requestedEnvironment{};
+    std::filesystem::path requestedProject{};
+    std::string requestedGameModule{};
     bool terrainDemo = false;
     bool shadowMaskView = false;
     bool staticCamera = false;
@@ -5048,6 +4614,14 @@ int main(int argc, char** argv)
         {
             requestedScene = argv[i + 1];
         }
+        else if (std::strcmp(argv[i], "--game") == 0 && i + 1 < argc)
+        {
+            requestedGameModule = argv[++i];
+        }
+        else if (std::strcmp(argv[i], "--project") == 0 && i + 1 < argc)
+        {
+            requestedProject = argv[++i];
+        }
         else if (std::strcmp(argv[i], "--env") == 0 && i + 1 < argc)
         {
             // Absolute so the environment dropdown can match the scanned library entries.
@@ -5081,6 +4655,8 @@ int main(int argc, char** argv)
             requestedModel,
             requestedScene,
             requestedEnvironment,
+            requestedProject,
+            requestedGameModule,
             terrainDemo,
             shadowMaskView,
             staticCamera,
