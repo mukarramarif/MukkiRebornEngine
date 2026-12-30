@@ -48,6 +48,7 @@ FlightHudData ReadFlightHud(const World& world, Entity player)
         const Aircraft& aircraft = world.Get<Aircraft>(player);
         hud.speed = aircraft.speed;
         hud.throttle = aircraft.throttle;
+        hud.boosting = aircraft.boosting;
     }
     if (world.Has<LocalTransform>(player))
     {

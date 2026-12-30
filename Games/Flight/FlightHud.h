@@ -19,6 +19,7 @@ struct FlightHudData
     bool hasPlayer = false;
     bool gameOver = false;
     bool crashed = false;
+    bool boosting = false;
     float health = 0.0f;
     float maxHealth = 0.0f;
     int score = 0;

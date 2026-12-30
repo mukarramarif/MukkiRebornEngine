@@ -49,6 +49,7 @@ void ResetAircraftToStart(Aircraft& aircraft, LocalTransform& local, WorldTransf
     local.rotation = glm::normalize(aircraft.startOrientation);
     aircraft.speed = std::clamp(aircraft.startSpeed, aircraft.settings.minSpeed, aircraft.settings.maxSpeed);
     aircraft.throttle = std::clamp(aircraft.startThrottle, 0.0f, 1.0f);
+    aircraft.boosting = false;
     world.matrix = local.ToMatrix();
 }
 
@@ -235,7 +236,7 @@ void FlightInputSystem::Execute(FrameContext& frame)
             state.input.pitch = state.stickY;
             state.input.yaw = std::clamp(state.yawAxis, -1.0f, 1.0f);
             state.input.throttle = std::clamp(state.throttleAxis, -1.0f, 1.0f);
-            state.input.boost = false;
+            state.input.boost = state.boostHeld;
             state.fire = state.fireHeld;
         }
     }
@@ -526,6 +527,7 @@ void FlightControlSystem::Execute(FrameContext& frame)
         {
             if (crashes[i].crashed)
             {
+                aircrafts[i].boosting = false;
                 continue;
             }
 
@@ -575,6 +577,7 @@ void FlightControlSystem::Execute(FrameContext& frame)
 
             aircraft.speed = speed;
             aircraft.throttle = throttle;
+            aircraft.boosting = input.boost;
             local.rotation = orientation;
             local.position = position;
         }

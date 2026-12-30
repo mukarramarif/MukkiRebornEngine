@@ -313,6 +313,55 @@ TEST(FlightControl, BoostRaisesTargetSpeed)
 
     const Aircraft& aircraft = world.Get<Aircraft>(player);
     EXPECT_GT(aircraft.speed, aircraft.settings.maxSpeed + 1.0f);
+    EXPECT_TRUE(aircraft.boosting);
+}
+
+TEST(FlightInput, BoostHeldEnablesBoostInput)
+{
+    World world{};
+    RegisterFlightWorldComponents(world);
+    const Entity player = CreatePlayer(world, glm::vec3{0.0f});
+    world.Get<FlightInputState>(player).boostHeld = true;
+
+    FlightInputSystem inputSystem{};
+    inputSystem.OnRegister(world);
+    FrameContext frame{world, 1.0f / 60.0f};
+    inputSystem.Execute(frame);
+    EXPECT_TRUE(world.Get<FlightInputState>(player).input.boost);
+
+    world.Get<FlightInputState>(player).boostHeld = false;
+    inputSystem.Execute(frame);
+    EXPECT_FALSE(world.Get<FlightInputState>(player).input.boost);
+}
+
+TEST(FlightWeapon, PlayerRoundsAreHighVelocity)
+{
+    World world{};
+    RegisterFlightWorldComponents(world);
+    const Entity player = CreatePlayer(world, glm::vec3{0.0f});
+    EXPECT_GE(world.Get<FighterSettings>(player).playerProjectileSpeed, 1800.0f);
+    world.Get<FlightInputState>(player).fire = true;
+
+    Scheduler scheduler{world};
+    ASSERT_TRUE(scheduler.AddSystem(std::make_unique<WeaponSystem>()));
+    ASSERT_TRUE(scheduler.Build()) << scheduler.GetLastBuildError();
+    FrameContext frame{world, 0.01f};
+    ASSERT_TRUE(scheduler.Execute(frame));
+
+    Query<Read<Projectile>> query{world};
+    bool found = false;
+    float projectileSpeed = 0.0f;
+    for (auto chunk : query.Each())
+    {
+        const auto projectiles = chunk.Read<Projectile>();
+        for (std::size_t i = 0; i < chunk.Count(); ++i)
+        {
+            found = true;
+            projectileSpeed = glm::length(projectiles[i].velocity);
+        }
+    }
+    ASSERT_TRUE(found);
+    EXPECT_GE(projectileSpeed, 1800.0f - 1.0f);
 }
 
 TEST(FlightRespawn, ResetRestoresAircraftStartState)

@@ -186,6 +186,8 @@ protected:
         keybinds.Bind("flight.toggle", mukki::Binding::Key(GLFW_KEY_F));
         keybinds.Bind("flight.fire", mukki::Binding::Key(GLFW_KEY_SPACE));
         keybinds.Bind("flight.fire", mukki::Binding::Mouse(GLFW_MOUSE_BUTTON_LEFT));
+        keybinds.Bind("flight.boost", mukki::Binding::Key(GLFW_KEY_LEFT_SHIFT));
+        keybinds.Bind("flight.boost", mukki::Binding::Key(GLFW_KEY_RIGHT_SHIFT));
 
         m_camera.SetPerspective(1.0471975512f, GetWindow().GetAspectRatio(), 0.1f, 1000.0f);
         m_camera.SetPosition(glm::vec3{4.0f, 2.5f, 5.0f});
@@ -1619,6 +1621,7 @@ private:
         m_flightWorld->Get<mukki::flight::RoundState>(m_flightPlayer).gameOver = true;
         auto& state = m_flightWorld->Get<mukki::flight::FlightInputState>(m_flightPlayer);
         state.resetRequested = true;
+        state.boostHeld = false;
         state.stickX = 0.0f;
         state.stickY = 0.0f;
 
@@ -1824,10 +1827,11 @@ private:
                     glm::mat4_cast(local.modelRotation) *
                     m_jetExhaustBasis;
                 exhaust.nozzleOffset = m_jetExhaustNozzle + m_jetExhaustOffset;
-                exhaust.throttle = aircraft.throttle;
-                exhaust.lengthMeters = m_jetExhaustLength;
-                exhaust.radiusMeters = m_jetExhaustRadius;
-                exhaust.intensity = m_jetExhaustIntensity;
+                const bool boosting = aircraft.boosting;
+                exhaust.throttle = std::clamp(aircraft.throttle + (boosting ? 0.35f : 0.0f), 0.0f, 1.0f);
+                exhaust.lengthMeters = m_jetExhaustLength * (boosting ? 1.6f : 1.0f);
+                exhaust.radiusMeters = m_jetExhaustRadius * (boosting ? 1.2f : 1.0f);
+                exhaust.intensity = m_jetExhaustIntensity * (boosting ? 1.5f : 1.0f);
                 exhaust.coreColor = m_jetExhaustColor;
                 exhaust.outerColorScale = 0.25f;
             }
@@ -1857,7 +1861,7 @@ private:
             const auto& round = m_flightWorld->Get<mukki::flight::RoundState>(m_flightPlayer);
             planePosition = local.position;
             planeVelocity = mukki::flight::Forward(local.rotation) * aircraft.speed;
-            throttle = aircraft.throttle;
+            throttle = std::clamp(aircraft.throttle + (aircraft.boosting ? 0.35f : 0.0f), 0.0f, 1.0f);
             shouldRun = m_flightEnabled && !crash.crashed && !round.gameOver;
         }
 
@@ -1915,6 +1919,7 @@ private:
         state.yawAxis = keybinds.GetAxis("flight.yawLeft", "flight.yawRight");
         state.throttleAxis = keybinds.GetAxis("flight.throttleDown", "flight.throttleUp");
         state.fireHeld = keybinds.IsActionDown("flight.fire");
+        state.boostHeld = keybinds.IsActionDown("flight.boost");
         state.resetRequested = keybinds.IsActionPressed("flight.reset");
         state.mouseGain = m_flightMouseGain;
         state.stickReturn = m_flightStickReturn;
@@ -3312,6 +3317,7 @@ private:
             static_cast<double>(hud.speed * 3.6f));
         ImGui::Text("Altitude: %.0f m", static_cast<double>(hud.altitude));
         ImGui::Text("Throttle: %.0f %%", static_cast<double>(hud.throttle * 100.0f));
+        ImGui::TextUnformatted(hud.boosting ? "Afterburner: ON" : "Afterburner: off");
         ImGui::Text("Bank: %.0f deg", static_cast<double>(glm::degrees(hud.bankRadians)));
         ImGui::Text(
             "Health: %.0f / %.0f  Score: %d  Wave: %d  Enemies: %d  Crashes: %d",
@@ -3367,11 +3373,11 @@ private:
             &m_jetExhaustColor.x,
             ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float);
         ImGui::DragFloat3("Nozzle nudge", &m_jetExhaustOffset.x, 0.02f, -3.0f, 3.0f);
-        ImGui::TextDisabled("Throttle drives the plume length and brightness.");
+        ImGui::TextDisabled("Throttle drives the plume; hold Shift for the brighter afterburner plume.");
 
         ImGui::SeparatorText("Controls");
         ImGui::TextUnformatted("Mouse: pitch / roll (captured cursor)");
-        ImGui::TextUnformatted("W/S: throttle, A/D: rudder, Space/LMB: fire");
+        ImGui::TextUnformatted("W/S: throttle, A/D: rudder, Space/LMB: fire, Shift: afterburner");
         ImGui::TextUnformatted("F: toggle flight mode, R: reset / restart, Tab: free cursor");
         ImGui::TextUnformatted("Clear the wave to advance; Game Over restarts with R.");
         ImGui::End();

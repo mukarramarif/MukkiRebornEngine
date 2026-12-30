@@ -48,6 +48,7 @@ struct Aircraft
     float groundY = 0.0f;
     float airspaceRadius = 12000.0f;
     float collisionRadius = 3.0f;
+    bool boosting = false; // afterburner input currently applied (drives speed and exhaust VFX)
 };
 
 // Raw host input is written into the first fields each frame; FlightInputSystem turns it into the
@@ -59,6 +60,7 @@ struct FlightInputState
     float yawAxis = 0.0f;
     float throttleAxis = 0.0f;
     bool fireHeld = false;
+    bool boostHeld = false;
     bool resetRequested = false;
     float mouseGain = 0.006f;
     float stickReturn = 2.5f;
@@ -110,7 +112,7 @@ struct FighterSettings
     float enemyFireConeCos = 0.965f;
     float enemySteeringGain = 1.8f;
     float playerFireInterval = 0.18f;
-    float playerProjectileSpeed = 900.0f;
+    float playerProjectileSpeed = 1800.0f;
     float playerProjectileDamage = 25.0f;
     float playerProjectileLifetime = 2.5f;
     float projectileHitRadiusMeters = 4.0f;

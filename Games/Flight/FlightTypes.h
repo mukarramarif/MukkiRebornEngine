@@ -25,7 +25,7 @@ struct FlightSettings
 {
     float minSpeed = 60.0f;              // m/s at throttle 0
     float maxSpeed = 280.0f;             // m/s at throttle 1
-    float boostMultiplier = 1.3f;
+    float boostMultiplier = 1.5f;        // afterburner target speed multiplier
     float throttleRate = 0.8f;           // throttle lever units per second
     float acceleration = 60.0f;          // m/s^2 toward the target speed
     float pitchRate = 1.35f;             // rad/s at full stick and full control authority

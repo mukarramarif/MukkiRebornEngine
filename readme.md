@@ -451,7 +451,8 @@ Controls while flying:
 | Mouse | pitch / roll (the cursor is captured; `Tab` frees it for the UI) |
 | `W` / `S` | throttle up / down |
 | `A` / `D` | rudder left / right |
-| `Space` / left mouse | fire at enemy jets |
+| `Space` / left mouse | fire high-velocity cannon rounds at enemy jets |
+| `Shift` (hold) | afterburner: raises target speed and flares the engine plume |
 | `R` | reset the plane; on Game Over, restart the round |
 | `F` | toggle flight mode / free camera |
 
