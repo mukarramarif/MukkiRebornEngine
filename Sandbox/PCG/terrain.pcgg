@@ -91,6 +91,36 @@ rule ForestVegetation : patch {
     trunks: asset(dead_tree_trunk, source = dt, scale = 0.7 .. 1.4, yaw = random, align = 0.7,
                   sink = 0.12 m, limit = 50, clearance = 2.5 m, collision = false)
 
+    # Tall world-scale conifers from the Poly Haven treegen set (authored in metres, so scale
+    # ~1 keeps their 17-32 m height): redwoods, cedars, spruce and Norfolk Island pine as
+    # forest giants mixed through the maples.
+    cr: scatter(host, spacing = 18 m .. 32 m, jitter = 0.55)
+    redwoods: asset(coast_redwood, source = cr, scale = 0.70 .. 1.10, yaw = random, align = 0.15,
+                    sink = 0.25 m, limit = 80, clearance = 7.5 m, collision = false)
+    wc: scatter(host, spacing = 18 m .. 32 m, jitter = 0.55)
+    redcedars: asset(western_redcedar, source = wc, scale = 0.70 .. 1.10, yaw = random,
+                     align = 0.15, sink = 0.25 m, limit = 90, clearance = 7.0 m, collision = false)
+    dc: scatter(host, spacing = 18 m .. 30 m, jitter = 0.55)
+    deodars: asset(deodar_cedar, source = dc, scale = 0.70 .. 1.15, yaw = random, align = 0.15,
+                   sink = 0.25 m, limit = 90, clearance = 6.5 m, collision = false)
+    ac: scatter(host, spacing = 16 m .. 28 m, jitter = 0.55)
+    atlases: asset(atlas_cedar, source = ac, scale = 0.75 .. 1.20, yaw = random, align = 0.15,
+                   sink = 0.20 m, limit = 90, clearance = 6.0 m, collision = false)
+    ns: scatter(host, spacing = 18 m .. 32 m, jitter = 0.55)
+    spruces: asset(norway_spruce, source = ns, scale = 0.65 .. 1.10, yaw = random, align = 0.15,
+                   sink = 0.25 m, limit = 90, clearance = 7.0 m, collision = false)
+    np: scatter(host, spacing = 18 m .. 32 m, jitter = 0.55)
+    nips: asset(norfolk_island_pine, source = np, scale = 0.65 .. 1.10, yaw = random,
+                align = 0.15, sink = 0.25 m, limit = 80, clearance = 6.5 m, collision = false)
+
+    # Sagebrush and rosemary shrubs from the same treegen set soften the forest floor.
+    bs: scatter(host, spacing = 14 m .. 26 m, jitter = 0.6)
+    sagebrush: asset(big_sagebrush, source = bs, scale = 0.9 .. 1.8, yaw = random, align = 0.30,
+                     sink = 0.08 m, limit = 120, clearance = 2.0 m, collision = false)
+    rm: scatter(host, spacing = 14 m .. 26 m, jitter = 0.6)
+    rosemarys: asset(rosemary, source = rm, scale = 0.9 .. 1.7, yaw = random, align = 0.30,
+                     sink = 0.08 m, limit = 100, clearance = 2.0 m, collision = false)
+
     # Rock variety: boulders, mossy rock sets and a few larger outcrops/cliffs.
     nb2: scatter(host, spacing = 26 m .. 46 m, jitter = 0.55)
     boulders2: asset(namaqualand_boulder_02, source = nb2, scale = 0.8 .. 1.6, yaw = random,
@@ -155,6 +185,14 @@ rule ForestVegetation : patch {
     edge st -spawns-> stumps
     edge st2 -spawns-> stumps2
     edge dt -spawns-> trunks
+    edge cr -spawns-> redwoods
+    edge wc -spawns-> redcedars
+    edge dc -spawns-> deodars
+    edge ac -spawns-> atlases
+    edge ns -spawns-> spruces
+    edge np -spawns-> nips
+    edge bs -spawns-> sagebrush
+    edge rm -spawns-> rosemarys
     edge nb2 -spawns-> boulders2
     edge nb3 -spawns-> boulders3
     edge nb5 -spawns-> boulders5
@@ -244,6 +282,24 @@ rule MeadowVegetation : patch {
                 scale = 3.5 .. 7.5, yaw = random, align = 0.15, sink = 0.15 m,
                 limit = 40, clearance = 4.5 m, collision = false)
 
+    # Lone world-scale conifers (Poly Haven treegen set, authored in metres) and dry sagebrush /
+    # rosemary shrubs dotted through the open grassland.
+    ac: scatter(host, spacing = 26 m .. 44 m, jitter = 0.5)
+    atlases: asset(atlas_cedar, source = ac, scale = 0.70 .. 1.10, yaw = random, align = 0.15,
+                   sink = 0.20 m, limit = 35, clearance = 5.0 m, collision = false)
+    dc: scatter(host, spacing = 26 m .. 44 m, jitter = 0.5)
+    deodars: asset(deodar_cedar, source = dc, scale = 0.65 .. 1.00, yaw = random, align = 0.15,
+                   sink = 0.20 m, limit = 30, clearance = 5.5 m, collision = false)
+    ns: scatter(host, spacing = 28 m .. 46 m, jitter = 0.5)
+    spruces: asset(norway_spruce, source = ns, scale = 0.60 .. 1.00, yaw = random, align = 0.15,
+                   sink = 0.25 m, limit = 30, clearance = 5.5 m, collision = false)
+    bs: scatter(host, spacing = 18 m .. 32 m, jitter = 0.6)
+    sagebrush: asset(big_sagebrush, source = bs, scale = 0.9 .. 1.7, yaw = random, align = 0.30,
+                     sink = 0.08 m, limit = 120, clearance = 2.0 m, collision = false)
+    rm: scatter(host, spacing = 18 m .. 32 m, jitter = 0.6)
+    rosemarys: asset(rosemary, source = rm, scale = 0.9 .. 1.6, yaw = random, align = 0.30,
+                     sink = 0.08 m, limit = 90, clearance = 2.0 m, collision = false)
+
     # Stumps and dead trunks scattered over the open ground.
     st: scatter(host, spacing = 34 m .. 60 m, jitter = 0.5)
     stumps: asset(tree_stump_01, source = st, scale = 0.7 .. 1.5, yaw = random, align = 0.5,
@@ -318,6 +374,11 @@ rule MeadowVegetation : patch {
     edge se -spawns-> searsia
     edge sh -spawns-> shrubs2
     edge fs -spawns-> firs
+    edge ac -spawns-> atlases
+    edge dc -spawns-> deodars
+    edge ns -spawns-> spruces
+    edge bs -spawns-> sagebrush
+    edge rm -spawns-> rosemarys
     edge st -spawns-> stumps
     edge st2 -spawns-> stumps2
     edge dt -spawns-> trunks

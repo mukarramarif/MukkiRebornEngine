@@ -140,27 +140,26 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   `Sandbox/Scenes/sss.scene.json` uses `ThirdParty/glTF-Sample-Assets` (shallow + sparse:
   `Models/DiffuseTransmissionPlant`); `Tests/test_subsurface.cpp` and the loader test cover the LUT
   and the extension parsing.
-- Flight demo: `Sandbox/Scenes/flight.scene.json` spawns a glass skyscraper city with a low-poly
-  airplane as the `playerPlane` object (flight mode auto-enables on load), a 0.9-2.8 km cloud layer
-  and the sunrise HDR environment.
-  `Application/PlaneController` is the arcade flight model (body-local rates scaled by airspeed,
-  bank->turn coupling, auto-level, throttle -> target speed) with tests; the sandbox syncs the
-  plane object through `DeferredRenderer::UpdateSceneObjectTransform` and drives a banked chase
-  camera via `Camera::SetView(position, forward, up)`. The chase camera smooths its pose but is hard
-  capped to the POV offset distance, so the plane stays close at any airspeed (default offset 1.25 m
-  behind / 0.7x above; the `Flight` window's `POV distance` slider spans 0.5-30 m). The offset is
-  also pushed outside the airplane's `GetSceneObjectFittedBounds` box (slab exit + 0.75 m
-  clearance) because the flight-scene plane is instanced at scale 35, where a metre-scale offset
-  would sit inside the fuselage and clip against the near plane. Crash detection
-  tests the plane sphere against cached building AABBs (`GetSceneObjectFittedBounds`), the floor top
-  and a 12 km boundary; a crash freezes the plane, respawns after ~1.6 s and counts attempts (`R`
-  resets). Flight near plane is 0.25 m / 25 km at 70 degrees FOV so the model is not clipped when the
-  camera sits close. `DeferredRenderer::SetGroundPlaneExtent`/`SetGroundVisible`
-  scale the built-in ground plane (also updates its shadow cull radius); flight mode uses a 9 km
-  extent. Sandbox shutdown calls `Device::WaitIdle` before the UI/renderer release resources.
-- Sandbox UI: ImGui docking is enabled in `Renderer/Vulkan/UiLayer`; `Sandbox/main.cpp` builds a
-  default dock layout with the `imgui_internal.h` DockBuilder API — `Stats`/`Scenes`/`G-buffer`
-  tabbed in the left group and `GI & Lights`/`Objects & Physics`/`Volumetrics`/`Terrain`/`Flight`
+- Game modules & runtime (Phase 5): `mukki_core` (ECS/scenes/assets/physics/game ABI/utilities)
+  and `mukki_engine` (application/audio/renderer/ImGui) are shared libraries with export macros;
+  `mukki_game_flight` is a loadable shared module implementing `IGameModule`
+  (`Games/Flight/FlightModule.cpp`, `MreCreateGameModule`). `mukki_editor` (generic editor shell
+  with a Game window and Play toggle), `mukki_runtime` (thin `RuntimeHost` host with minimal HUD)
+  and `mukki_scene_compiler --game/--project` load game modules dynamically and never link
+  `mukki_game_*`; `mukki_sandbox.exe` is kept as a compatibility copy of `mukki_editor`. Scenes and
+  project manifests live under `Games/Flight/` (`Scenes/flight.scene.json`,
+  `flight.project.json`). `RuntimeHost` owns the game `World`/schedule/adapter, maps generic input
+  bindings, and turns module presentation DTOs (camera, exhaust plume, audio loop, HUD text and
+  aiming reticle) into host renderer/audio/UI calls. ImGui static globals are shared between the
+  engine DLL and hosts by pointing each executable's ImGui copy at `UiLayer::GetContext()`.
+- Flight/fighter game: the sky-only F-16 scene and `Games/Flight/` systems form the fighter
+  template (encounter director, attack/evade AI, weapons/tracers, waves, score, game-over/restart,
+  chase camera, gun reticle, afterburner boost and procedural exhaust/audio). `DeferredRenderer`
+  ground helper: `SetGroundPlaneExtent`/`SetGroundVisible`; flight gameplay uses a 9 km extent and
+  hides built-in ground. Shutdown calls `Device::WaitIdle` before UI/renderer release.
+- Editor UI: ImGui docking is enabled in `Renderer/Vulkan/UiLayer`; `Sandbox/main.cpp` builds a
+  default dock layout with the `imgui_internal.h` DockBuilder API - `Stats`/`Scenes`/`G-buffer`
+  tabbed in the left group and `GI & Lights`/`Objects & Physics`/`Volumetrics`/`Terrain`/`Game`
   tabbed in the main group. The layout persists in `imgui.ini` next to the executable
   (`io.IniFilename`); the `Stats` `View` menu toggles windows and has `Reset layout`; layouts that
   predate the marker windows are rebuilt automatically.
@@ -264,7 +263,10 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   `gbuffer.mesh.slang` remaps `gl_WorkGroupID` through the compacted list. Shadow views use
   `shadow_cull.comp.slang` per (view, draw) against the shadow frustum and write into their own
   per-frame list (`kShadowMeshletCompactionCapacity`), with `shadow.mesh.slang` remapping through
-  it. The cull writes are published with `CommandList::MeshTaskIndirectBarrier`. Draws beyond the
+  it. The capacities are sized for the dense forest (2M G-buffer / 4M shadow meshlets; the terrain
+  demo exposes ~1.05M) because overflowing one disables compaction for the whole pass with a
+  warning and falls back to direct dispatch (which costs >100 ms per frame on that scene). The cull
+  writes are published with `CommandList::MeshTaskIndirectBarrier`. Draws beyond the
   capacities and cull-shader-less devices fall back to direct mesh-task dispatch with in-shader
   culling. The G-buffer and shadow secondary command buffers (recorded on the JobSystem) replay
   meshlet and vertex draws in the same batch, binding each pipeline at most once. The `Scenes`
@@ -471,7 +473,14 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   exports without metadata (tree/, tree2/) are imported with id = folder name, role from the
   authored bounds (<= 5 m prop, else landmark; both tree exports are authored in centimetres so
   they are world-scale landmarks), alphaMode = max over the materials, and biomes `forest` for
-  tree ids. Variants may also carry a `nodeFilter` (glTF node subtree names kept when the prop
+  tree ids. Loose world-scale tree glTFs placed directly in the asset root (Poly Haven treegen
+  downloads named `<slug>-<id>.gltf`) are listed manually in the importer's `manualTrees` table
+  under grammar-friendly ids (`atlas_cedar`, `big_sagebrush`, `coast_redwood`,
+  `deodar_cedar`, `norfolk_island_pine`, `norway_spruce`, `rosemary`, `western_redcedar`) with
+  inlined name/biomes/root-node/bounds metadata so importing the catalog never parses the 20-35 MB
+  self-contained glTFs: always landmarks (authored in metres, keeping world scale and static LODs)
+  with one `default` variant whose `nodeFilter` is the species root node (keeping both the `bark`
+  and `leaf` children) and alphaMode `mask` for the cutout foliage. Variants may also carry a `nodeFilter` (glTF node subtree names kept when the prop
   loads; e.g. tree2 keeps `stems` + `leaves` and drops only the SketchUp groundcover meshes, so
   the maples keep their foliage cards; keeping the branch levels instead left them leafless). The
   plain `tree/` export is the EZTree kit (seven trees/bushes laid out in one scene): its first
@@ -544,13 +553,17 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   from the variant's lowest LOD node (the grass cross-quad billboards) with the material forced
   to alpha MASK (the catalog grass is authored BLEND). `DeferredRenderer::ApplyDecorations`
   appends them after the scene objects (tracked by `m_firstDecorationInstance` so re-applying
-  truncates the previous set) within the kMaxObjectData draw budget (65536;
+  truncates the previous set) within the kMaxObjectData draw budget (131072;
   `kMaxDecorationProps` 24000/`kMaxDecorationBatches`/`kDecorationCellMeters`); `LoadScene` applies
   the scene's embedded grammar and the PCG window applies its re-runs. The grammar's per-instance
   `castShadows`/`gi` flags are applied to the draw items: `castShadows == false` skips the draw in
   every shadow view and `gi == false` keeps it out of the TLAS (no GI/reflection/RT-shadow
   contribution), so the 200k grass tufts no longer pay shadow or trace cost (the merged
-  groundcover instance aggregates the flags with an OR). The renderer's `kMaxObjectData` is 65536
+  groundcover instance aggregates the flags with an OR). Per frame `UpdateObjectData` compacts the
+  GPU upload to visible raster draw items only (hidden static-LOD copies and the terrain RT proxy
+  skip `GpuObjectData`/`GpuMeshDraw`; the scene has ~68k items but only ~8k active), reuses its
+  scratch vectors, keeps per-item previous transforms for hidden LOD copies, and `UploadMorphData`
+  returns without touching its buffers when no active draw morphs. The renderer's `kMaxObjectData` is 131072
   and `rhi::kMaxBindlessBuffers` 16384 to fit the dense batches, the LOD copies and the tree/prop
   variety. Static props are
   uploaded with `GltfLoadOptions::mergeStaticPrimitives` (baked node transforms, one primitive per
@@ -571,7 +584,10 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   `othonna_cerarioides`/`searsia_lucida` (7 variants each), `shrub_02` (4), `fir_sapling` (3),
   tree stumps and dead trunks (`tree_stump_01/02`, `dead_tree_trunk`, `dead_quiver_trunk`), and
   rocks (`namaqualand_boulder_02/03/05`, `rock_moss_set_01/02` with 6-7 shapes each, and the
-  `rock_face_01`/`namaqualand_cliff_01/02`/`mountainside` outcrops). Two Quixel Megascans snow
+  `rock_face_01`/`namaqualand_cliff_01/02`/`mountainside` outcrops). Eight loose Poly Haven
+  treegen trees sit at the catalog root (`atlas_cedar`, `coast_redwood`, `deodar_cedar`,
+  `norfolk_island_pine`, `norway_spruce`, `western_redcedar` as 17-33 m forest conifers/redwoods,
+  plus the 1.6-1.8 m `big_sagebrush` and `rosemary` shrubs). Two Quixel Megascans snow
   props from Fab were added as `xfsgaggab` (Snow Pile 02) and `vcyiedgfa` (Snow Embankment 02)
   with `license.txt` noting the Fab listing. `ImportPcgCatalog` derives variants from node names
   (`_VarA`/`_VarB`, `<id>_a`, `<id>_rock01` suffixes), sets each non-groundcover variant's
@@ -579,7 +595,8 @@ must not expose backend types, and Vulkan types may only appear under `Renderer/
   split children in the same variant), excludes tree-category assets from the groundcover role, and
   maps `desert biome` to grassland+rock. The terrain grammar is mixed green-biome woodland: mature
   and young sugar maples, single pines plus tight conifer groves, six EZTree understory variants and
-  bushes, Searsia/Othonna/fir species, dead logs, stumps, quiver trees/shrubs, mossy mounds,
+  bushes, Searsia/Othonna/fir species, the world-scale treegen conifers/redwoods and
+  sagebrush/rosemary shrubs, dead logs, stumps, quiver trees/shrubs, mossy mounds,
   boulders, mossy rock sets and cliff outcrops, a `GreenBoundary` rule softening forest/meadow and
   same-biome edges, snow piles/embankments, and groundcover clumps. All asset nodes carry
   `clearance` so trees/logs/mounds stay apart (the demo keeps ~5.5k trees/bushes with min spacing

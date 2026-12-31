@@ -149,6 +149,29 @@ TEST(OceanSimulation, CalmWaterIsFlat)
     }
 }
 
+TEST(OceanSimulation, FoamIsZeroAtRest)
+{
+    EXPECT_FLOAT_EQ(mukki::EvaluateOceanFoamCoverage(0.0f, 0.0f, 0.0f), 0.0f);
+}
+
+TEST(OceanSimulation, FoamUsesMinorEigenvalueForSingleAxisCompression)
+{
+    // Compressed almost flat along x (a = 0.05) while expanding along z (d = 5). The determinant
+    // stays positive (0.25, above the 0.2 fold threshold) but the minor eigenvalue (0.05) drives
+    // the blended fold metric to 0.15, so the crest still foams.
+    const float coverage = mukki::EvaluateOceanFoamCoverage(-0.95f, 4.0f, 0.0f);
+    EXPECT_GT(coverage, 0.0f);
+    EXPECT_NEAR(coverage, 0.15625f, 1.0e-4f);
+}
+
+TEST(OceanSimulation, FoamCatchesDoubleFoldWithPositiveDeterminant)
+{
+    // Both eigenvalues are negative: the determinant is positive (0.25) but the surface is folded
+    // over itself, so the minor eigenvalue must mark it as full whitecap coverage.
+    const float coverage = mukki::EvaluateOceanFoamCoverage(-1.5f, -1.5f, 0.0f);
+    EXPECT_FLOAT_EQ(coverage, 1.0f);
+}
+
 TEST(OceanSimulation, StrongWindProducesSlopesAndWhitecaps)
 {
     mukki::OceanSettings settings = MakeOceanSettings();

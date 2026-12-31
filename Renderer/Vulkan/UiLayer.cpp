@@ -21,6 +21,11 @@ UiLayer::~UiLayer()
     Shutdown();
 }
 
+ImGuiContext* UiLayer::GetContext() const
+{
+    return m_initialized ? ImGui::GetCurrentContext() : nullptr;
+}
+
 bool UiLayer::Init(rhi::Device& device, GLFWwindow* window)
 {
     MRE_ASSERT(!m_initialized, "UiLayer::Init called twice");

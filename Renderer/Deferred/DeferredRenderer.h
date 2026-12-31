@@ -180,10 +180,12 @@ struct GpuMeshlet
 
 // Compute meshlet culling compacts each draw's visible meshlets into one per-frame index list and
 // writes one indirect mesh-task command per draw. Draws beyond the capacity fall back to direct
-// dispatch with in-shader culling.
-inline constexpr std::uint32_t kMeshletCompactionCapacity = 1u << 18;
+// dispatch with in-shader culling, so the budget covers the dense forest (the terrain demo has
+// ~1.05M visible meshlets with the treegen conifers; crossing the budget disables compaction for
+// the whole pass and costs >100 ms per frame).
+inline constexpr std::uint32_t kMeshletCompactionCapacity = 1u << 21;
 // Shadow views need their own compacted meshlet list per view; this bounds the total per frame.
-inline constexpr std::uint32_t kShadowMeshletCompactionCapacity = 1u << 20;
+inline constexpr std::uint32_t kShadowMeshletCompactionCapacity = 1u << 22;
 inline constexpr std::uint32_t kMeshletCullDisabled = 0xFFFFFFFFu;
 inline constexpr std::uint32_t kMeshletCullGroupSize = 64;
 // Per-frame joint palette capacity (joint matrices per region). Exceeding it disables skinning
@@ -312,6 +314,18 @@ public:
         std::size_t objectIndex,
         glm::vec3& outMin,
         glm::vec3& outMax) const;
+
+    // Migration bridge for Phase 4: spawns a dynamically-loaded model instance at the end of the
+    // scene instance list (model resources are shared through the existing model cache) and hides
+    // an instance by disabling its draw items. Phase 7 replaces this with SyncScene(RenderSnapshot).
+    [[nodiscard]] std::optional<std::size_t> SpawnDynamicModelInstance(
+        const std::filesystem::path& modelPath,
+        const glm::mat4& transform);
+    void HideDynamicModelInstance(std::size_t objectIndex);
+
+    // Gameplay overlay debug lines (projectile tracers) drawn every frame, independent of the
+    // editor/gizmo toggles.
+    void SetGameplayDebugLines(DebugLines lines) { m_gameplayDebugLines = std::move(lines); }
 
     // Extra world space debug lines appended to the gizmo pass after lights and probes (physics
     // colliders). The lines are only drawn while SetPhysicsGizmoView(true) is set.
@@ -623,8 +637,9 @@ private:
 
     // Maximum draw items (scene + model instances) uploaded per frame. Chunked terrain plus
     // dense PCG decorations (with LOD copies for landmarks and multi-variant tree kits) exceed
-    // thirty thousand draw items, so the buffer budget leaves room for all of them.
-    inline static constexpr std::uint32_t kMaxObjectData = 65536;
+    // sixty thousand draw items, and the world-scale treegen conifers add a 12-item landmark
+    // footprint each, so the budget leaves room for the demo scenes plus headroom.
+    inline static constexpr std::uint32_t kMaxObjectData = 131072;
     // Morph weights per draw item; primitives with more targets warn and render un-morphed.
     inline static constexpr std::uint32_t kMaxMorphTargets = 16;
 
@@ -1131,6 +1146,14 @@ private:
     bool m_terrainLodActive = false;
     std::unique_ptr<rhi::AccelerationStructure> m_planeBlas{};
     std::vector<std::unique_ptr<rhi::Buffer>> m_objectDataBuffers{};
+    // Reusable per-frame upload scratch for the compacted active draw items (visible raster items
+    // only; hidden LOD copies and ray tracing proxies are skipped).
+    std::vector<GpuObjectData> m_objectDataScratch{};
+    std::vector<GpuMeshDraw> m_meshDrawScratch{};
+    std::vector<std::uint32_t> m_meshCommandScratch{};
+    std::vector<GpuMorphData> m_morphDataScratch{};
+    std::vector<float> m_morphWeightScratch{};
+    std::size_t m_activeDrawItemCount = 0;
     // Temporal history textures are per frame slot, so reprojection and motion vectors must target
     // the transforms that slot used when it last rendered (`framesInFlight` frames ago), not the
     // immediately preceding frame. The view-projection is recorded when the slot renders and
@@ -1341,6 +1364,7 @@ private:
     bool m_showProbeGizmos = true;
     bool m_showPhysicsGizmos = false;
     DebugLines m_physicsDebugLines{};
+    DebugLines m_gameplayDebugLines{};
     bool m_showPcgGizmos = false;
     DebugLines m_pcgDebugLines{};
     // First object instance added by ApplyDecorations (decorations always trail the scene

@@ -85,18 +85,35 @@ ctest --test-dir build -C Debug --output-on-failure
 
 CMake options:
 
-- `MRE_BUILD_SANDBOX` (default `ON`) - build the sandbox executable
+- `MRE_BUILD_EDITOR` (default `ON`) - build the generic `mukki_editor` executable (loads game modules
+  dynamically from a project manifest or `--game`)
+- `MRE_BUILD_RUNTIME` (default `ON`) - build the minimal `mukki_runtime` executable
+- `MRE_BUILD_GAMES` (default `ON`) - build loadable game modules such as `mukki_game_flight`
+- `MRE_BUILD_SANDBOX` (default `ON`) - also expose the legacy `mukki_sandbox` executable name (a copy
+  of the editor shell after game-module separation)
 - `MRE_BUILD_TESTS` (default `ON`) - build the GoogleTest unit tests
+
+`mukki_core` (ECS, scenes/MRES, CPU asset bounds, physics) and `mukki_engine` (application, audio,
+RHI/renderer, ImGui) are shared libraries. `mukki_editor`, `mukki_runtime` and
+`mukki_scene_compiler` do not link any game module; they load `mukki_game_flight` at runtime through
+the `GameModule` ABI (`MreCreateGameModule`).
 
 ## Run
 
-The sandbox renders a deferred scene (G-buffer pass + PBR lighting pass with ACES tonemapping) with
+The editor renders a deferred scene (G-buffer pass + PBR lighting pass with ACES tonemapping) with
 an ImGui overlay, including a debug window showing the G-buffer channels. On ray tracing capable
 GPUs the lighting is augmented with ray traced global illumination. Compiled Slang shaders are
-copied next to the executable automatically.
+copied next to the executable automatically. `mukki_sandbox.exe` remains as a compatibility copy of
+the editor shell.
 
 ```powershell
-.\build\windows-debug\Debug\mukki_sandbox.exe
+# Editor shell (scene browser, inspectors, game Play toggle via F)
+.\build\windows-debug\Debug\mukki_editor.exe
+.\build\windows-debug\Debug\mukki_editor.exe --project Games\Flight\flight.project.json
+
+# Generic runtime: loads the project's game module dynamically, minimal HUD only
+.\build\windows-debug\Debug\mukki_runtime.exe --project Games\Flight\flight.project.json --frames 240
+.\build\windows-debug\Debug\mukki_runtime.exe --project Games\Flight\flight.project.json --scene Games\Flight\Scenes\flight.scene.json
 ```
 
 Pass `--frames N` to run a fixed number of frames and exit (used for smoke testing). Pass
@@ -111,12 +128,13 @@ traced sun visibility mask, `--static-camera` freezes the free camera (temporal 
 Controls: `WASD`/`QE` to move, mouse to look, `Shift` to move faster, `Tab` to toggle the cursor for
 UI interaction (or hold `Left Alt`), `Esc` to quit.
 
-The sandbox uses a docked ImGui layout persisted next to the executable (`imgui.ini`): `Stats`,
+The editor uses a docked ImGui layout persisted next to the executable (`imgui.ini`): `Stats`,
 `Scenes` and `G-buffer` tab together in the left group, while `GI & Lights`, `Objects & Physics`,
-`Volumetrics` (environment + clouds), `Terrain` and `Flight` tab together in the main group. `View
+`Volumetrics` (environment + clouds), `Terrain` and `Game` tab together in the main group. `View
 -> Reset layout` in the `Stats` menu restores the default layout; stale layouts from older window
 sets are rebuilt automatically. glTF objects loaded from a scene are auto-fitted to the ground
-plane.
+plane. The `Game` window shows the dynamically loaded module, session state, and the `Game mode
+(F)` play toggle; game tuning lives in components rather than a flight-specific editor panel.
 
 The `Terrain` window generates seeded PCG landscapes: Perlin-based mountains and greenland, hydraulic
 and thermal erosion, biome classification (water, beach, grassland, forest, rock, snow), and a
@@ -433,14 +451,23 @@ hidden and the default floor body is disabled so the terrain is the ground.
   landscape on load.
 - `Sandbox/Scenes/terrain.scene.json` drops seven dynamic crates onto the default landscape.
 
-### Airplane demo
+### F-16 sky fighter demo
 
-`Sandbox/Scenes/flight.scene.json` is a playable demo: a low-poly glass skyscraper city under the
-`lakeside_sunrise_2k.hdr` environment, a volumetric cloud layer you can climb into (0.9-2.8 km) and
-a controllable airplane. The scene sets its own environment, clouds and `playerPlane`, so flight
-mode enables automatically when it loads:
+`Games/Flight/Scenes/flight.scene.json` (also kept as `Sandbox/Scenes/flight.scene.json` for older
+commands) is a sky-only playable fighter template: an F-16 Fighting Falcon loaded from
+`AssetLibrary/airplanes/scene.gltf` under the `lakeside_sunrise_2k.hdr` environment, with a
+volumetric cloud layer (0.9-2.8 km) and no city or ground geometry. The flight/fighter game is the
+loadable `mukki_game_flight` shared module (`Games/Flight/`); the project manifest
+`Games/Flight/flight.project.json` ties it to the scene. The editor and runtime load it dynamically:
 
 ```powershell
+# Standalone runtime (minimal HUD)
+.\build\windows-debug\Debug\mukki_runtime.exe --project Games\Flight\flight.project.json
+
+# Editor shell with the flight project loaded; F toggles game/free camera
+.\build\windows-debug\Debug\mukki_editor.exe --project Games\Flight\flight.project.json
+
+# Legacy sandbox name / scene path still works
 .\build\windows-debug\Debug\mukki_sandbox.exe --scene Sandbox\Scenes\flight.scene.json
 ```
 
@@ -451,24 +478,31 @@ Controls while flying:
 | Mouse | pitch / roll (the cursor is captured; `Tab` frees it for the UI) |
 | `W` / `S` | throttle up / down |
 | `A` / `D` | rudder left / right |
-| `R` | reset the plane to its spawn pose |
-| `F` | toggle flight mode / free camera |
+| `Space` / left mouse | fire high-velocity cannon rounds at enemy jets |
+| `Shift` (hold) | afterburner: raises target speed and flares the engine plume |
+| `R` | reset the plane; on Game Over, restart the round |
+| `F` | toggle game / free camera (editor) |
 
-The `Flight` tab shows speed, altitude, throttle, bank and the crash counter, and exposes the
-handling sliders (max speed, pitch/roll/yaw rates, auto-level, mouse stick gain, stick return).
+The fighter loop is ECS-driven (`Games/Flight/`): enemy F-16 jets spawn in waves, and an encounter
+director keeps one bandit engaged at a time - that jet pursues and fires in a readable attack run,
+breaks when the player gets on its tail, then extends during a cooldown window, while the other
+wingmen orbit at standoff distance and hold fire. Damaging a wingman transfers the focus to it and
+killing the engaged jet starts a short retarget delay before the next one attacks; clearing a wave
+advances to the next. Player health, score, wave and enemy count are shown in a minimal HUD, and
+reaching zero health ends the round until `R` restarts it in place.
+An aiming reticle is projected from the aircraft's forward gun line into the camera view (clamped
+to the screen edge when aiming off-screen); the chase camera sits further behind the F-16 by default
+with a larger adjustable POV distance range. The module requests the chase camera pose, exhaust
+plume (including the brighter afterburner plume while holding Shift) and procedural engine audio
+through the host presentation DTOs; the runtime shows only the compact HUD and reticle.
 
-Crashing into a building, the ground or the 12 km boundary freezes the plane and respawns it after
-a short delay; the crash counter tracks the attempts. Collision uses the fitted building bounds, so
-the estimate is slightly conservative. The demo ground is the renderer's built-in plane scaled to
-9 km (`DeferredRenderer::SetGroundPlaneExtent`), and dynamic bodies keep simulating under Box3D.
+In flight mode the renderer's built-in ground plane is hidden and the sky-only scene has no ground
+or building collision; leaving the 12 km airspace still triggers a crash/respawn. The F-16 asset is
+"F-16 Fighting Falcon - Fighter Jet - Free" by bohmerang (Sketchfab), licensed CC-BY-NC-SA-4.0; see
+`AssetLibrary/airplanes/license.txt` for the attribution text.
 
-Both demo assets come from Sketchfab under CC-BY-4.0 and live under `AssetLibrary/`:
-
-- "Aviation, Aircraft, Airplane model" by Pixel (https://sketchfab.com/stefan.lengyel1)
-- "Skyscraper with interior with animation video" (see `AssetLibrary/skyscraper_with_interior_with_animation_video/license.txt`)
-
-The volumetric clouds are composited on sky pixels only, so a cloud in front of a building does not
-veil it; flying through clouds against the sky works as expected. There is no audio.
+The volumetric clouds are composited on sky pixels only, so clouds never veil the jets; flying
+through clouds against the sky works as expected.
 
 ### Shadows
 
@@ -654,7 +688,14 @@ in-memory edits to `<exe>\scenes\<name>.mres`, and `Save JSON` dumps them back t
 
 - `Application/` - windowing, input, keybinds, camera, ImGui styles
 - `Assets/` - asset loading (glTF/FBX via assimp, KTX2 planned)
-- `Core/` - engine core (version, time)
+- `Core/` - engine core (version, time) and the public `Core/Game/` game-module ABI, `GameRegistry`,
+  project manifest and `DynamicLibrary` loader
+- `Runtime/` - `mukki_runtime_lib` (`RuntimeHost` session/scheduler/render extraction/game-module
+  loading), minimal HUD overlay, game audio helper and the thin `mukki_runtime` executable
+- `Games/Flight/` - loadable `mukki_game_flight` module (components/systems/HUD/presentation),
+  fighter tests, flight scene and project manifest; never linked into editor/runtime/tools
+- `Editor` - the `mukki_editor` executable (built from `Sandbox/main.cpp` for now) hosts the scene
+  browser/inspectors and loads game modules dynamically
 - `Physics/` - Box3D rigid body world (single threaded, fixed-step accumulator)
 - `Renderer/RHI/` - vendor-agnostic render hardware interface (device, command lists, resources)
 - `Renderer/Vulkan/` - Vulkan backend implementation
@@ -665,7 +706,8 @@ in-memory edits to `<exe>\scenes\<name>.mres`, and `Save JSON` dumps them back t
 - `Renderer/Shaders/` - Slang shaders compiled at build time
 - `Renderer/BufferManager` - vertex/index/uniform buffer management
 - `Scene/` - scene description, JSON authoring (nlohmann/json) and `MRES` bytecode
-- `Tools/` - command line tools (`mukki_scene_compiler`)
+- `Tools/` - command line tools (`mukki_scene_compiler` with `--game`/`--project` component
+  validation, `mukki_pcg_catalog`)
 - `ThirdParty/` - submodules (glTF sample models, glTF sample assets)
 - `overlay-ports/` - local vcpkg ports (box3d, kubazip)
 - `Utilities/` - logging, asserts, future containers and allocators
@@ -676,8 +718,10 @@ in-memory edits to `<exe>\scenes\<name>.mres`, and `Save JSON` dumps them back t
 
 ## Proposed architecture
 
-The proposed ECS, engine/game separation, editor and runtime executables are described in
-[ECS/readme.md](ECS/readme.md). Phases 0-2 are implemented: the `mukki_ecs` target, entity/component
-archetype storage, cached queries, command buffers, deterministic system scheduler, tests, benchmark
-and layer include-boundary check are in the build; scene integration and the executable split are
-still planned.
+The ECS, engine/game separation, editor and runtime executables are described in
+[ECS/readme.md](ECS/readme.md). Phases 0-5 are implemented: ECS core/cached queries/scheduler, engine
+components + MRES v17, `SceneLoader`, CPU model bounds, `PhysicsSystem`, render extraction, the
+fighter template in `Games/Flight/`, shared `mukki_core`/`mukki_engine` libraries, the dynamic
+game-module ABI/loader, `mukki_runtime`/`RuntimeHost`, `mukki_editor`, and dynamic module loading in
+`mukki_scene_compiler`. Full editor parity/PIE polish and sandbox retirement (Phase 6) and renderer
+snapshot cleanup (Phase 7) remain.

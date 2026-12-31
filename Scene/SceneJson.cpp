@@ -958,6 +958,28 @@ bool SceneJson::Parse(
             {
                 object.name = "Object " + std::to_string(index);
             }
+
+            if (const auto componentsIt = node.find("components"); componentsIt != node.end())
+            {
+                if (!componentsIt->is_object())
+                {
+                    error = Indexed("objects", index, "'components' must be an object");
+                    return false;
+                }
+                for (auto componentIt = componentsIt->begin(); componentIt != componentsIt->end(); ++componentIt)
+                {
+                    if (componentIt.key().empty())
+                    {
+                        error = Indexed("objects", index, "component names must not be empty");
+                        return false;
+                    }
+                    SceneComponentData data{};
+                    data.name = componentIt.key();
+                    data.version = 1;
+                    data.json = componentIt.value().dump();
+                    object.components.push_back(std::move(data));
+                }
+            }
             scene.objects.push_back(std::move(object));
         }
     }
@@ -1307,6 +1329,21 @@ std::string SceneJson::Serialize(const SceneDescription& scene)
             audio["maxDistanceMeters"] = object.audio.maxDistanceMeters;
             audio["autoplay"] = object.audio.autoplay;
             node["audio"] = std::move(audio);
+        }
+
+        if (!object.components.empty())
+        {
+            Json components = Json::object();
+            for (const SceneComponentData& data : object.components)
+            {
+                Json payload = Json::parse(data.json.begin(), data.json.end(), nullptr, false);
+                if (payload.is_discarded())
+                {
+                    payload = data.json; // preserve malformed payload text rather than dropping it
+                }
+                components[data.name] = std::move(payload);
+            }
+            node["components"] = std::move(components);
         }
 
         objects.push_back(std::move(node));

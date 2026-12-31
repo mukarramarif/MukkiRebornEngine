@@ -8,6 +8,7 @@ add_executable(mukki_tests
     test_cloud_noise.cpp
     test_cluster_grid.cpp
     test_ecs.cpp
+    test_ecs_scene.cpp
     test_ecs_scheduler.cpp
     test_engine.cpp
     test_environment.cpp
@@ -31,8 +32,8 @@ add_executable(mukki_tests
     test_pcg_rewriter.cpp
     test_pcg_terrain_graph.cpp
     test_physics.cpp
-    test_plane_controller.cpp
     test_resources.cpp
+    test_runtime_host.cpp
     test_scene_binary.cpp
     test_scene_description.cpp
     test_scene_json.cpp
@@ -43,9 +44,12 @@ add_executable(mukki_tests
     test_vk_conversions.cpp
     test_water.cpp
 )
-target_compile_definitions(mukki_tests PRIVATE MRE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/..")
-target_link_libraries(mukki_tests PRIVATE mukki::engine mukki::ecs GTest::gtest_main)
-mre_copy_tracy_runtime(mukki_tests)
+target_compile_definitions(mukki_tests PRIVATE
+    MRE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/.."
+    MRE_GAME_MODULE_DIR="$<TARGET_FILE_DIR:mukki_game_flight>"
+)
+target_link_libraries(mukki_tests PRIVATE mukki::runtime_lib mukki::engine mukki::core nlohmann_json::nlohmann_json GTest::gtest_main)
+mre_copy_shared_runtime(mukki_tests)
 
 include(GoogleTest)
 gtest_discover_tests(mukki_tests)
@@ -58,5 +62,12 @@ add_test(
 )
 
 add_executable(mukki_ecs_bench bench_ecs.cpp)
-target_link_libraries(mukki_ecs_bench PRIVATE mukki::ecs mukki::engine)
-mre_copy_tracy_runtime(mukki_ecs_bench)
+target_link_libraries(mukki_ecs_bench PRIVATE mukki::core mukki::engine)
+mre_copy_shared_runtime(mukki_ecs_bench)
+
+add_executable(mukki_game_flight_tests
+    "${CMAKE_SOURCE_DIR}/Games/Flight/Tests/test_flight_game.cpp"
+)
+target_link_libraries(mukki_game_flight_tests PRIVATE mukki::game_flight GTest::gtest_main)
+mre_copy_shared_runtime(mukki_game_flight_tests)
+gtest_discover_tests(mukki_game_flight_tests)

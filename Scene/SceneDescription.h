@@ -104,6 +104,15 @@ struct SceneAudioSettings
     SceneAudioTrack ambience{};
 };
 
+// Optional game/engine component authored through the generic component registry (MRES v17).
+// `name` matches ComponentTraits<T>::kName; `json` is the component's canonical JSON payload.
+struct SceneComponentData
+{
+    std::string name{};
+    std::uint32_t version = 1;
+    std::string json{};
+};
+
 struct SceneObject
 {
     std::string name{};
@@ -118,6 +127,7 @@ struct SceneObject
     ScenePhysics physics{};
     SceneAnimation animation{};
     SceneAudio audio{};
+    std::vector<SceneComponentData> components{};
 };
 
 struct SceneLight

@@ -33,12 +33,19 @@ struct OceanFrameData
     std::vector<float> heights{};
     std::vector<float> slopesX{};
     std::vector<float> slopesZ{};
-    // Whitecap coverage in [0, 1] from the choppy displacement Jacobian (J < fold threshold).
+    // Whitecap coverage in [0, 1] from the fold metric of the choppy horizontal displacement
+    // Jacobian: a blend of the Jacobian determinant and its minor eigenvalue.
     std::vector<float> foam{};
     float rmsHeight = 0.0f;
     // Mean squared horizontal slope (Cox-Munk style roughness statistic for BRDF filtering).
     float meanSquaredSlope = 0.0f;
 };
+
+// Foam coverage in [0, 1] for the horizontal displacement gradient (Dxx, Dzz, Dxz). The 2x2
+// displacement Jacobian J = [[1 + Dxx, Dxz], [Dxz, 1 + Dzz]] is reduced to a scalar fold metric
+// that blends det(J) with its minor eigenvalue, so compression along a single axis still folds
+// (and foams) the crest even when the determinant stays positive.
+[[nodiscard]] float EvaluateOceanFoamCoverage(float displacementXx, float displacementZz, float displacementXz);
 
 // Tessendorf-style spectral ocean: a JONSWAP-like wind-sea directional spectrum plus an optional
 // swell, evolved in time and inverse-transformed with a 2D FFT into height, slope and Jacobian

@@ -3,8 +3,8 @@
 # Usage:
 #   cmake -DMRE_SOURCE_DIR=<repository root> -P Tools/CheckLayerBoundaries.cmake
 #
-# The rules mirror the target layering described in ECS/readme.md. They are source-level include
-# rules only; link-dependency checks for game modules are added with the module targets in Phase 5.
+# The rules mirror the target layering described in ECS/readme.md. CMakeLists.txt also performs a
+# configure-time link-boundary check (editor/runtime/tools never link mukki_game_* targets).
 
 if(NOT DEFINED MRE_SOURCE_DIR)
     message(FATAL_ERROR "MRE_SOURCE_DIR is required")
@@ -88,6 +88,11 @@ mre_scan_layer("Runtime"
 
 # Editor loads game modules dynamically and must not include game headers.
 mre_scan_layer("Editor"
+    "(^|/)games/"
+)
+
+# Transitional sandbox/editor shell (Sandbox/main.cpp) loads game modules dynamically only.
+mre_scan_layer("Sandbox"
     "(^|/)games/"
 )
 

@@ -5,6 +5,7 @@
 #include "Utilities/PathUtils.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <fstream>
 #include <limits>
@@ -766,6 +767,124 @@ bool ImportPcgCatalog(
             imported.id,
             imported.role,
             imported.Size().x);
+    }
+
+    // Loose world-scale tree glTFs exported straight into the asset root (Poly Haven treegen
+    // downloads): self-contained 20-35 MB files with a species root node plus `bark` / `leaf`
+    // children. Their metadata is listed manually rather than loading the glTFs during import
+    // (parsing the embedded buffers/textures took seconds per tree); the bounds are the authored
+    // world-space mesh-node bounds and the single `default` variant filters to the species root
+    // subtree so both bark and leaf are kept. The exports are authored in metres, so the landmark
+    // role keeps the world scale (no 2.5-unit prop fit) and enables static LODs.
+    struct ManualTreeSpec
+    {
+        const char* id = "";
+        const char* name = "";
+        const char* source = "";
+        const char* rootNode = "";
+        std::vector<const char*> biomes{};
+        glm::vec3 boundsMin{0.0f};
+        glm::vec3 boundsMax{0.0f};
+    };
+    const std::array<ManualTreeSpec, 8> manualTrees{{
+        {"atlas_cedar",
+         "Atlas Cedar",
+         "atlas-cedar-332.gltf",
+         "Atlas Cedar",
+         {"forest"},
+         {-5.787525177001953f, 0.0f, -7.3355817794799805f},
+         {9.801860809326172f, 17.405908584594727f, 6.1308417320251465f}},
+        {"big_sagebrush",
+         "Big Sagebrush",
+         "big-sagebrush-32820.gltf",
+         "Big Sagebrush",
+         {"grassland", "rock"},
+         {-1.0539040565490723f, -0.0017346853855997324f, -1.0411107540130615f},
+         {0.9654923677444458f, 1.5870195627212524f, 1.0101077556610107f}},
+        {"coast_redwood",
+         "Coast Redwood",
+         "coast-redwood-2091.gltf",
+         "Coast Redwood",
+         {"forest"},
+         {-4.257051467895508f, 0.0f, -5.269786834716797f},
+         {6.872186183929443f, 32.09475326538086f, 5.542391777038574f}},
+        {"deodar_cedar",
+         "Deodar Cedar",
+         "deodar-cedar-2558.gltf",
+         "Deodar Cedar",
+         {"forest"},
+         {-5.273308277130127f, 0.0f, -9.220926284790039f},
+         {10.561671257019043f, 24.584766387939453f, 8.757574081420898f}},
+        {"norfolk_island_pine",
+         "Norfolk Island Pine",
+         "norfolk-island-pine-5183.gltf",
+         "Norfolk Island Pine",
+         {"forest"},
+         {-8.332357406616211f, 0.0f, -9.177796363830566f},
+         {9.755244255065918f, 26.501583099365234f, 9.200600624084473f}},
+        {"norway_spruce",
+         "Norway Spruce",
+         "norway-spruce-2203.gltf",
+         "Norway Spruce",
+         {"forest"},
+         {-8.739103317260742f, 0.0f, -10.284684181213379f},
+         {11.418387413024902f, 32.52993392944336f, 10.799657821655273f}},
+        {"rosemary",
+         "Rosemary",
+         "rosemary-32641.gltf",
+         "Rosemary",
+         {"grassland", "rock"},
+         {-0.8511311411857605f, -0.002876199083402753f, -0.7816144227981567f},
+         {0.830014169216156f, 1.7748216390609741f, 0.8142293691635132f}},
+        {"western_redcedar",
+         "Western Redcedar",
+         "western-redcedar-921004.gltf",
+         "Western Redcedar",
+         {"forest"},
+         {-10.286035537719727f, -0.834631085395813f, -8.378620147705078f},
+         {10.057637214660645f, 27.738210678100586f, 9.83407211303711f}},
+    }};
+    for (const ManualTreeSpec& spec : manualTrees)
+    {
+        if (FindPcgAsset(catalog, spec.id) != nullptr)
+        {
+            continue;
+        }
+        const std::filesystem::path sourcePath = catalog.root / spec.source;
+        std::error_code sourceError{};
+        if (!std::filesystem::is_regular_file(sourcePath, sourceError))
+        {
+            MRE_WARN("PCG loose tree '{}' is missing '{}'", spec.id, spec.source);
+            ++skipped;
+            continue;
+        }
+        PcgAsset asset{};
+        asset.id = spec.id;
+        asset.name = spec.name;
+        asset.source = relativePath(sourcePath);
+        asset.role = "landmark";
+        asset.alphaMode = "mask";
+        asset.collision = true;
+        asset.castShadows = true;
+        asset.gi = true;
+        asset.boundsMin = spec.boundsMin;
+        asset.boundsMax = spec.boundsMax;
+        for (const char* biome : spec.biomes)
+        {
+            asset.biomes.emplace_back(biome);
+        }
+        PcgAssetVariant variant{};
+        variant.id = "default";
+        variant.lodNodes.emplace_back(spec.rootNode);
+        variant.nodeFilter.emplace_back(spec.rootNode);
+        asset.variants.push_back(std::move(variant));
+        catalog.assets.push_back(std::move(asset));
+        const PcgAsset& imported = catalog.assets.back();
+        MRE_INFO(
+            "PCG catalog: registered loose tree '{}' ({}, {} m)",
+            imported.id,
+            imported.role,
+            imported.Size().y);
     }
 
     std::sort(

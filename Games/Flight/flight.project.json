@@ -1,0 +1,8 @@
+{
+  "name": "Flight Fighter",
+  "gameModule": "mukki_game_flight",
+  "defaultScene": "Scenes/flight.scene.mres",
+  "assetRoots": [
+    "../../AssetLibrary"
+  ]
+}
